@@ -1,0 +1,19 @@
+{
+  "name": "ledger-annotation",
+  "description": "Two short conversational turns, then /annotate --force appends a pi-reel.v1 entry to the session file.",
+  "requiresModel": true,
+  "config": {
+    "ledger": { "enabled": true },
+    "splice": { "enabled": false }
+  },
+  "prompts": [
+    "In one sentence: why do bicycles stay upright when moving?",
+    "And in one sentence: which bicycle frame material is the lightest?",
+    "/annotate --force"
+  ],
+  "expect": [
+    { "kind": "exitCode", "value": 0 },
+    { "kind": "sessionFileExists" },
+    { "kind": "sessionContains", "match": { "customType": "pi-reel.v1" }, "min": 1 }
+  ]
+}

@@ -29,7 +29,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "eval": "node evals/run.mjs",
+    "eval:live": "node evals/run.mjs --live"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
