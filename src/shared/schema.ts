@@ -642,11 +642,16 @@ export function selectForFork(
       }
     }
   }
+  // Path-scoped fork view: when working paths are given, keep only items
+  // touching them (plus reactivated evicted items, which overlap by
+  // construction). Items with empty paths are kept fail-open.
+  const scoped = <T extends { paths: readonly string[] }>(items: readonly T[]): T[] =>
+    items.filter((i) => i.paths.length === 0 || overlaps(i.paths));
   return {
     ...reduced,
-    decisions: [...reactivated.decisions, ...reduced.decisions].slice(-MAX_DECISIONS),
-    pitfalls: [...reactivated.pitfalls, ...reduced.pitfalls].slice(-MAX_PITFALLS),
-    invariants: [...reactivated.invariants, ...reduced.invariants].slice(0, MAX_INVARIANTS),
-    dead_ends: [...reactivated.dead_ends, ...reduced.dead_ends].slice(-MAX_DEAD_ENDS),
+    decisions: [...reactivated.decisions, ...scoped(reduced.decisions)].slice(-MAX_DECISIONS),
+    pitfalls: [...reactivated.pitfalls, ...scoped(reduced.pitfalls)].slice(-MAX_PITFALLS),
+    invariants: [...reactivated.invariants, ...scoped(reduced.invariants)].slice(0, MAX_INVARIANTS),
+    dead_ends: [...reactivated.dead_ends, ...scoped(reduced.dead_ends)].slice(-MAX_DEAD_ENDS),
   };
 }

@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+import {
+  ENTRY_CUSTOM_TYPE,
+  ENTRY_SCHEMA_VERSION,
+  findLatestEntry,
+  isReelEntryV1,
+  mergeReelFields,
+  reduceReelEntries,
+  selectForFork,
+  type ReelDeltaFields,
+  type ReelEntryV1,
+  type ReducedReel,
+} from "../src/shared/schema.ts";
+
+function baseEntry(overrides: Partial<ReelEntryV1> = {}): ReelEntryV1 {
+  return {
+    schema_version: 1,
+    coverage_start_id: null,
+    coverage_end_id: "a1",
+    has_human_turn: true,
+    git_head: null,
+    dirty_files: [],
+    producer_model: "test-model",
+    topics: ["reel"],
+    decisions: [],
+    pitfalls: [],
+    invariants: [],
+    dead_ends: [],
+    key_files: [],
+    rolling_state: {
+      goal: "g",
+      completed: [],
+      in_progress: [],
+      open_issues: [],
+      next_step: "n",
+    },
+    ...overrides,
+  };
+}
+
+function delta(overrides: Partial<ReelDeltaFields> = {}): ReelDeltaFields {
+  return {
+    topics: [],
+    decisions: [],
+    pitfalls: [],
+    invariants: [],
+    dead_ends: [],
+    key_files: [],
+    rolling_state: {
+      goal: "g",
+      completed: [],
+      in_progress: [],
+      open_issues: [],
+      next_step: "n",
+    },
+    ...overrides,
+  };
+}
+
+describe("pi-reel.v1 schema validation", () => {
+  it("accepts a minimal valid entry and matches the JSON schema file", () => {
+    const entry = baseEntry();
+    assert.equal(isReelEntryV1(entry), true);
+    assert.equal(ENTRY_CUSTOM_TYPE, "pi-reel.v1");
+    assert.equal(ENTRY_SCHEMA_VERSION, 1);
+
+    const schemaRaw = readFileSync(new URL("../schemas/pi-reel-entry.v1.json", import.meta.url), "utf8");
+    const schema = JSON.parse(schemaRaw) as { required: string[]; properties: Record<string, unknown> };
+    for (const key of [
+      "schema_version",
+      "coverage_start_id",
+      "coverage_end_id",
+      "has_human_turn",
+      "topics",
+      "decisions",
+      "pitfalls",
+      "invariants",
+      "dead_ends",
+      "key_files",
+      "rolling_state",
+    ]) {
+      assert.ok(schema.required.includes(key), `schema missing required ${key}`);
+    }
+    // Uniform paths[] present on every semantic kind.
+    for (const kind of ["decisions", "pitfalls", "invariants", "dead_ends"]) {
+      const prop = schema.properties[kind] as { items: { required: string[] } };
+      assert.ok(prop.items.required.includes("paths"), `${kind} must require paths`);
+    }
+  });
+
+  it("rejects malformed entries", () => {
+    assert.equal(isReelEntryV1(null), false);
+    assert.equal(isReelEntryV1({}), false);
+    assert.equal(isReelEntryV1(baseEntry({ schema_version: 2 as unknown as 1 })), false);
+    assert.equal(isReelEntryV1(baseEntry({ coverage_end_id: "" })), false);
+    assert.equal(
+      isReelEntryV1(baseEntry({ invariants: [{ statement: "x", paths: ["a"] }] as never })),
+      false,
+      "invariant without authority rejected",
+    );
+    assert.equal(
+      isReelEntryV1(baseEntry({ decisions: [{ id: "D1", statement: "s", status: "bogus", paths: [] }] as never })),
+      false,
+    );
+  });
+
+  it("rejects legacy custom types via findLatestEntry", () => {
+    const legacy = {
+      type: "custom",
+      id: "c-legacy",
+      timestamp: "2026-12-03T00:00:00Z",
+      customType: "remember.annotation.v1",
+      data: baseEntry(),
+    };
+    const deltaLegacy = {
+      type: "custom",
+      id: "c-delta",
+      timestamp: "2026-12-03T00:00:01Z",
+      customType: "pi-ledger.delta.v1",
+      data: baseEntry(),
+    };
+    const valid = {
+      type: "custom",
+      id: "c-valid",
+      timestamp: "2026-12-03T00:00:02Z",
+      customType: ENTRY_CUSTOM_TYPE,
+      data: baseEntry({ coverage_end_id: "a9" }),
+    };
+    const found = findLatestEntry([legacy, deltaLegacy, valid] as never);
+    assert.ok(found);
+    assert.equal(found.entryId, "c-valid");
+
+    const onlyLegacy = findLatestEntry([legacy, deltaLegacy] as never);
+    assert.equal(onlyLegacy, undefined);
+  });
+});
+
+describe("human-authority lock", () => {
+  it("demotes assistant invariants to pitfalls without a human turn (fresh)", () => {
+    const merged = mergeReelFields(
+      undefined,
+      delta({ invariants: ["Assistant claim"] }),
+      false,
+    );
+    assert.equal(merged.invariants.length, 0);
+    assert.equal(merged.pitfalls.length, 1);
+    assert.equal(merged.pitfalls[0]!.statement, "Assistant claim");
+  });
+
+  it("keeps assistant invariants when a human turn is present", () => {
+    const merged = mergeReelFields(
+      undefined,
+      delta({ invariants: ["Assistant claim"] }),
+      true,
+    );
+    assert.equal(merged.invariants.length, 1);
+    assert.equal(merged.invariants[0]!.authority, "human");
+    assert.equal(merged.pitfalls.length, 0);
+  });
+
+  it("demotes non-human invariants on the merge path and clamps humans first", () => {
+    const prev: ReducedReel = {
+      topics: [],
+      decisions: [],
+      pitfalls: [],
+      invariants: [{ statement: "Human rule", paths: [], authority: "human" }],
+      dead_ends: [],
+      key_files: [],
+      rolling_state: { goal: "", completed: [], in_progress: [], open_issues: [], next_step: "" },
+    };
+    const merged = mergeReelFields(
+      prev,
+      delta({
+        invariants: [{ statement: "Sneaky assistant rule", paths: [], authority: "assistant" }],
+      }),
+      false,
+    );
+    assert.ok(!merged.invariants.some((i) => i.statement === "Sneaky assistant rule"));
+    assert.ok(merged.pitfalls.some((p) => p.statement === "Sneaky assistant rule"));
+    assert.ok(merged.invariants.some((i) => i.statement === "Human rule"));
+  });
+});
+
+describe("uniform paths + selectForFork reactivation", () => {
+  it("reactivates evicted items when working paths overlap", () => {
+    const mk = (n: number, paths: string[]): ReelEntryV1 =>
+      baseEntry({
+        coverage_end_id: `a${n}`,
+        topics: [`topic-${n}`],
+        decisions: n === 1 ? [{ id: "D-old", statement: "Old decision", status: "active", paths }] : [],
+        pitfalls: n === 1 ? [{ statement: "Old pitfall", paths }] : [],
+        has_human_turn: true,
+      });
+    // Lineage where the old entry's items would be evicted from a reduced
+    // snapshot but share paths with current work.
+    const lineage = [mk(1, ["src/api.ts"]), mk(2, ["other.ts"])];
+    const reduced = reduceReelEntries(lineage);
+    void reduced;
+    const reactivated = selectForFork(lineage, ["src/api.ts"]);
+    assert.ok(reactivated.decisions.some((d) => d.id === "D-old"));
+    assert.ok(reactivated.pitfalls.some((p) => p.statement === "Old pitfall"));
+    const cold = selectForFork(lineage, ["unrelated/file.ts"]);
+    assert.ok(!cold.decisions.some((d) => d.id === "D-old"));
+  });
+});
