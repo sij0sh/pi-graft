@@ -6,9 +6,10 @@ import type {
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { createLedgerExtension } from "../src/ledger/index.ts";
+import { resolveAnnotatorModel } from "../src/ledger/annotator.ts";
 import { distillDelta, findDeltaWindow } from "../src/ledger/distill.ts";
 import { evaluateTrigger } from "../src/ledger/triggers.ts";
-import { defaultConfig } from "../src/shared/config.ts";
+import { defaultConfig, loadConfig } from "../src/shared/config.ts";
 import {
   ENTRY_CUSTOM_TYPE,
   findLatestEntry,
@@ -190,5 +191,137 @@ describe("ledger flush handshake", () => {
     await new Promise((r) => setTimeout(r, 10));
     const status = await requestLedgerFlush(host.pi, "leaf-1", 300);
     assert.equal(status, "unhandled");
+  });
+});
+
+type AnnotatorCtx = Parameters<typeof resolveAnnotatorModel>[0];
+
+function registryCtx(
+  found: Record<string, { provider: string; id: string }>,
+  sessionModel?: { provider: string; id: string },
+): AnnotatorCtx {
+  return {
+    model: sessionModel,
+    modelRegistry: {
+      find: (provider: string, id: string) => found[`${provider}/${id}`],
+    },
+  } as unknown as AnnotatorCtx;
+}
+
+async function withEnv(vars: Record<string, string | undefined>, fn: () => Promise<void>): Promise<void> {
+  const saved: Record<string, string | undefined> = {};
+  for (const key of Object.keys(vars)) saved[key] = process.env[key];
+  try {
+    for (const [key, value] of Object.entries(vars)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    // Await inside try so finally restores env only after fn settles;
+    // bare `return fn()` would restore before the async body runs.
+    return await fn();
+  } finally {
+    for (const key of Object.keys(vars)) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key] as string;
+    }
+  }
+}
+
+const LEDGER_ENV_KEYS = [
+  "PI_REEL_LEDGER_PROVIDER",
+  "PI_REEL_LEDGER_MODEL",
+  "PI_LEDGER_PROVIDER",
+  "PI_LEDGER_MODEL",
+];
+
+function noFileCtx() {
+  return { cwd: "/nonexistent-pi-reel-ledger-test", isProjectTrusted: () => true };
+}
+
+describe("ledger model regression (frozen behavior)", () => {
+  it("resolveAnnotatorModel order: config.model > Pi defaults > session model", () => {
+    const cfgM = { provider: "cfg", id: "c" };
+    const piM = { provider: "pi", id: "p" };
+    const sessM = { provider: "sess", id: "s" };
+    const ctx = registryCtx({ "cfg/c": cfgM, "pi/p": piM }, sessM);
+    assert.equal(
+      resolveAnnotatorModel(ctx, { model: { provider: "cfg", id: "c" } }, { provider: "pi", id: "p" }),
+      cfgM,
+    );
+    assert.equal(resolveAnnotatorModel(ctx, {}, { provider: "pi", id: "p" }), piM);
+    assert.equal(resolveAnnotatorModel(ctx, {}, undefined), sessM);
+  });
+
+  it("unknown config.model falls through to Pi defaults, then session", () => {
+    const piM = { provider: "pi", id: "p" };
+    const sessM = { provider: "sess", id: "s" };
+    const ctx = registryCtx({ "pi/p": piM }, sessM);
+    assert.equal(
+      resolveAnnotatorModel(ctx, { model: { provider: "nope", id: "n" } }, { provider: "pi", id: "p" }),
+      piM,
+    );
+    assert.equal(
+      resolveAnnotatorModel(ctx, { model: { provider: "nope", id: "n" } }, undefined),
+      sessM,
+    );
+  });
+
+  it("PI_REEL_LEDGER_PROVIDER/MODEL env sets ledger.model", async () => {
+    await withEnv(
+      {
+        PI_REEL_LEDGER_PROVIDER: "E",
+        PI_REEL_LEDGER_MODEL: "e",
+        PI_LEDGER_PROVIDER: undefined,
+        PI_LEDGER_MODEL: undefined,
+      },
+      async () => {
+        const config = await loadConfig(noFileCtx());
+        assert.deepEqual(config.ledger.model, { provider: "E", id: "e" });
+      },
+    );
+    for (const key of LEDGER_ENV_KEYS) assert.equal(process.env[key], undefined);
+  });
+
+  it("PI_LEDGER_* legacy aliases still work", async () => {
+    await withEnv(
+      {
+        PI_REEL_LEDGER_PROVIDER: undefined,
+        PI_REEL_LEDGER_MODEL: undefined,
+        PI_LEDGER_PROVIDER: "L",
+        PI_LEDGER_MODEL: "l",
+      },
+      async () => {
+        const config = await loadConfig(noFileCtx());
+        assert.deepEqual(config.ledger.model, { provider: "L", id: "l" });
+      },
+    );
+    for (const key of LEDGER_ENV_KEYS) assert.equal(process.env[key], undefined);
+  });
+
+  it("settings.json pi-reel key is ignored; only defaultProvider/defaultModel feed Pi defaults", () => {
+    const settings = {
+      "pi-reel": {
+        ledger: { model: { provider: "X", id: "x" } },
+        splice: { model: { provider: "X", id: "x" } },
+      },
+      defaultProvider: "S",
+      defaultModel: "s",
+    };
+    // Same extraction the ledger uses (ledger/index.ts configuredDefaultModel):
+    // only the two Pi-native fields, never the pi-reel key.
+    const s = settings as unknown as { defaultProvider?: unknown; defaultModel?: unknown };
+    const provider = typeof s.defaultProvider === "string" ? s.defaultProvider.trim() : "";
+    const id = typeof s.defaultModel === "string" ? s.defaultModel.trim() : "";
+    const pair = provider && id ? { provider, id } : undefined;
+    assert.deepEqual(pair, { provider: "S", id: "s" });
+
+    // The X/x pair from the pi-reel key is inert: even when it is the only
+    // registered model, resolution never selects it.
+    const xM = { provider: "X", id: "x" };
+    const sessM = { provider: "sess", id: "s" };
+    assert.equal(resolveAnnotatorModel(registryCtx({ "X/x": xM }, sessM), {}, pair), sessM);
+    // And the honored S/s defaults win over the session model when registered.
+    const sM = { provider: "S", id: "s" };
+    assert.equal(resolveAnnotatorModel(registryCtx({ "S/s": sM, "X/x": xM }, sessM), {}, pair), sM);
   });
 });
