@@ -6,7 +6,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { compileSplicedFork } from "./assemble.ts";
-import type { SpliceConfig } from "../shared/config.ts";
+import type { ModelPair, SpliceConfig } from "../shared/config.ts";
 import { loadConfig as defaultLoadConfig } from "../shared/config.ts";
 import { checkPreconditions, nextSuppressionFloor, passesShrinkage, type TriggerKind } from "./guards.ts";
 import { hasUnresolvedToolCalls } from "../shared/lineage.ts";
@@ -24,6 +24,7 @@ export interface SpliceDependencies {
   loadConfig?: (ctx: ExtensionContext) => Promise<SpliceConfig | { splice: SpliceConfig }>;
   compile?: typeof compileSplicedFork;
   switchToFork?: typeof switchToFork;
+  getPiDefaults?: (pi: ExtensionAPI) => ModelPair | undefined;
 }
 
 function unwrapSpliceConfig(raw: SpliceConfig | { splice: SpliceConfig }): SpliceConfig {
@@ -31,6 +32,37 @@ function unwrapSpliceConfig(raw: SpliceConfig | { splice: SpliceConfig }): Splic
     return (raw as { splice: SpliceConfig }).splice;
   }
   return raw as SpliceConfig;
+}
+
+function defaultGetPiDefaults(pi: ExtensionAPI): ModelPair | undefined {
+  const settings = pi.getSettings();
+  const provider = settings.defaultProvider?.trim();
+  const id = settings.defaultModel?.trim();
+  return provider && id ? { provider, id } : undefined;
+}
+
+/**
+ * Resolves the fork-compaction model in one explicit chain (highest wins):
+ * `splice.model` from pi-reel.json > Pi `settings.json` defaults
+ * (`defaultProvider`/`defaultModel`) > session `ctx.model` > builtin
+ * `defaultProvider`/`defaultModel`. Returns plain pass-through strings —
+ * no registry gating; downstream `resolveDialect`/retcon owns the pair.
+ */
+export function resolveSpliceModel(
+  ctx: Pick<ExtensionContext, "model">,
+  config: Pick<SpliceConfig, "model" | "defaultProvider" | "defaultModel">,
+  piDefaults: ModelPair | undefined,
+): { provider: string; model: string } {
+  if (config.model?.provider && config.model.id) {
+    return { provider: config.model.provider, model: config.model.id };
+  }
+  if (piDefaults?.provider && piDefaults.id) {
+    return { provider: piDefaults.provider, model: piDefaults.id };
+  }
+  if (ctx.model?.provider && ctx.model.id) {
+    return { provider: ctx.model.provider, model: ctx.model.id };
+  }
+  return { provider: config.defaultProvider, model: config.defaultModel };
 }
 
 const NO_SHRINKAGE_NOTICE = "pi-splice: fork skipped (net shrinkage < 15%); continuing on current session";
@@ -47,6 +79,7 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
   const resolveConfig = deps.loadConfig ?? defaultLoadConfig;
   const compile = deps.compile ?? compileSplicedFork;
   const switchFork = deps.switchToFork ?? switchToFork;
+  const getPiDefaults = deps.getPiDefaults ?? defaultGetPiDefaults;
 
   return function piSplice(pi: ExtensionAPI): void {
     let inFlight = false;
@@ -156,13 +189,14 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
         const anchorMessageId = lastMessageEntryId(freshBranch);
         if (!anchorMessageId) return false;
 
+        const spliceModel = resolveSpliceModel(ctx, config, getPiDefaults(pi));
         const result = await compile({
           cwd: ctx.cwd,
           sessionFile,
           sessionDir,
           branch: freshBranch.slice(),
-          provider: ctx.model?.provider ?? config.defaultProvider,
-          model: ctx.model?.id ?? config.defaultModel,
+          provider: spliceModel.provider,
+          model: spliceModel.model,
           thinking: ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "low",
           tailRounds: trigger === "mid_session" ? config.midSessionTailRounds : config.idleTailRounds,
           userHint: opts.userHint,
