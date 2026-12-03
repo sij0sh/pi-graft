@@ -278,6 +278,8 @@ function runScenario(s, opts, flight) {
   if (noModelHit && hardFails.length > 0) {
     status = "skip";
     reason = "pi reports no models available; needs credentials or --live with login";
+  } else if (hardFails.length > 0) {
+    status = "fail";
   }
   return { status, reason, startedAt, sandbox, agentDir, sessionDir, sessionId, steps, checks, sessionFiles };
 }
@@ -407,23 +409,23 @@ function main() {
   let skipped = 0;
   for (const s of scenarios) {
     if (s.requiresModel === true && !opts.live && !flight.modelAvailable) {
-      const rec = {
-        scenario: s.name,
+      const t0 = Date.now();
+      const outcome = {
         status: "skip",
         reason: "requiresModel and no model available (offline env)",
-        piVersion: flight.piVersion,
-        gitSha: flight.gitSha,
-        live: opts.live,
+        startedAt: new Date(t0).toISOString(),
+        sandbox: null,
+        agentDir: null,
+        sessionDir: null,
+        sessionId: null,
+        steps: [],
         checks: [],
+        sessionFiles: [],
       };
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const runDir = join(opts.results, `${stamp}-${s.name}`);
-      mkdirSync(runDir, { recursive: true });
-      writeFileSync(join(runDir, "result.json"), `${JSON.stringify(rec, null, 2)}\n`);
-      writeFileSync(join(opts.results, "results.jsonl"), `${JSON.stringify(rec)}\n`, { flag: "a" });
-      records.push(rec);
+      const { runDir, record } = recordResult(opts, s, outcome, flight, Date.now() - t0);
+      records.push(record);
       skipped++;
-      console.log(`SKIP ${s.name} — ${rec.reason}`);
+      console.log(`SKIP ${s.name} — ${record.reason} (${runDir})`);
       continue;
     }
     const t0 = Date.now();
