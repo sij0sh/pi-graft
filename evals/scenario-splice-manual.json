@@ -1,0 +1,18 @@
+{
+  "name": "splice-manual",
+  "description": "Seed a short conversation, then run manual /splice: must exit cleanly without corrupting the session.",
+  "requiresModel": true,
+  "config": {
+    "ledger": { "enabled": true },
+    "splice": { "enabled": true }
+  },
+  "prompts": [
+    "Outline a two-paragraph story about a lighthouse keeper in exactly three bullet points.",
+    "/splice"
+  ],
+  "expect": [
+    { "kind": "exitCode", "value": 0 },
+    { "kind": "sessionFileExists" },
+    { "kind": "outputMatches", "stream": "either", "pattern": "splic", "soft": true }
+  ]
+}
