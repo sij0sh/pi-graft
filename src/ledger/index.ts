@@ -83,15 +83,36 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
     };
 
     const ensureInheritedAnnotation = (ctx: ExtensionContext): Promise<StoredReelEntry | undefined> => {
-      const sid = ctx.sessionManager.getSessionId();
+      // Probe FIRST: the sessionManager getter itself throws once Pi has
+      // replaced/reloaded the session, so no ctx touch may precede this.
+      try {
+        if (isContextStale(ctx)) return Promise.resolve(undefined);
+      } catch {
+        return Promise.resolve(undefined);
+      }
+      let sid: string;
+      try {
+        sid = ctx.sessionManager.getSessionId();
+      } catch {
+        return Promise.resolve(undefined);
+      }
       if (inheritedLoadedForSession === sid && inheritedPromise) {
         return inheritedPromise;
       }
       inheritedLoadedForSession = sid;
-      const header = typeof ctx.sessionManager.getHeader === "function"
-        ? ctx.sessionManager.getHeader()
-        : null;
-      inheritedPromise = findLatestParentEntry(header, deps.lineageReader);
+      let header: unknown;
+      try {
+        header = typeof ctx.sessionManager.getHeader === "function"
+          ? ctx.sessionManager.getHeader()
+          : null;
+      } catch {
+        return Promise.resolve(undefined);
+      }
+      try {
+        inheritedPromise = findLatestParentEntry(header as never, deps.lineageReader);
+      } catch {
+        return Promise.resolve(undefined);
+      }
       return inheritedPromise;
     };
 
@@ -284,9 +305,22 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
     };
 
     const scheduleBackgroundAnnotation = (ctx: ExtensionContext): void => {
-      void getConfig(ctx).then(
+      // The captured ctx may go stale while config loads; re-probe before
+      // touching it again (runAnnotation probes once more internally).
+      let cfgPromise: Promise<LedgerConfig>;
+      try {
+        cfgPromise = getConfig(ctx);
+      } catch {
+        return;
+      }
+      void cfgPromise.then(
         (config) => {
           if (!config.enabled) return;
+          try {
+            if (isContextStale(ctx)) return;
+          } catch {
+            return;
+          }
           void runAnnotation(ctx, { manual: false }).catch(() => {
             // Best-effort background pass; manual flush surfaces errors.
           });
@@ -318,8 +352,26 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
         return;
       }
       const ctx = lastCtx;
-      void getConfig(ctx).then(
+      // lastCtx was captured by an earlier event; it may have gone stale
+      // since the synchronous guard above, so re-probe after the await.
+      let cfgPromise: Promise<LedgerConfig>;
+      try {
+        cfgPromise = getConfig(ctx);
+      } catch {
+        done("failed");
+        return;
+      }
+      void cfgPromise.then(
         (config) => {
+          try {
+            if (isContextStale(ctx)) {
+              done("skipped");
+              return;
+            }
+          } catch {
+            done("skipped");
+            return;
+          }
           if (!config.enabled) {
             done("skipped");
             return;
@@ -345,7 +397,28 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
       lastCtx = ctx;
       inheritedPromise = null;
       inheritedLoadedForSession = null;
-      void getConfig(ctx).catch(() => undefined).then(() => ensureInheritedAnnotation(ctx).catch(() => undefined));
+      // The captured event ctx may be invalidated by the session
+      // replacement/reload that `pi -p` performs right after session_start:
+      // probe before every touch, and never let the sync getter throw escape
+      // the .then callback (it would bypass the inner .catch and crash).
+      let cfgPromise: Promise<LedgerConfig | undefined>;
+      try {
+        cfgPromise = getConfig(ctx).catch(() => undefined);
+      } catch {
+        return;
+      }
+      void cfgPromise.then(() => {
+        try {
+          if (isContextStale(ctx)) return undefined;
+        } catch {
+          return undefined;
+        }
+        try {
+          return ensureInheritedAnnotation(ctx).catch(() => undefined);
+        } catch {
+          return undefined;
+        }
+      });
     });
 
     pi.on("session_tree", (_event, ctx) => {
@@ -403,17 +476,43 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
     pi.registerCommand("reel", {
       description: "Show the latest pi-reel.v1 state and uncovered delta on this branch",
       handler: async (_args, cmdCtx) => {
-        const branch = cmdCtx.sessionManager.getBranch();
+        try {
+          if (isContextStale(cmdCtx)) return;
+        } catch {
+          return;
+        }
+        let branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>;
+        try {
+          branch = cmdCtx.sessionManager.getBranch();
+        } catch {
+          return;
+        }
         const latestOnBranch = findLatestEntry(branch);
-        const latest = latestOnBranch ?? (await ensureInheritedAnnotation(cmdCtx));
+        let latest: typeof latestOnBranch;
+        try {
+          latest = latestOnBranch ?? (await ensureInheritedAnnotation(cmdCtx));
+        } catch {
+          return;
+        }
+        let cwd: string;
+        try {
+          cwd = cmdCtx.cwd;
+        } catch {
+          return;
+        }
         const delta = findDeltaWindow(branch, latestOnBranch);
-        const distilled = distillDelta(delta.entries, cmdCtx.cwd);
+        const distilled = distillDelta(delta.entries, cwd);
 
         if (!latest) {
-          cmdCtx.ui.notify(
-            `pi-reel: no annotations on this branch yet (uncovered: ~${distilled.rawEstimatedTokens} tokens, ${distilled.assistantRounds} rounds)`,
-            "info",
-          );
+          try {
+            if (isContextStale(cmdCtx)) return;
+            cmdCtx.ui.notify(
+              `pi-reel: no annotations on this branch yet (uncovered: ~${distilled.rawEstimatedTokens} tokens, ${distilled.assistantRounds} rounds)`,
+              "info",
+            );
+          } catch {
+            // Stale ctx after the awaits; nothing to show on.
+          }
           return;
         }
 
@@ -428,7 +527,12 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
           `  decisions: ${activeDecisions} active / ${data.decisions.length} total | pitfalls: ${data.pitfalls.length} | invariants: ${data.invariants.length} | dead_ends: ${data.dead_ends.length}`,
           `  git: ${data.git_head ? data.git_head.slice(0, 8) : "n/a"} (${data.dirty_files.length} dirty) | uncovered: ~${distilled.rawEstimatedTokens} tokens, ${distilled.assistantRounds} rounds`,
         ];
-        cmdCtx.ui.notify(lines.join("\n"), "info");
+        try {
+          if (isContextStale(cmdCtx)) return;
+          cmdCtx.ui.notify(lines.join("\n"), "info");
+        } catch {
+          // Stale ctx after the awaits; nothing to show on.
+        }
       },
     });
   };

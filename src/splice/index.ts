@@ -104,9 +104,21 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
       opts: { userHint?: string; cmdCtx?: ExtensionCommandContext } = {},
     ): Promise<boolean> => {
       if (inFlight) return false;
-      if (isContextStale(ctx)) return false;
-      const initialBranch = ctx.sessionManager.getBranch();
-      const initialLeafId = ctx.sessionManager.getLeafId();
+      try {
+        if (isContextStale(ctx)) return false;
+      } catch {
+        return false;
+      }
+      // Pre-try section: every captured-ctx touch must degrade to `false`
+      // instead of throwing (manual command handlers have no catch).
+      let initialBranch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>;
+      let initialLeafId: string | null;
+      try {
+        initialBranch = ctx.sessionManager.getBranch();
+        initialLeafId = ctx.sessionManager.getLeafId();
+      } catch {
+        return false;
+      }
       if (!initialLeafId || initialBranch.length === 0) return false;
       const initialMessageId = lastMessageEntryId(initialBranch);
       if (!initialMessageId) return false;
@@ -129,7 +141,19 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
         return false;
       }
 
-      const usage = ctx.getContextUsage();
+      // Config load awaited above; the captured ctx may have gone stale
+      // while it resolved. Re-probe before touching ctx again.
+      try {
+        if (isContextStale(ctx)) return false;
+      } catch {
+        return false;
+      }
+      let usage: ReturnType<ExtensionContext["getContextUsage"]>;
+      try {
+        usage = ctx.getContextUsage();
+      } catch {
+        return false;
+      }
       const decision = checkPreconditions(
         trigger,
         {
@@ -170,10 +194,16 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
       }
 
       const currentTokens = usage?.tokens ?? null;
-      const sessionFile = ctx.sessionManager.getSessionFile?.();
-      const sessionDir = sessionFile
-        ? dirname(sessionFile)
-        : (config.fallbackSessionDir ?? ctx.sessionManager.getSessionDir());
+      let sessionFile: string | undefined;
+      let sessionDir: string;
+      try {
+        sessionFile = ctx.sessionManager.getSessionFile?.();
+        sessionDir = sessionFile
+          ? dirname(sessionFile)
+          : (config.fallbackSessionDir ?? ctx.sessionManager.getSessionDir());
+      } catch {
+        return false;
+      }
 
       inFlight = true;
       try {
@@ -306,7 +336,12 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
         if (trimmed === AUTO_DISPATCH_ARG && pendingAutoSplice) {
           const pending = pendingAutoSplice;
           pendingAutoSplice = undefined;
-          if (lastMessageEntryId(cmdCtx.sessionManager.getBranch()) !== pending.messageId) return;
+          try {
+            if (isContextStale(cmdCtx)) return;
+            if (lastMessageEntryId(cmdCtx.sessionManager.getBranch()) !== pending.messageId) return;
+          } catch {
+            return;
+          }
           await runSplice(cmdCtx, pending.trigger, { cmdCtx });
           return;
         }
@@ -321,7 +356,13 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
     // calls in the current round must be resolved first.
     pi.on("turn_end", (_event, ctx) => {
       newRoundsSinceFork += 1;
-      if (hasUnresolvedToolCalls(ctx.sessionManager.getBranch())) return;
+      // Sync event body: a stale captured ctx must not throw out to the host.
+      try {
+        if (isContextStale(ctx)) return;
+        if (hasUnresolvedToolCalls(ctx.sessionManager.getBranch())) return;
+      } catch {
+        return;
+      }
       void (async () => {
         let config: SpliceConfig;
         try {
@@ -330,7 +371,13 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
           return;
         }
         if (!config.enabled) return;
-        const usage = ctx.getContextUsage();
+        let usage: ReturnType<ExtensionContext["getContextUsage"]>;
+        try {
+          if (isContextStale(ctx)) return;
+          usage = ctx.getContextUsage();
+        } catch {
+          return;
+        }
         if ((usage?.percent ?? 0) < config.midSessionThresholdPercent) return;
         scheduleSplice(ctx, "mid_session");
       })().catch(() => {});
