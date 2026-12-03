@@ -29,15 +29,18 @@
 
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 const ROOT = resolve(dirname(new URL(import.meta.url).pathname), "..");
@@ -228,6 +231,54 @@ function deepMerge(base, over) {
   return out;
 }
 
+function realAgentDir() {
+  const env = (process.env.PI_CODING_AGENT_DIR ?? "").trim();
+  if (env) return env;
+  return join(homedir(), ".pi", "agent");
+}
+
+// Live-only read-only credential seeding. Offline runs stay hermetic and
+// never touch the user's credentials. Copies at most auth.json + models.json
+// into the tmp agentDir and locks them to owner-only permissions.
+function seedLiveAuthFiles(agentDir) {
+  const sourceDir = realAgentDir();
+  let seeded = 0;
+  for (const name of ["auth.json", "models.json"]) {
+    const src = join(sourceDir, name);
+    if (!existsSync(src)) continue;
+    try {
+      copyFileSync(src, join(agentDir, name));
+      try {
+        chmodSync(join(agentDir, name), 0o600);
+      } catch {
+        /* best effort: copy is still usable */
+      }
+      seeded++;
+    } catch (err) {
+      console.error(`live auth seeding: could not copy ${src}: ${err?.message ?? err}`);
+    }
+  }
+  if (seeded === 0) {
+    console.error(
+      `live auth seeding: no credentials found in ${sourceDir} (expected auth.json/models.json); run \`pi /login\` or set PI_CODING_AGENT_DIR`,
+    );
+  } else {
+    console.error(`live auth seeding: copied ${seeded} credential file(s) from ${sourceDir} (chmod 0600)`);
+  }
+  return { sourceDir, seeded };
+}
+
+// Best-effort removal of the tmp sandbox (which may hold seeded credential
+// copies after a --live run). Never throws; never touches evals/results/.
+function cleanupSandbox(sandbox) {
+  if (!sandbox) return;
+  try {
+    rmSync(sandbox, { recursive: true, force: true });
+  } catch {
+    /* best effort */
+  }
+}
+
 function runScenario(s, opts, flight) {
   const startedAt = new Date().toISOString();
   const sandbox = mkdtempSync(join(tmpdir(), `pi-reel-eval-${s.name}-`));
@@ -240,6 +291,10 @@ function runScenario(s, opts, flight) {
 
   const seed = deepMerge({ ledger: { enabled: true }, splice: { enabled: true } }, s.config ?? {});
   writeFileSync(join(agentDir, "pi-reel.json"), `${JSON.stringify(seed, null, 2)}\n`);
+
+  // --live only: seed real credentials read-only into the sandbox agent dir.
+  let liveAuth = { sourceDir: null, seeded: 0 };
+  if (opts.live) liveAuth = seedLiveAuthFiles(agentDir);
 
   const sessionId = `eval-${s.name}-${Date.now().toString(36)}`.replace(/[^a-zA-Z0-9-]/g, "-");
   const steps = [];
@@ -277,11 +332,26 @@ function runScenario(s, opts, flight) {
   let reason = hardFails.length === 0 ? "all expectations held" : `${hardFails.length} expectation(s) failed`;
   if (noModelHit && hardFails.length > 0) {
     status = "skip";
-    reason = "pi reports no models available; needs credentials or --live with login";
+    reason =
+      opts.live && liveAuth.seeded === 0
+        ? `pi reports no models available; no credentials found in ${liveAuth.sourceDir} (run \`pi /login\` or set PI_CODING_AGENT_DIR)`
+        : "pi reports no models available; needs credentials or --live with login";
   } else if (hardFails.length > 0) {
     status = "fail";
   }
-  return { status, reason, startedAt, sandbox, agentDir, sessionDir, sessionId, steps, checks, sessionFiles };
+  return {
+    status,
+    reason,
+    startedAt,
+    sandbox,
+    agentDir,
+    sessionDir,
+    sessionId,
+    steps,
+    checks,
+    sessionFiles,
+    liveAuthSeeded: liveAuth.seeded,
+  };
 }
 
 function recordResult(opts, s, outcome, flight, durationMs) {
@@ -429,8 +499,20 @@ function main() {
       continue;
     }
     const t0 = Date.now();
-    const outcome = runScenario(s, opts, flight);
+    let outcome;
+    try {
+      outcome = runScenario(s, opts, flight);
+    } catch (err) {
+      // runScenario owns its sandbox path only via the outcome; on a throw
+      // there is nothing safe to clean here, so surface the failure.
+      console.error(`FAIL ${s.name} — harness error: ${err?.message ?? err}`);
+      failed++;
+      continue;
+    }
     const { runDir, record } = recordResult(opts, s, outcome, flight, Date.now() - t0);
+    // Sandbox (and any seeded live credential copies) is no longer needed:
+    // session files + tails are already persisted under evals/results/.
+    cleanupSandbox(outcome.sandbox);
     records.push(record);
     if (outcome.status === "fail") failed++;
     if (outcome.status === "skip") skipped++;
