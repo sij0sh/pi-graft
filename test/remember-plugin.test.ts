@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { describe, it } from "node:test";
+
+function hasPython(): boolean {
+  const probe = spawnSync("python3", ["--version"], { encoding: "utf8" });
+  return probe.status === 0;
+}
+
+function runPlugin(request: unknown): { status: number; stdout: string; stderr: string } {
+  const plugin = new URL("../remember_plugin.py", import.meta.url);
+  const child = spawnSync("python3", [plugin.pathname], {
+    input: JSON.stringify(request),
+    encoding: "utf8",
+  });
+  return { status: child.status ?? 1, stdout: String(child.stdout ?? ""), stderr: String(child.stderr ?? "") };
+}
+
+function reelPayload(end: string, statement: string, authority: "human" | "assistant", paths: string[]): Record<string, unknown> {
+  return {
+    schema_version: 1,
+    coverage_start_id: null,
+    coverage_end_id: end,
+    has_human_turn: authority === "human",
+    git_head: null,
+    dirty_files: [],
+    producer_model: "test-model",
+    topics: ["api"],
+    decisions: [],
+    pitfalls: [],
+    invariants: [{ statement, paths, authority }],
+    dead_ends: [],
+    key_files: [{ path: "src/api.ts", role: "target" }],
+    rolling_state: { goal: "Harden API", completed: [], in_progress: [], open_issues: [], next_step: "Test" },
+  };
+}
+
+describe("remember_plugin.py round-trip", () => {
+  it("emits reel_deltas/reel_items with authority mirror, leads, and checkpoint_hints", () => {
+    if (!hasPython()) {
+      console.log("SKIP remember-plugin test: python3 not available");
+      return;
+    }
+    const request = {
+      schema_version: 1,
+      repo: "/repo",
+      parent_sessions: { s2: "s1" },
+      entries: [
+        {
+          recording_id: "r1",
+          session: "s1",
+          entry_id: "c1",
+          timestamp: "2026-12-03T00:00:01Z",
+          order: 1,
+          custom_type: "pi-reel.v1",
+          payload: reelPayload("a1", "Never mutate req.body in src/api.ts", "human", ["src/api.ts"]),
+          cite: "cite-1",
+          ref: "ref-1",
+        },
+        {
+          recording_id: "r1",
+          session: "s2",
+          entry_id: "c2",
+          timestamp: "2026-12-03T00:00:02Z",
+          order: 2,
+          custom_type: "pi-reel.v1",
+          payload: reelPayload("a2", "Assistant guess", "assistant", ["src/other.ts"]),
+          cite: "cite-2",
+          ref: "ref-2",
+        },
+        // Legacy noise must be ignored.
+        {
+          recording_id: "r1",
+          session: "s2",
+          entry_id: "cold",
+          timestamp: "2026-12-03T00:00:03Z",
+          order: 3,
+          custom_type: "remember.annotation.v1",
+          payload: reelPayload("a3", "Legacy", "human", []),
+        },
+      ],
+    };
+    const { status, stdout, stderr } = runPlugin(request);
+    assert.equal(status, 0, `plugin failed: ${stderr}`);
+    const result = JSON.parse(stdout) as {
+      schema_version: number;
+      tables: { reel_deltas: { columns: Record<string, string>; rows: unknown[] }; reel_items: { columns: Record<string, string>; rows: Array<Record<string, unknown>> } };
+      leads: Array<{ category: string }>;
+      checkpoint_hints: { files: string[]; verified_pitfalls: unknown[]; topics: string[] };
+    };
+    assert.equal(result.schema_version, 1);
+    assert.equal(result.tables.reel_deltas.rows.length, 2, "only pi-reel.v1 rows");
+    assert.ok(result.tables.reel_items.rows.length >= 2);
+    const byText = new Map(result.tables.reel_items.rows.map((r) => [r.text, r]));
+    // Human-authority mirror: human invariant stays invariant; assistant demotes to pitfall.
+    assert.equal(byText.get("Never mutate req.body in src/api.ts")?.kind, "invariant");
+    assert.equal(byText.get("Never mutate req.body in src/api.ts")?.authority, "human");
+    const demoted = byText.get("Assistant guess");
+    assert.ok(demoted, "assistant invariant present");
+    assert.equal(demoted.kind, "pitfall", "non-human invariant downgraded to pitfall");
+    assert.ok(result.leads.length >= 2);
+    assert.ok(Array.isArray(result.checkpoint_hints.files));
+    assert.ok(result.checkpoint_hints.files.length <= 16);
+    assert.ok(result.checkpoint_hints.topics.length <= 12);
+    assert.ok((result.checkpoint_hints.verified_pitfalls as unknown[]).length <= 8);
+  });
+
+  it("rejects wrong protocol versions", () => {
+    if (!hasPython()) {
+      console.log("SKIP remember-plugin test: python3 not available");
+      return;
+    }
+    const { status } = runPlugin({ schema_version: 999, entries: [], parent_sessions: {} });
+    assert.notEqual(status, 0);
+  });
+});

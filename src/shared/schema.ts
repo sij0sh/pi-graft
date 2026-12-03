@@ -1,0 +1,657 @@
+import type { CustomEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
+
+export const ENTRY_CUSTOM_TYPE = "pi-reel.v1";
+export const ENTRY_SCHEMA_VERSION = 1 as const;
+
+export const DECISION_STATUSES = ["active", "superseded", "rejected"] as const;
+export type DecisionStatus = (typeof DECISION_STATUSES)[number];
+
+export const KEY_FILE_ROLES = ["target", "dependency", "test", "reference"] as const;
+export type KeyFileRole = (typeof KEY_FILE_ROLES)[number];
+
+export interface LedgerDecision {
+  id: string;
+  statement: string;
+  status: DecisionStatus;
+  supersedes?: string;
+  paths: string[];
+}
+
+export interface LedgerPitfall {
+  statement: string;
+  paths: string[];
+}
+
+export interface LedgerInvariant {
+  statement: string;
+  paths: string[];
+  /** Stamped deterministically by code from whether the delta had human user prose. */
+  authority: "human" | "assistant";
+}
+
+export interface LedgerDeadEnd {
+  approach: string;
+  reason: string;
+  paths: string[];
+}
+
+export interface LedgerKeyFile {
+  path: string;
+  role: KeyFileRole;
+}
+
+export interface RollingState {
+  goal: string;
+  completed: string[];
+  in_progress: string[];
+  open_issues: string[];
+  next_step: string;
+}
+
+export interface ReelEntryV1 {
+  schema_version: typeof ENTRY_SCHEMA_VERSION;
+  // Code-owned envelope (never LLM-generated)
+  coverage_start_id: string | null;
+  coverage_end_id: string;
+  has_human_turn: boolean;
+  git_head: string | null;
+  dirty_files: string[];
+  producer_model: string;
+  // Verbatim-merged semantic payload
+  topics: string[];
+  decisions: LedgerDecision[];
+  pitfalls: LedgerPitfall[];
+  invariants: LedgerInvariant[];
+  dead_ends: LedgerDeadEnd[];
+  key_files: LedgerKeyFile[];
+  rolling_state: RollingState;
+}
+
+/** LLM-owned delta fields parsed from the 1-shot annotator output. */
+export interface ReelDeltaFields {
+  topics: string[];
+  decisions: LedgerDecision[];
+  pitfalls: LedgerPitfall[];
+  invariants: Array<string | LedgerInvariant>;
+  dead_ends: Array<LedgerDeadEnd | { approach: string; reason: string; paths?: string[] }>;
+  key_files: LedgerKeyFile[];
+  rolling_state: RollingState;
+}
+
+export interface StoredReelEntry {
+  entryId: string;
+  timestamp: string;
+  data: ReelEntryV1;
+}
+
+export interface ReducedReel {
+  topics: string[];
+  decisions: LedgerDecision[];
+  pitfalls: LedgerPitfall[];
+  invariants: LedgerInvariant[];
+  dead_ends: LedgerDeadEnd[];
+  key_files: LedgerKeyFile[];
+  rolling_state: RollingState;
+}
+
+const MAX_TOPICS = 8;
+const MAX_DECISIONS = 24;
+const MAX_PITFALLS = 16;
+const MAX_INVARIANTS = 16;
+const MAX_DEAD_ENDS = 16;
+const MAX_KEY_FILES = 24;
+const MAX_ROLLING_ITEMS = 16;
+const MAX_PATHS_PER_ITEM = 12;
+const MAX_TEXT_CHARS = 500;
+const MAX_SHORT_CHARS = 120;
+
+const DECISION_STATUS_SET = new Set<string>(DECISION_STATUSES);
+const KEY_FILE_ROLE_SET = new Set<string>(KEY_FILE_ROLES);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function cleanText(value: unknown, maxChars: number): string {
+  if (typeof value !== "string") return "";
+  const collapsed = value.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= maxChars) return collapsed;
+  return `${collapsed.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+function cleanStringList(value: unknown, maxItems: number, maxChars: number): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of value) {
+    const cleaned = cleanText(item, maxChars);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    result.push(cleaned);
+    if (result.length >= maxItems) break;
+  }
+  return result;
+}
+
+export function cleanPaths(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const cleaned = item.trim().replace(/^\.\//, "");
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    result.push(cleaned.slice(0, 240));
+    if (result.length >= MAX_PATHS_PER_ITEM) break;
+  }
+  return result;
+}
+
+function cleanAuthority(value: unknown, hasHumanTurn: boolean): "human" | "assistant" {
+  if (value === "human" || value === "assistant") return value;
+  return hasHumanTurn ? "human" : "assistant";
+}
+
+/** Structural validation for `pi-reel.v1` entries read from a session branch. */
+export function isReelEntryV1(value: unknown): value is ReelEntryV1 {
+  if (!isRecord(value)) return false;
+  if (value.schema_version !== ENTRY_SCHEMA_VERSION) return false;
+  if (value.coverage_start_id !== null && typeof value.coverage_start_id !== "string") return false;
+  if (typeof value.coverage_end_id !== "string" || value.coverage_end_id.length === 0) return false;
+  if (typeof value.has_human_turn !== "boolean") return false;
+  if (value.git_head !== null && typeof value.git_head !== "string") return false;
+  if (!isStringArray(value.dirty_files)) return false;
+  if (typeof value.producer_model !== "string" || value.producer_model.length === 0) return false;
+
+  if (!isStringArray(value.topics)) return false;
+
+  if (!Array.isArray(value.decisions)) return false;
+  for (const item of value.decisions) {
+    if (!isRecord(item)) return false;
+    if (typeof item.id !== "string" || item.id.length === 0) return false;
+    if (typeof item.statement !== "string" || item.statement.length === 0) return false;
+    if (typeof item.status !== "string" || !DECISION_STATUS_SET.has(item.status)) return false;
+    if (item.supersedes !== undefined && typeof item.supersedes !== "string") return false;
+    if (!isStringArray(item.paths)) return false;
+  }
+
+  if (!Array.isArray(value.pitfalls)) return false;
+  for (const item of value.pitfalls) {
+    if (!isRecord(item)) return false;
+    if (typeof item.statement !== "string" || item.statement.length === 0) return false;
+    if (!isStringArray(item.paths)) return false;
+  }
+
+  if (!Array.isArray(value.invariants)) return false;
+  for (const item of value.invariants) {
+    if (!isRecord(item)) return false;
+    if (typeof item.statement !== "string" || item.statement.length === 0) return false;
+    if (!isStringArray(item.paths)) return false;
+    if (item.authority !== "human" && item.authority !== "assistant") return false;
+  }
+
+  if (!Array.isArray(value.dead_ends)) return false;
+  for (const item of value.dead_ends) {
+    if (!isRecord(item)) return false;
+    if (typeof item.approach !== "string" || item.approach.length === 0) return false;
+    if (typeof item.reason !== "string" || item.reason.length === 0) return false;
+    if (!isStringArray(item.paths)) return false;
+  }
+
+  if (!Array.isArray(value.key_files)) return false;
+  for (const item of value.key_files) {
+    if (!isRecord(item)) return false;
+    if (typeof item.path !== "string" || item.path.length === 0) return false;
+    if (typeof item.role !== "string" || !KEY_FILE_ROLE_SET.has(item.role)) return false;
+  }
+
+  if (!isRecord(value.rolling_state)) return false;
+  const rs = value.rolling_state;
+  if (typeof rs.goal !== "string") return false;
+  if (!isStringArray(rs.completed)) return false;
+  if (!isStringArray(rs.in_progress)) return false;
+  if (!isStringArray(rs.open_issues)) return false;
+  if (typeof rs.next_step !== "string") return false;
+
+  return true;
+}
+
+/** Finds the newest structurally valid `pi-reel.v1` entry on a branch. */
+export function findLatestEntry(branch: readonly SessionEntry[]): StoredReelEntry | undefined {
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    const entry = branch[i];
+    if (entry.type !== "custom") continue;
+    const custom = entry as CustomEntry;
+    if (custom.customType !== ENTRY_CUSTOM_TYPE) continue;
+    if (!isReelEntryV1(custom.data)) continue;
+    return {
+      entryId: custom.id,
+      timestamp: custom.timestamp,
+      data: custom.data,
+    };
+  }
+  return undefined;
+}
+
+/** Extracts a JSON object from raw LLM output (tolerating fences/prose). */
+export function extractJsonObject(rawText: string): Record<string, unknown> {
+  const trimmed = rawText.trim();
+  if (!trimmed) throw new Error("Annotator model returned empty output");
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (isRecord(parsed)) return parsed;
+  } catch {
+    // fall through
+  }
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  if (fenceMatch?.[1]) {
+    try {
+      const parsed: unknown = JSON.parse(fenceMatch[1].trim());
+      if (isRecord(parsed)) return parsed;
+    } catch {
+      // fall through
+    }
+  }
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+      if (isRecord(parsed)) return parsed;
+    } catch (error) {
+      throw new Error(
+        `Annotator model returned invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  throw new Error("Annotator model output did not contain a JSON object");
+}
+
+/**
+ * Parses and normalizes LLM-owned delta fields. Rejects output missing
+ * `rolling_state`; clamps so noisy completions cannot bloat the session JSONL.
+ */
+export function parseReelDeltaOutput(rawText: string): ReelDeltaFields {
+  const raw = extractJsonObject(rawText);
+  if (!isRecord(raw.rolling_state)) {
+    throw new Error("Annotator JSON is missing required 'rolling_state' object");
+  }
+
+  const topics = cleanStringList(
+    Array.isArray(raw.topics)
+      ? raw.topics.map((t) => (typeof t === "string" ? t.toLowerCase() : t))
+      : raw.topics,
+    MAX_TOPICS,
+    64,
+  );
+
+  const decisions: LedgerDecision[] = [];
+  if (Array.isArray(raw.decisions)) {
+    const seenIds = new Set<string>();
+    for (let i = 0; i < raw.decisions.length && decisions.length < MAX_DECISIONS; i += 1) {
+      const item = raw.decisions[i];
+      if (!isRecord(item)) continue;
+      const statement = cleanText(item.statement, MAX_TEXT_CHARS);
+      if (!statement) continue;
+      const rawId = cleanText(item.id, 24) || `D${decisions.length + 1}`;
+      const id = seenIds.has(rawId) ? `D${decisions.length + 1}` : rawId;
+      seenIds.add(id);
+      const rawStatus = typeof item.status === "string" ? item.status.trim().toLowerCase() : "active";
+      const status: DecisionStatus = DECISION_STATUS_SET.has(rawStatus)
+        ? (rawStatus as DecisionStatus)
+        : "active";
+      const supersedes = cleanText(item.supersedes, 24);
+      const decision: LedgerDecision = {
+        id,
+        statement,
+        status,
+        paths: cleanPaths(item.paths),
+      };
+      if (supersedes) decision.supersedes = supersedes;
+      decisions.push(decision);
+    }
+  }
+
+  const pitfalls: LedgerPitfall[] = [];
+  if (Array.isArray(raw.pitfalls)) {
+    const seen = new Set<string>();
+    for (const item of raw.pitfalls) {
+      if (pitfalls.length >= MAX_PITFALLS) break;
+      if (!isRecord(item)) continue;
+      const statement = cleanText(item.statement, MAX_TEXT_CHARS);
+      if (!statement || seen.has(statement)) continue;
+      seen.add(statement);
+      pitfalls.push({ statement, paths: cleanPaths(item.paths) });
+    }
+  }
+
+  const invariants: Array<string | LedgerInvariant> = [];
+  if (Array.isArray(raw.invariants)) {
+    const seen = new Set<string>();
+    for (const item of raw.invariants) {
+      if (invariants.length >= MAX_INVARIANTS) break;
+      if (typeof item === "string") {
+        const statement = cleanText(item, MAX_TEXT_CHARS);
+        if (!statement || seen.has(statement)) continue;
+        seen.add(statement);
+        invariants.push(statement);
+      } else if (isRecord(item)) {
+        const statement = cleanText(item.statement, MAX_TEXT_CHARS);
+        if (!statement || seen.has(statement)) continue;
+        seen.add(statement);
+        invariants.push({
+          statement,
+          paths: cleanPaths(item.paths),
+          authority: item.authority === "human" || item.authority === "assistant"
+            ? item.authority
+            : "assistant",
+        });
+      }
+    }
+  }
+
+  const dead_ends: ReelDeltaFields["dead_ends"] = [];
+  if (Array.isArray(raw.dead_ends)) {
+    const seen = new Set<string>();
+    for (const item of raw.dead_ends) {
+      if (dead_ends.length >= MAX_DEAD_ENDS) break;
+      if (!isRecord(item)) continue;
+      const approach = cleanText(item.approach, MAX_TEXT_CHARS);
+      const reason = cleanText(item.reason, MAX_TEXT_CHARS);
+      if (!approach || !reason) continue;
+      const key = `${approach}::${reason}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      dead_ends.push({ approach, reason, paths: cleanPaths(item.paths) });
+    }
+  }
+
+  const key_files: LedgerKeyFile[] = [];
+  if (Array.isArray(raw.key_files)) {
+    const seenPaths = new Set<string>();
+    for (const item of raw.key_files) {
+      if (key_files.length >= MAX_KEY_FILES) break;
+      if (!isRecord(item)) continue;
+      const path = typeof item.path === "string" ? item.path.trim().replace(/^\.\//, "") : "";
+      if (!path || seenPaths.has(path)) continue;
+      seenPaths.add(path);
+      const rawRole = typeof item.role === "string" ? item.role.trim().toLowerCase() : "reference";
+      const role: KeyFileRole = KEY_FILE_ROLE_SET.has(rawRole)
+        ? (rawRole as KeyFileRole)
+        : "reference";
+      key_files.push({ path: path.slice(0, 240), role });
+    }
+  }
+
+  const rs = raw.rolling_state;
+  const rolling_state: RollingState = {
+    goal: cleanText(rs.goal, MAX_TEXT_CHARS),
+    completed: cleanStringList(rs.completed, MAX_ROLLING_ITEMS, MAX_SHORT_CHARS * 2),
+    in_progress: cleanStringList(rs.in_progress, MAX_ROLLING_ITEMS, MAX_SHORT_CHARS * 2),
+    open_issues: cleanStringList(rs.open_issues, MAX_ROLLING_ITEMS, MAX_SHORT_CHARS * 2),
+    next_step: cleanText(rs.next_step, MAX_TEXT_CHARS),
+  };
+
+  return { topics, decisions, pitfalls, invariants, dead_ends, key_files, rolling_state };
+}
+
+function normalizeDeltaInvariants(
+  items: ReelDeltaFields["invariants"],
+  hasHumanTurn: boolean,
+): LedgerInvariant[] {
+  const out: LedgerInvariant[] = [];
+  for (const item of items) {
+    if (typeof item === "string") {
+      out.push({
+        statement: item,
+        paths: [],
+        authority: hasHumanTurn ? "human" : "assistant",
+      });
+    } else {
+      out.push({
+        statement: item.statement,
+        paths: item.paths ?? [],
+        authority: cleanAuthority(item.authority, hasHumanTurn),
+      });
+    }
+  }
+  return out;
+}
+
+function normalizeDeltaDeadEnds(items: ReelDeltaFields["dead_ends"]): LedgerDeadEnd[] {
+  return items.map((d) => ({
+    approach: d.approach,
+    reason: d.reason,
+    paths: d.paths ?? [],
+  }));
+}
+
+/**
+ * Deterministically merges a delta onto previous state, preserving prior
+ * verbatim statements so multi-hook runs never suffer paraphrasing drift.
+ *
+ * Human-authority lock: a newly proposed invariant on a delta without a
+ * human user turn is downgraded to a pitfall. Human invariants sort first
+ * when clamping to MAX_INVARIANTS so assistant items can never evict them.
+ */
+export function mergeReelFields(
+  previous: ReducedReel | undefined,
+  delta: ReelDeltaFields,
+  hasHumanTurn: boolean,
+): ReducedReel {
+  if (!previous) {
+    const invariants = normalizeDeltaInvariants(delta.invariants, hasHumanTurn);
+    const human: LedgerInvariant[] = [];
+    const asst: LedgerInvariant[] = [];
+    const demoted: LedgerPitfall[] = [];
+    for (const inv of invariants) {
+      if (inv.authority === "human") human.push(inv);
+      else {
+        // Downgrade non-human invariants proposed without human turn.
+        if (!hasHumanTurn) demoted.push({ statement: inv.statement, paths: inv.paths });
+        else asst.push(inv);
+      }
+    }
+    return {
+      topics: delta.topics.slice(0, MAX_TOPICS),
+      decisions: delta.decisions.slice(-MAX_DECISIONS),
+      pitfalls: [...delta.pitfalls, ...demoted].slice(-MAX_PITFALLS),
+      invariants: [...human, ...asst].slice(0, MAX_INVARIANTS),
+      dead_ends: normalizeDeltaDeadEnds(delta.dead_ends).slice(-MAX_DEAD_ENDS),
+      key_files: delta.key_files.slice(-MAX_KEY_FILES),
+      rolling_state: delta.rolling_state,
+    };
+  }
+
+  const topics = cleanStringList([...delta.topics, ...previous.topics], MAX_TOPICS, 64);
+
+  const decisionsById = new Map<string, LedgerDecision>();
+  const decisionOrder: string[] = [];
+  for (const prev of previous.decisions) {
+    decisionsById.set(prev.id, { ...prev, paths: [...prev.paths] });
+    decisionOrder.push(prev.id);
+  }
+  const existingStatements = new Set(previous.decisions.map((d) => d.statement));
+  for (const item of delta.decisions) {
+    if (item.supersedes && decisionsById.has(item.supersedes)) {
+      const target = decisionsById.get(item.supersedes)!;
+      if (target.status === "active") target.status = "superseded";
+    }
+    const existing = decisionsById.get(item.id);
+    if (existing) {
+      if (item.status !== existing.status) existing.status = item.status;
+      if (item.paths.length > 0) existing.paths = cleanPaths([...existing.paths, ...item.paths]);
+      continue;
+    }
+    if (existingStatements.has(item.statement)) continue;
+    existingStatements.add(item.statement);
+    decisionsById.set(item.id, item);
+    decisionOrder.push(item.id);
+  }
+  const decisions = decisionOrder.map((id) => decisionsById.get(id)!).slice(-MAX_DECISIONS);
+
+  const pitfalls: LedgerPitfall[] = [];
+  const seenPitfalls = new Map<string, LedgerPitfall>();
+  for (const item of [...previous.pitfalls, ...delta.pitfalls]) {
+    const existing = seenPitfalls.get(item.statement);
+    if (existing) {
+      existing.paths = cleanPaths([...existing.paths, ...item.paths]);
+      continue;
+    }
+    const copy: LedgerPitfall = { statement: item.statement, paths: [...item.paths] };
+    seenPitfalls.set(item.statement, copy);
+    pitfalls.push(copy);
+  }
+  // Human-authority lock on the merge path: demote non-human invariants.
+  for (const inv of normalizeDeltaInvariants(delta.invariants, hasHumanTurn)) {
+    if (inv.authority === "human") continue;
+    if (hasHumanTurn) continue;
+    const existing = seenPitfalls.get(inv.statement);
+    if (existing) {
+      existing.paths = cleanPaths([...existing.paths, ...inv.paths]);
+      continue;
+    }
+    const copy: LedgerPitfall = { statement: inv.statement, paths: [...inv.paths] };
+    seenPitfalls.get(inv.statement);
+    seenPitfalls.set(inv.statement, copy);
+    pitfalls.push(copy);
+  }
+
+  const candidateInvariants: LedgerInvariant[] = [...previous.invariants];
+  for (const inv of normalizeDeltaInvariants(delta.invariants, hasHumanTurn)) {
+    if (inv.authority !== "human" && !hasHumanTurn) continue; // demoted above
+    if (candidateInvariants.some((p) => p.statement === inv.statement)) {
+      const prev = candidateInvariants.find((p) => p.statement === inv.statement)!;
+      prev.paths = cleanPaths([...prev.paths, ...inv.paths]);
+      if (prev.authority !== "human" && inv.authority === "human") prev.authority = "human";
+      continue;
+    }
+    candidateInvariants.push(inv);
+  }
+  candidateInvariants.sort((a, b) => {
+    if (a.authority === b.authority) return 0;
+    return a.authority === "human" ? -1 : 1;
+  });
+  const invariants = candidateInvariants.slice(0, MAX_INVARIANTS);
+
+  const dead_ends: LedgerDeadEnd[] = [];
+  const seenDeadEnds = new Set<string>();
+  for (const item of [...previous.dead_ends, ...normalizeDeltaDeadEnds(delta.dead_ends)]) {
+    const key = `${item.approach}::${item.reason}`;
+    if (seenDeadEnds.has(key)) continue;
+    seenDeadEnds.add(key);
+    dead_ends.push(item);
+  }
+
+  const keyFilesByPath = new Map<string, LedgerKeyFile>();
+  for (const item of previous.key_files) keyFilesByPath.set(item.path, item);
+  for (const item of delta.key_files) keyFilesByPath.set(item.path, item);
+  const key_files = Array.from(keyFilesByPath.values()).slice(-MAX_KEY_FILES);
+
+  const rolling_state: RollingState = {
+    goal: delta.rolling_state.goal || previous.rolling_state.goal,
+    completed: delta.rolling_state.completed.length > 0
+      ? delta.rolling_state.completed
+      : previous.rolling_state.completed,
+    in_progress: delta.rolling_state.in_progress,
+    open_issues: delta.rolling_state.open_issues,
+    next_step: delta.rolling_state.next_step,
+  };
+
+  return {
+    topics,
+    decisions,
+    pitfalls: pitfalls.slice(-MAX_PITFALLS),
+    invariants,
+    dead_ends: dead_ends.slice(-MAX_DEAD_ENDS),
+    key_files,
+    rolling_state,
+  };
+}
+
+/** Back-compat alias for the ledger name used across ported modules. */
+export const mergeAnnotationFields = mergeReelFields;
+export type LlmAnnotationFields = ReelDeltaFields;
+
+/** Folds oldest-ancestor-first lineage into one reduced snapshot. */
+export function reduceReelEntries(entries: readonly ReelEntryV1[]): ReducedReel {
+  let acc: ReducedReel | undefined;
+  for (const entry of entries) {
+    acc = mergeReelFields(acc, {
+      topics: entry.topics,
+      decisions: entry.decisions,
+      pitfalls: entry.pitfalls,
+      invariants: entry.invariants,
+      dead_ends: entry.dead_ends,
+      key_files: entry.key_files,
+      rolling_state: entry.rolling_state,
+    }, entry.has_human_turn);
+  }
+  return acc ?? {
+    topics: [],
+    decisions: [],
+    pitfalls: [],
+    invariants: [],
+    dead_ends: [],
+    key_files: [],
+    rolling_state: { goal: "", completed: [], in_progress: [], open_issues: [], next_step: "" },
+  };
+}
+
+/**
+ * Path-anchored reactivation: walk full S1..Sn lineage and recover items
+ * evicted by MAX_* caps whenever `workingPaths` touches one of their paths.
+ */
+export function selectForFork(
+  lineage: readonly ReelEntryV1[],
+  workingPaths: readonly string[],
+): ReducedReel {
+  const reduced = reduceReelEntries(lineage);
+  if (workingPaths.length === 0) return reduced;
+  const working = new Set(workingPaths.map((p) => p.trim().replace(/^\.\//, "")));
+  const overlaps = (paths: readonly string[]): boolean =>
+    paths.some((p) => working.has(p.trim().replace(/^\.\//, "")));
+
+  const collect = <T extends { paths?: readonly string[] }>(items: readonly T[]): T[] =>
+    items.filter((i) => i.paths && overlaps(i.paths));
+
+  const reactivated = {
+    decisions: [] as LedgerDecision[],
+    pitfalls: [] as LedgerPitfall[],
+    invariants: [] as LedgerInvariant[],
+    dead_ends: [] as LedgerDeadEnd[],
+  };
+  for (const entry of lineage) {
+    for (const d of collect(entry.decisions)) {
+      if (!reduced.decisions.some((r) => r.id === d.id)) reactivated.decisions.push(d);
+    }
+    for (const p of collect(entry.pitfalls)) {
+      if (!reduced.pitfalls.some((r) => r.statement === p.statement)) reactivated.pitfalls.push(p);
+    }
+    for (const v of collect(entry.invariants)) {
+      if (!reduced.invariants.some((r) => r.statement === v.statement)) reactivated.invariants.push(v);
+    }
+    for (const x of collect(entry.dead_ends)) {
+      if (!reduced.dead_ends.some((r) => r.approach === x.approach && r.reason === x.reason)) {
+        reactivated.dead_ends.push(x);
+      }
+    }
+  }
+  // Path-scoped fork view: when working paths are given, keep only items
+  // touching them (plus reactivated evicted items, which overlap by
+  // construction). Items with empty paths are kept fail-open.
+  const scoped = <T extends { paths: readonly string[] }>(items: readonly T[]): T[] =>
+    items.filter((i) => i.paths.length === 0 || overlaps(i.paths));
+  return {
+    ...reduced,
+    decisions: [...reactivated.decisions, ...scoped(reduced.decisions)].slice(-MAX_DECISIONS),
+    pitfalls: [...reactivated.pitfalls, ...scoped(reduced.pitfalls)].slice(-MAX_PITFALLS),
+    invariants: [...reactivated.invariants, ...scoped(reduced.invariants)].slice(0, MAX_INVARIANTS),
+    dead_ends: [...reactivated.dead_ends, ...scoped(reduced.dead_ends)].slice(-MAX_DEAD_ENDS),
+  };
+}

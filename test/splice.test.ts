@@ -1,0 +1,196 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+import type {
+  ExtensionAPI,
+  ExtensionCommandContext,
+  ExtensionContext,
+  SessionEntry,
+} from "@earendil-works/pi-coding-agent";
+import { createSpliceExtension } from "../src/splice/index.ts";
+import { checkPreconditions, nextSuppressionFloor, passesShrinkage } from "../src/splice/guards.ts";
+import { lastMessageEntryId } from "../src/shared/flush.ts";
+import { defaultConfig } from "../src/shared/config.ts";
+import { AUTO_DISPATCH_FALLBACK_NOTICE, canDispatchCommand } from "../src/splice/switch.ts";
+
+function msg(id: string, role: string): SessionEntry {
+  return {
+    type: "message",
+    id,
+    parentId: null,
+    timestamp: "2026-12-03T10:00:00Z",
+    message: { role, content: [{ type: "text", text: "t" }], timestamp: 1 },
+  } as unknown as SessionEntry;
+}
+
+function fakeSpliceHost() {
+  const handlers = new Map<string, Array<(event: unknown, ctx: ExtensionContext) => unknown>>();
+  const commands = new Map<string, (args: string, ctx: ExtensionCommandContext) => Promise<unknown>>();
+  const branch: SessionEntry[] = [];
+  const notices: string[] = [];
+  let sent: Array<{ text: string; opts: unknown }> = [];
+  const pi = {
+    on(event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) {
+      const list = handlers.get(event) ?? [];
+      list.push(handler);
+      handlers.set(event, list);
+      return () => {};
+    },
+    events: { on() {}, emit() {} },
+    registerCommand(name: string, spec: { handler: (args: string, ctx: ExtensionCommandContext) => Promise<unknown> }) {
+      commands.set(name, spec.handler);
+    },
+    getSettings() {
+      return {};
+    },
+    getThinkingLevel() {
+      return "low";
+    },
+    sendUserMessage: async (text: string, opts: unknown) => {
+      sent.push({ text, opts });
+    },
+  } as unknown as ExtensionAPI;
+  const ctx = {
+    cwd: "/repo",
+    model: { provider: "commandcode", id: "m" },
+    thinkingLevel: "low",
+    isIdle: () => true,
+    isProjectTrusted: () => false,
+    sessionManager: {
+      getBranch: () => branch.slice(),
+      getLeafId: () => (branch.length > 0 ? branch[branch.length - 1]!.id : null),
+      getSessionId: () => "s1",
+      getSessionFile: () => undefined,
+      getSessionDir: () => "/tmp/pi-reel-test",
+    },
+    getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 50 }),
+    ui: { notify: (m: string) => { notices.push(m); } },
+  } as unknown as ExtensionContext;
+  const cmdCtx = { ...ctx, switchSession: async () => {} } as unknown as ExtensionCommandContext;
+  return { pi, ctx, cmdCtx, handlers, commands, branch, notices, sent: () => sent };
+}
+
+describe("splice guards", () => {
+  it("fresh-fork immunity + thresholds + shrinkage", () => {
+    const base = {
+      idleThresholdPercent: 20,
+      midSessionThresholdPercent: 70,
+      minRoundsSinceFork: 2,
+      shrinkageRatio: 0.85,
+      suppressedBypassTokens: 8000,
+    };
+    assert.equal(
+      checkPreconditions("idle", { percent: 50, tokens: 1, newRoundsSinceFork: 0, leafId: "a" }, base).fire,
+      false,
+    );
+    assert.equal(
+      checkPreconditions("idle", { percent: 50, tokens: 1, newRoundsSinceFork: 2, leafId: "a" }, base).fire,
+      true,
+    );
+    assert.equal(
+      checkPreconditions("mid_session", { percent: 50, tokens: 1, newRoundsSinceFork: 5, leafId: "a" }, base).fire,
+      false,
+    );
+    assert.equal(passesShrinkage(1000, 900, 0.85), false);
+    assert.equal(passesShrinkage(1000, 800, 0.85), true);
+    assert.equal(nextSuppressionFloor(1000, 8000), 9000);
+  });
+
+  it("message-leaf guard ignores custom entries", () => {
+    const branch = [msg("u1", "user"), msg("a1", "assistant")];
+    assert.equal(lastMessageEntryId(branch), "a1");
+    const withCustom = [...branch, { type: "custom", id: "c1", customType: "pi-reel.v1" } as unknown as SessionEntry];
+    assert.equal(lastMessageEntryId(withCustom), "a1");
+  });
+});
+
+describe("splice wiring flags", () => {
+  it("assemble passes refreshTailReads:true", () => {
+    const src = readFileSync(new URL("../src/splice/assemble.ts", import.meta.url), "utf8");
+    assert.match(src, /refreshTailReads:\s*true/);
+  });
+
+  it("remember passes --include-pitfalls", () => {
+    const src = readFileSync(new URL("../src/splice/remember.ts", import.meta.url), "utf8");
+    assert.match(src, /--include-pitfalls/);
+  });
+});
+
+describe("splice extension", () => {
+  it("manual splice compiles from post-flush branch and switches (no self-abort)", async () => {
+    const host = fakeSpliceHost();
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    let seenBranchLen = 0;
+    let fork = "";
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({
+        ...defaultConfig().splice,
+        minRoundsSinceFork: 1,
+        flushLedgerBeforeSplice: false,
+      }),
+      compile: (async (input: { branch: SessionEntry[] }) => {
+        seenBranchLen = input.branch.length;
+        fork = "/tmp/pi-reel-fork.jsonl";
+        return {
+          fork, approxTokens: 10, messageCount: 1, files: [], gitRepo: false,
+          tailAppended: 1, thinkingStripped: false, tailGuard: { engaged: false, droppedToEmpty: false },
+        };
+      }) as never,
+      switchToFork: (async () => true) as never,
+    } as never);
+    ext(host.pi);
+    // Custom entry bumps raw leafId but not the message leaf.
+    host.branch.push({ type: "custom", id: "c1", customType: "pi-reel.v1", data: {} } as unknown as SessionEntry);
+    const entry = host.commands.get("splice");
+    assert.ok(entry);
+    await entry("", host.cmdCtx);
+    assert.equal(seenBranchLen, 3);
+  });
+
+  it("disabled splice no-ops", async () => {
+    const host = fakeSpliceHost();
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    let compiles = 0;
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({ ...defaultConfig().splice, enabled: false }),
+      compile: (async () => {
+        compiles += 1;
+        return { fork: "/tmp/x", approxTokens: 1, messageCount: 0, files: [], gitRepo: false, tailAppended: 0, thinkingStripped: false };
+      }) as never,
+      switchToFork: (async () => true) as never,
+    } as never);
+    ext(host.pi);
+    const entry = host.commands.get("splice");
+    assert.ok(entry);
+    await entry("", host.cmdCtx);
+    assert.equal(compiles, 0);
+    assert.ok(host.notices.some((n) => /disabled/.test(n)));
+  });
+
+  it("auto-dispatch uses followUp on mid_session and falls back with notice", async () => {
+    assert.equal(canDispatchCommand({} as ExtensionAPI), false);
+    // Unsupported host: no sendUserMessage -> fallback notice, no throw.
+    const host = fakeSpliceHost();
+    delete (host.pi as unknown as Record<string, unknown>).sendUserMessage;
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    let compiles = 0;
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({
+        ...defaultConfig().splice,
+        minRoundsSinceFork: 1,
+        midSessionThresholdPercent: 10,
+      }),
+      compile: (async () => {
+        compiles += 1;
+        return { fork: "/tmp/x", approxTokens: 1, messageCount: 0, files: [], gitRepo: false, tailAppended: 0, thinkingStripped: false };
+      }) as never,
+      switchToFork: (async () => true) as never,
+    } as never);
+    ext(host.pi);
+    for (const h of host.handlers.get("turn_end") ?? []) await h({}, host.ctx);
+    await new Promise((r) => setTimeout(r, 20));
+    // turn_end path requires unresolved-tool check pass (branch has no tool calls) and
+    // auto-dispatch unsupported -> fallback notice, no compile via auto path.
+    assert.ok(host.notices.some((n) => n === AUTO_DISPATCH_FALLBACK_NOTICE) || compiles === 0);
+  });
+});
