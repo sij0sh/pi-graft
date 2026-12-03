@@ -7,7 +7,7 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { createSpliceExtension } from "../src/splice/index.ts";
+import { createSpliceExtension, resolveSpliceModel } from "../src/splice/index.ts";
 import { checkPreconditions, nextSuppressionFloor, passesShrinkage } from "../src/splice/guards.ts";
 import { lastMessageEntryId } from "../src/shared/flush.ts";
 import { defaultConfig } from "../src/shared/config.ts";
@@ -113,6 +113,106 @@ describe("splice wiring flags", () => {
   it("remember passes --include-pitfalls", () => {
     const src = readFileSync(new URL("../src/splice/remember.ts", import.meta.url), "utf8");
     assert.match(src, /--include-pitfalls/);
+  });
+});
+
+describe("splice model resolution", () => {
+  const base = defaultConfig().splice;
+  const ctxWith = (model: unknown) => ({ model }) as never;
+
+  it("file splice.model wins over Pi defaults and session model", () => {
+    assert.deepEqual(
+      resolveSpliceModel(
+        ctxWith({ provider: "S", id: "s" }),
+        { ...base, model: { provider: "A", id: "a" } },
+        { provider: "P", id: "p" },
+      ),
+      { provider: "A", model: "a" },
+    );
+  });
+
+  it("Pi defaults beat the session model", () => {
+    assert.deepEqual(
+      resolveSpliceModel(ctxWith({ provider: "S", id: "s" }), base, { provider: "P", id: "p" }),
+      { provider: "P", model: "p" },
+    );
+  });
+
+  it("session model beats the builtin default", () => {
+    assert.deepEqual(
+      resolveSpliceModel(ctxWith({ provider: "S", id: "s" }), base, undefined),
+      { provider: "S", model: "s" },
+    );
+  });
+
+  it("builtin defaultProvider/defaultModel is last", () => {
+    assert.deepEqual(resolveSpliceModel(ctxWith(undefined), base, undefined), {
+      provider: "commandcode",
+      model: "deepseek/deepseek-v4.1-flash",
+    });
+  });
+
+  it("well-formed unknown pair passes through without registry gating", () => {
+    assert.deepEqual(
+      resolveSpliceModel(ctxWith(undefined), { ...base, model: { provider: "ZZZ", id: "zzz" } }, undefined),
+      { provider: "ZZZ", model: "zzz" },
+    );
+  });
+
+  it("manual splice passes file model to compile ahead of injected Pi defaults", async () => {
+    const host = fakeSpliceHost();
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    let seen: { provider: string; model: string } | undefined;
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({
+        ...defaultConfig().splice,
+        model: { provider: "A", id: "a" },
+        minRoundsSinceFork: 1,
+        flushLedgerBeforeSplice: false,
+      }),
+      getPiDefaults: () => ({ provider: "P", id: "p" }),
+      compile: (async (input: { provider: string; model: string }) => {
+        seen = { provider: input.provider, model: input.model };
+        return {
+          fork: "/tmp/pi-reel-fork.jsonl", approxTokens: 10, messageCount: 1, files: [], gitRepo: false,
+          tailAppended: 1, thinkingStripped: false, tailGuard: { engaged: false, droppedToEmpty: false },
+        };
+      }) as never,
+      switchToFork: (async () => true) as never,
+    } as never);
+    ext(host.pi);
+    const entry = host.commands.get("splice");
+    assert.ok(entry);
+    await entry("", host.cmdCtx);
+    assert.deepEqual(seen, { provider: "A", model: "a" });
+  });
+
+  it("default Pi-defaults seam falls through to the session model", async () => {
+    const host = fakeSpliceHost();
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    let seen: { provider: string; model: string } | undefined;
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({
+        ...defaultConfig().splice,
+        minRoundsSinceFork: 1,
+        flushLedgerBeforeSplice: false,
+      }),
+      compile: (async (input: { provider: string; model: string }) => {
+        seen = { provider: input.provider, model: input.model };
+        return {
+          fork: "/tmp/pi-reel-fork.jsonl", approxTokens: 10, messageCount: 1, files: [], gitRepo: false,
+          tailAppended: 1, thinkingStripped: false, tailGuard: { engaged: false, droppedToEmpty: false },
+        };
+      }) as never,
+      switchToFork: (async () => true) as never,
+    } as never);
+    ext(host.pi);
+    const entry = host.commands.get("splice");
+    assert.ok(entry);
+    await entry("", host.cmdCtx);
+    // Fake host pi.getSettings() returns {} (no Pi defaults), so the
+    // session model (commandcode/m) wins over the builtin default.
+    assert.deepEqual(seen, { provider: "commandcode", model: "m" });
   });
 });
 

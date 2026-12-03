@@ -86,6 +86,7 @@ throws (with a notifying caller) on invalid values.
 {
   "ledger": {
     "enabled": true,
+    "model": { "provider": "commandcode", "id": "deepseek/deepseek-v4.1-flash" },
     "thinkingLevel": "low",
     "maxTokens": 2048,
     "tokenDeltaThreshold": 12000,
@@ -95,6 +96,7 @@ throws (with a notifying caller) on invalid values.
   },
   "splice": {
     "enabled": true,
+    "model": { "provider": "commandcode", "id": "deepseek/deepseek-v4.1-flash" },
     "idleThresholdPercent": 20,
     "midSessionThresholdPercent": 70,
     "minRoundsSinceFork": 2,
@@ -116,6 +118,46 @@ throws (with a notifying caller) on invalid values.
 `ledger.enabled: false` disables only the annotator; `splice.enabled: false`
 disables only the compactor. A lone `./splice` install with no ledger bails
 out of the pre-fork flush in 0ms (`"unhandled"`).
+
+### Model selection
+
+Both halves take an optional `model: { "provider": "...", "id": "..." }`
+pair in `pi-reel.json`. Omit it to follow Pi's own defaults. Precedence,
+highest wins:
+
+- splice: `splice.model` (project file beats global) >
+  Pi `settings.json` `defaultProvider` / `defaultModel` >
+  active session model > builtin `defaultProvider` / `defaultModel`.
+- ledger: `ledger.model` >
+  `PI_REEL_LEDGER_PROVIDER` / `PI_REEL_LEDGER_MODEL`
+  (plus legacy `PI_LEDGER_*` aliases; both parts required, else ignored) >
+  Pi `settings.json` `defaultProvider` / `defaultModel` >
+  active session model.
+
+Splice has no env model override by design; malformed pairs throw at
+config-load time (same `must specify both provider and id` error as
+`ledger.model`). Unknown-but-well-formed pairs pass through to retcon's
+dialect resolution — no registry gating on the pi-reel side.
+
+Auth is Pi's own: credentials live in Pi's `auth.json` / `/login` flow.
+pi-reel adds no keys and no auth env vars.
+
+> A `pi-reel` key in `settings.json` is **not** read. Only Pi's native
+> `defaultProvider` / `defaultModel` are honored as fallback.
+
+### Verification
+
+```bash
+# 1. Pin the splice model globally:
+# ~/.pi/agent/pi-reel.json -> { "splice": { "model": { "provider": "A", "id": "a" } } }
+# fork-compaction resolves A/a (observe producer/target in splice output).
+
+# 2. Remove splice.model: with defaultProvider/defaultModel set in
+# ~/.pi/agent/settings.json, the fork uses Pi's defaults instead.
+
+# 3. Negative case: add a "pi-reel" key to settings.json — it is ignored;
+# resolution is unchanged from step 2.
+```
 
 Env overrides: `PI_REEL_LEDGER_ENABLED`, `PI_REEL_SPLICE_ENABLED`,
 `PI_REEL_LEDGER_PROVIDER` / `PI_REEL_LEDGER_MODEL`

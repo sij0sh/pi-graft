@@ -83,6 +83,8 @@ export interface SpliceConfig {
   rememberTimeoutMs: number;
   defaultProvider: string;
   defaultModel: string;
+  /** Optional explicit fork-compaction model pair; wins over Pi defaults when set. */
+  model?: ModelPair;
   /** Fallback session dir when the manager exposes no session file (tests). */
   fallbackSessionDir?: string;
 }
@@ -222,6 +224,7 @@ function mergeSpliceConfig(
     "flushLedgerBeforeSplice",
     "rememberScript",
     "rememberTimeoutMs",
+    "model",
     "defaultProvider",
     "defaultModel",
     "fallbackSessionDir",
@@ -287,6 +290,7 @@ function mergeSpliceConfig(
   if (raw.rememberTimeoutMs !== undefined) {
     next.rememberTimeoutMs = parsePositiveInt(raw.rememberTimeoutMs, `${sourceLabel}.rememberTimeoutMs`);
   }
+  if (raw.model !== undefined) next.model = parseModelPair(raw.model, `${sourceLabel}.model`);
   if (raw.defaultProvider !== undefined) {
     if (typeof raw.defaultProvider !== "string" || !raw.defaultProvider.trim()) {
       throw new Error(`${sourceLabel}.defaultProvider must be a non-empty string`);
