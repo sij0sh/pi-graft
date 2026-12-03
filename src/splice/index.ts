@@ -54,7 +54,7 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
     let suppressedUntilTokens: number | undefined;
     let failedAtLeafId: string | undefined;
     let shrinkageNotified = false;
-    let pendingAutoSplice: { trigger: "idle" | "mid_session"; leafId: string } | undefined;
+    let pendingAutoSplice: { trigger: "idle" | "mid_session"; messageId: string } | undefined;
 
     const resetSessionCounters = (): void => {
       inFlight = false;
@@ -75,6 +75,8 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
       const initialBranch = ctx.sessionManager.getBranch();
       const initialLeafId = ctx.sessionManager.getLeafId();
       if (!initialLeafId || initialBranch.length === 0) return false;
+      const initialMessageId = lastMessageEntryId(initialBranch);
+      if (!initialMessageId) return false;
 
       let config: SpliceConfig;
       try {
@@ -121,8 +123,8 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
         // Dispatch `/splice --auto` so the command handler receives a real
         // ExtensionCommandContext; guarded + fallback, never bare LLM text.
         if (trigger === "idle" || trigger === "mid_session") {
-          if (pendingAutoSplice?.leafId === initialLeafId) return false;
-          pendingAutoSplice = { trigger, leafId: initialLeafId };
+          if (pendingAutoSplice?.messageId === initialMessageId) return false;
+          pendingAutoSplice = { trigger, messageId: initialMessageId };
           const result = await dispatchAutoSplice(pi, ctx, trigger);
           if (result === "unsupported") {
             pendingAutoSplice = undefined;
@@ -270,7 +272,7 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
         if (trimmed === AUTO_DISPATCH_ARG && pendingAutoSplice) {
           const pending = pendingAutoSplice;
           pendingAutoSplice = undefined;
-          if (cmdCtx.sessionManager.getLeafId() !== pending.leafId) return;
+          if (lastMessageEntryId(cmdCtx.sessionManager.getBranch()) !== pending.messageId) return;
           await runSplice(cmdCtx, pending.trigger, { cmdCtx });
           return;
         }
@@ -308,7 +310,10 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
     // Trigger 2b: session end over the low threshold — deterministic
     // write-only fork for the next `pi --continue`.
     pi.on("session_shutdown", (_event, ctx) => {
-      void runSplice(ctx, "shutdown").catch(() => {});
+      return runSplice(ctx, "shutdown").then(
+        () => undefined,
+        () => undefined,
+      );
     });
 
     void canDispatchCommand;

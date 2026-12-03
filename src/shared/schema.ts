@@ -628,6 +628,7 @@ export function selectForFork(
   };
   for (const entry of lineage) {
     for (const d of collect(entry.decisions)) {
+      if (d.status !== "active") continue;
       if (!reduced.decisions.some((r) => r.id === d.id)) reactivated.decisions.push(d);
     }
     for (const p of collect(entry.pitfalls)) {
@@ -649,7 +650,7 @@ export function selectForFork(
     items.filter((i) => i.paths.length === 0 || overlaps(i.paths));
   return {
     ...reduced,
-    decisions: [...reactivated.decisions, ...scoped(reduced.decisions)].slice(-MAX_DECISIONS),
+    decisions: [...reactivated.decisions, ...scoped(reduced.decisions)].filter((d) => d.status === "active").slice(-MAX_DECISIONS),
     pitfalls: [...reactivated.pitfalls, ...scoped(reduced.pitfalls)].slice(-MAX_PITFALLS),
     invariants: [...reactivated.invariants, ...scoped(reduced.invariants)].slice(0, MAX_INVARIANTS),
     dead_ends: [...reactivated.dead_ends, ...scoped(reduced.dead_ends)].slice(-MAX_DEAD_ENDS),

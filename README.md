@@ -47,11 +47,11 @@ Or load à-la-carte:
 Register via any one of:
 
 ```bash
-export REMEMBER_PLUGINS='[{"name":"pi-reel","custom_types":["pi-reel.v1"],"command":["python3","~/.pi/agent/extensions/pi-reel/remember_plugin.py"],"tables":{"reel_deltas":{},"reel_items":{}}}]'
+export REMEMBER_PLUGINS='[{"name":"pi-reel","custom_types":["pi-reel.v1"],"command":["python3","~/.pi/agent/extensions/pi-reel/remember_plugin.py"],"tables":["reel_deltas","reel_items"]}]'
 ```
 
 ```bash
-remember --plugin ./remember_plugin.py query "SELECT * FROM reel_items LIMIT 5"
+remember --plugin '{"name":"pi-reel","custom_types":["pi-reel.v1"],"command":["python3","~/.pi/agent/extensions/pi-reel/remember_plugin.py"]}' query "SELECT * FROM reel_items LIMIT 5"
 ```
 
 ```json

@@ -186,7 +186,7 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
         return { status: "skipped", reason: "backoff_same_leaf" };
       }
 
-      const distilled = distillDelta(delta.entries, ctx.cwd);
+      const distilled = distillDelta(delta.entries, ctx.cwd, config.maxDistilledChars);
       if (!distilled.text.trim()) {
         return { status: "skipped", reason: "empty_delta" };
       }

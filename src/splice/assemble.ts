@@ -10,14 +10,13 @@ import {
   type Msg,
   type ThinkingLevel as RetconThinking,
 } from "retcon";
-import type { SessionEntry, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
   extractTailMessages,
-  guardSinglePromptOverflow,
   loadLineageEntries,
 } from "../shared/lineage.ts";
 import { reduceReelEntries, selectForFork } from "../shared/schema.ts";
-import { estimateTextTokens, sanitizeForContext } from "../shared/normalize.ts";
+import { sanitizeForContext } from "../shared/normalize.ts";
 import { listDirtyFiles } from "../shared/git.ts";
 import { queryRememberCheckpoint } from "./remember.ts";
 
@@ -168,21 +167,6 @@ function moveFileAtomic(src: string, dest: string): void {
   }
 }
 
-function tailTextLength(entries: readonly SessionMessageEntry[]): number {
-  let chars = 0;
-  for (const e of entries) {
-    const msg = e.message as { content?: unknown };
-    const content = msg.content;
-    if (typeof content === "string") chars += content.length;
-    else if (Array.isArray(content)) {
-      for (const b of content) {
-        if (isRecordBlock(b) && b.type === "text" && typeof b.text === "string") chars += b.text.length;
-      }
-    }
-  }
-  return Math.ceil(chars / 4);
-}
-
 export async function compileSplicedFork(input: SpliceBuildInput): Promise<SpliceBuildResult> {
   const thinking = mapThinkingLevel(input.thinking);
   const maxTailTokens = input.maxTailTokens ?? 16_000;
@@ -193,13 +177,10 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
   const reduced = reduceReelEntries(lineage);
 
   const extractedTail = extractTailMessages(input.branch, input.tailRounds);
-  // In-package single-prompt autonomous guard (retcon fix out of scope):
-  // slice trailing assistant-step groups back-to-front to fit maxTailTokens,
-  // inserting the minimal Continue bridge, or drop to [] + warn downstream.
-  const guard = guardSinglePromptOverflow(extractedTail.entries, tailTextLength, maxTailTokens);
-  const tailEntries = guard.entries;
+  // retcon owns single-round overflow trimming (prepareTail maxTailTokens);
+  // pi-reel passes the extracted tail through verbatim.
+  const tailEntries = extractedTail.entries;
   const tailMessages = tailEntries.map((e) => e.message as unknown as Msg);
-  void estimateTextTokens;
 
   const repo = gitState(input.cwd);
   const dirtyPaths = repo.repo ? listDirtyFiles(input.cwd) : [];
@@ -212,7 +193,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
   const forked = selectForFork(lineage, [...workingPaths]);
   const toItems = (): { active: ForkItem[]; reactivated: ForkItem[] } => {
     const active: ForkItem[] = [
-      ...forked.decisions.map((d) => ({ kind: "decision", text: `${d.id}: ${d.statement}` })),
+      ...forked.decisions.filter((d) => d.status === "active").map((d) => ({ kind: "decision", text: `${d.id}: ${d.statement}` })),
       ...forked.pitfalls.map((p) => ({ kind: "pitfall", text: p.statement })),
       ...forked.invariants.map((v) => ({ kind: "invariant", text: v.statement })),
       ...forked.dead_ends.map((x) => ({ kind: "dead_end", text: x.approach, reason: x.reason })),
@@ -247,9 +228,9 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     ]),
   ).slice(0, 16);
 
-  const verifiedInvariants = [...reduced.invariants.map((i) => i.statement)].slice(0, 8);
+  const verifiedInvariants = [...forked.invariants.map((i) => i.statement)].slice(0, 8);
   const verifiedPitfalls = [
-    ...reduced.pitfalls.map((p) => p.statement),
+    ...forked.pitfalls.map((p) => p.statement),
     ...(rem?.verifiedPitfalls ?? []),
   ].slice(0, 6);
 
@@ -313,7 +294,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
       gitRepo: compiled.gitRepo,
       tailAppended: compiled.tailMessages,
       thinkingStripped: dialect.kind !== "plaintext_inject",
-      tailGuard: { engaged: guard.guardEngaged, droppedToEmpty: guard.droppedToEmpty },
+      tailGuard: { engaged: false, droppedToEmpty: false }, // retcon owns overflow; kept for shape compat
     };
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });

@@ -8,7 +8,6 @@ import {
   activeBranchFromEntries,
   extractTailMessages,
   findRoundBoundaryStart,
-  guardSinglePromptOverflow,
   hasUnresolvedToolCalls,
   loadLineageEntries,
 } from "../src/shared/lineage.ts";
@@ -172,47 +171,5 @@ describe("tail extraction pair checks", () => {
     const last = tail.entries[tail.entries.length - 1]!;
     const content = (last.message as { content: Array<{ type: string; id?: string }> }).content;
     assert.ok(!content.some((b) => b.type === "toolCall" && b.id === "dangling"));
-  });
-});
-
-describe("single-prompt overflow guard bridge shape", () => {
-  it("slices back-to-front and inserts a Continue bridge", () => {
-    const mkAssistant = (id: string, parent: string, bytes: number): SessionEntry =>
-      ({
-        type: "message",
-        id,
-        parentId: parent,
-        timestamp: "2026-12-03T10:00:00Z",
-        message: {
-          role: "assistant",
-          content: [{ type: "text", text: "x".repeat(bytes) }],
-          timestamp: 1,
-        },
-      }) as unknown as SessionEntry;
-    const tail = [
-      msg("u1", null, "user", "run autonomously"),
-      mkAssistant("a1", "u1", 400),
-      mkAssistant("a2", "a1", 400),
-      mkAssistant("a3", "a2", 400),
-    ];
-    const estimate = (es: readonly { message?: unknown }[]): number =>
-      Math.ceil(
-        es
-          .map((e) => JSON.stringify((e.message as { content?: unknown })?.content ?? "").length)
-          .reduce((a, b) => a + b, 0) / 4,
-      );
-    const out = guardSinglePromptOverflow(tail as never, estimate as never, 250);
-    assert.equal(out.guardEngaged, true);
-    assert.equal(out.droppedToEmpty, false);
-    assert.equal(out.entries[0]!.id, "pi-reel-continue-bridge");
-    assert.equal((out.entries[0]!.message as { role: string }).role, "user");
-  });
-
-  it("drops to empty with warn shape when even one step overflows", () => {
-    const huge = msg("u1", null, "user", "x".repeat(5000));
-    const out = guardSinglePromptOverflow([huge] as never, () => 99_999, 10);
-    assert.equal(out.guardEngaged, true);
-    assert.equal(out.droppedToEmpty, true);
-    assert.deepEqual(out.entries, []);
   });
 });
