@@ -325,3 +325,101 @@ describe("ledger model regression (frozen behavior)", () => {
     assert.equal(resolveAnnotatorModel(registryCtx({ "S/s": sM, "X/x": xM }, sessM), {}, pair), sM);
   });
 });
+
+describe("ledger stale context guards", () => {
+  const STALE_MESSAGE = "Context is stale after session replacement";
+  type Handler = (event: unknown, ctx: ExtensionContext) => unknown;
+  type CommandHandler = (args: string, ctx: ExtensionContext) => Promise<unknown>;
+
+  function staleLedgerHost() {
+    const handlers = new Map<string, Handler[]>();
+    const commands = new Map<string, { handler: CommandHandler }>();
+    const mkStaleCtx = () => {
+      const staleError = new Error(STALE_MESSAGE);
+      const ctx = {
+        cwd: "/repo",
+        isIdle: () => {
+          throw staleError;
+        },
+        isProjectTrusted: () => false,
+        ui: { notify: () => {} },
+      } as unknown as ExtensionContext;
+      // The sessionManager getter itself throws once Pi invalidates the ctx.
+      Object.defineProperty(ctx, "sessionManager", {
+        get() {
+          throw staleError;
+        },
+      });
+      return ctx;
+    };
+    const pi = {
+      on(event: string, handler: Handler) {
+        const list = handlers.get(event) ?? [];
+        list.push(handler);
+        handlers.set(event, list);
+        return () => {};
+      },
+      events: { on() {}, emit() {} },
+      registerCommand(name: string, spec: { handler: CommandHandler }) {
+        commands.set(name, spec);
+      },
+      appendEntry() {
+        throw new Error("must not append on a stale ctx");
+      },
+      getSettings() {
+        return {};
+      },
+    } as unknown as ExtensionAPI;
+    return { pi, handlers, commands, mkStaleCtx };
+  }
+
+  it("/reel with a stale ctx resolves without touching the session", async () => {
+    const host = staleLedgerHost();
+    const ext = createLedgerExtension({
+      loadConfig: async () => defaultConfig().ledger,
+    } as never);
+    ext(host.pi);
+    const reel = host.commands.get("reel");
+    assert.ok(reel);
+    await reel.handler("", host.mkStaleCtx());
+  });
+
+  it("/annotate with a stale ctx resolves without touching the session", async () => {
+    const host = staleLedgerHost();
+    const ext = createLedgerExtension({
+      loadConfig: async () => defaultConfig().ledger,
+    } as never);
+    ext(host.pi);
+    const annotate = host.commands.get("annotate");
+    assert.ok(annotate);
+    await annotate.handler("", host.mkStaleCtx());
+  });
+
+  it("session_start with a stale ctx settles with no unhandled rejection", async () => {
+    const host = staleLedgerHost();
+    let release!: (value: unknown) => void;
+    const gate = new Promise<unknown>((resolve) => {
+      release = resolve;
+    });
+    const ext = createLedgerExtension({
+      loadConfig: () => gate.then(() => defaultConfig().ledger),
+    } as never);
+    ext(host.pi);
+    const failures: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      failures.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      // Fire session_start while config is still loading, then let the load
+      // finish after the ctx has gone stale (the `pi -p` replacement order).
+      const stale = host.mkStaleCtx();
+      for (const h of host.handlers.get("session_start") ?? []) await h({}, stale);
+      release(undefined);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(failures.length, 0);
+    } finally {
+      process.removeListener("unhandledRejection", onUnhandled);
+    }
+  });
+});

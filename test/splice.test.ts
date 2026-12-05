@@ -293,4 +293,36 @@ describe("splice extension", () => {
     // auto-dispatch unsupported -> fallback notice, no compile via auto path.
     assert.ok(host.notices.some((n) => n === AUTO_DISPATCH_FALLBACK_NOTICE) || compiles === 0);
   });
+
+  it("stale ctx manual splice resolves false without touching the session", async () => {
+    const host = fakeSpliceHost();
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    let compiles = 0;
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1 }),
+      compile: (async () => {
+        compiles += 1;
+        return { fork: "/tmp/x", approxTokens: 1, messageCount: 0, files: [], gitRepo: false, tailAppended: 0, thinkingStripped: false };
+      }) as never,
+      switchToFork: (async () => true) as never,
+    } as never);
+    ext(host.pi);
+    const staleError = new Error("Context is stale after session replacement");
+    const staleCmdCtx = {
+      cwd: "/repo",
+      isIdle: () => {
+        throw staleError;
+      },
+      ui: { notify: () => {} },
+    } as unknown as ExtensionCommandContext;
+    Object.defineProperty(staleCmdCtx, "sessionManager", {
+      get() {
+        throw staleError;
+      },
+    });
+    const entry = host.commands.get("splice");
+    assert.ok(entry);
+    await entry("", staleCmdCtx);
+    assert.equal(compiles, 0);
+  });
 });
