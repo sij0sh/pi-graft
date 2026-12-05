@@ -1,6 +1,6 @@
 {
   "name": "pi-reel",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "description": "Layer-3 session continuity for Pi: passive ledger annotations plus retcon fork-compaction",
   "keywords": [
