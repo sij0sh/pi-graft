@@ -1,5 +1,5 @@
-import { dirname } from "node:path";
-import { rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
@@ -105,6 +105,18 @@ function cacheRatio(usage: ExtractUsage | undefined): string {
   if (!usage) return "cache n/a";
   const total = usage.input + usage.cacheRead + usage.cacheWrite;
   return total > 0 ? `cache ${Math.round((usage.cacheRead / total) * 100)}%` : "cache n/a";
+}
+
+/** Opt-in payload dumps for cache-parity debugging (`PI_GRAFT_DEBUG_DIR`). */
+function debugDump(kind: string, payload: unknown): void {
+  const dir = process.env.PI_GRAFT_DEBUG_DIR;
+  if (!dir) return;
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${Date.now()}-${process.pid}-${kind}.json`), JSON.stringify(payload, null, 1));
+  } catch {
+    // debug only
+  }
 }
 
 function safe<T>(fn: () => T): T | undefined {
@@ -263,9 +275,14 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
             gitRunner: deps.gitRunner,
             signal: AbortSignal.any(signals),
             force: opts.force,
+            ...(process.env.PI_GRAFT_DEBUG_DIR ? { onPayload: (p: unknown) => debugDump("extract", p) } : {}),
           });
         } catch (error) {
           result = { status: "failed", error: error instanceof Error ? error.message : String(error) };
+        }
+        if (process.env.PI_GRAFT_DEBUG) {
+          // Opt-in telemetry for cache verification (`pi -p` drops UI notices).
+          console.error(`[pi-graft] extract ${JSON.stringify({ reason, status: result.status, usage: result.usage, coldRisk: result.coldRisk, error: result.error })}`);
         }
         if (result.status !== "appended" || !result.entry) {
           if (result.status === "failed") lastFailedLeafId = window.coverageEndId;
@@ -554,6 +571,18 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     pi.on("session_tree", () => {
       resetSession();
     });
+
+    if (process.env.PI_GRAFT_DEBUG_DIR) {
+      pi.on("before_provider_request", (event) => {
+        debugDump("main", event?.payload);
+        return undefined;
+      });
+      pi.on("before_provider_headers", (event) => {
+        const h = { ...(event?.headers ?? {}) } as Record<string, unknown>;
+        for (const k of Object.keys(h)) if (/auth|key|token|cookie/i.test(k)) h[k] = "<redacted>";
+        debugDump("main-headers", h);
+      });
+    }
 
     pi.on("context_with_system", (event) => {
       // Observe only: returning nothing leaves the request untouched.

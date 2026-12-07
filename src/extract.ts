@@ -171,6 +171,8 @@ export interface ExtractInput {
   gitRunner?: GitRunner;
   signal?: AbortSignal;
   force?: boolean;
+  /** Debug hook: observe the provider payload (never modifies it). */
+  onPayload?: (payload: unknown) => void;
 }
 
 function reducedOf(previous: StoredGraftEntry | undefined): ReducedGraft | undefined {
@@ -232,6 +234,13 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
     options.reasoning = input.thinkingLevel as ModelsSimpleStreamOptions["reasoning"];
   }
   if (input.thinkingBudgets) options.thinkingBudgets = input.thinkingBudgets;
+  if (input.onPayload) {
+    const observe = input.onPayload;
+    options.onPayload = (payload) => {
+      observe(payload);
+      return undefined;
+    };
+  }
 
   const gitPromise = probeGitState(input.cwd, input.gitRunner);
   let usage: ExtractUsage | undefined;

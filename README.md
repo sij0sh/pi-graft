@@ -178,6 +178,16 @@ npm run check   # typecheck + arch boundaries + context + tests
 
 `src/extract.ts` stays retcon-free (INV-GRAFT-006, `npm run arch`).
 
+## Debugging cache parity
+
+- `PI_GRAFT_DEBUG=1`: one `[pi-graft] extract {usage, coldRisk}` line per
+  extraction on stderr (`pi -p` drops UI notices).
+- `PI_GRAFT_DEBUG_DIR=<dir>`: dump main + extraction provider payloads to
+  diff. The extraction body must start with the main body's `messages`.
+- DeepSeek (commandcode): caches in 512-token blocks. The first request past
+  a new assistant reply misses, for Pi's own turns too. See
+  `.agents/artifacts/cache-check.md`.
+
 ## Live-Pi runbook
 
 1. `/annotate` after a few turns: notice shows `cache ≥90%`.
