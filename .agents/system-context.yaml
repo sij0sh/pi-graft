@@ -1,0 +1,44 @@
+# External systems, host runtimes, and CLI tools pi-graft depends on.
+# Closed schema; validated by scripts/check-context.mjs and validate_topology.py.
+
+pi-coding-agent-host:
+  kind: host
+  purpose: Host Pi CLI/agent runtime providing ExtensionAPI, session JSONL storage, auth.json credentials, and pi-ai completions
+  owner: repo-maintainer
+  protocol: in-process-ts-and-cli
+  failure_mode: fail-open
+  blast_radius: Extension hooks, /graft and /splice commands, and eval runner
+  sdks: [@earendil-works/pi-coding-agent, @earendil-works/pi-ai]
+  env_vars: [PI_CODING_AGENT_DIR, PI_GRAFT_LEDGER_ENABLED, PI_GRAFT_SPLICE_ENABLED, PI_GRAFT_LEDGER_PROVIDER, PI_GRAFT_LEDGER_MODEL, PI_REEL_LEDGER_ENABLED, PI_REEL_SPLICE_ENABLED, PI_REEL_LEDGER_PROVIDER, PI_REEL_LEDGER_MODEL, PI_LEDGER_ENABLED, PI_LEDGER_PROVIDER, PI_LEDGER_MODEL, PI_EVAL_MODEL, PI_EVAL_RESULTS, PI_EVAL_TIMEOUT_MS]
+  credentials: [PI_AUTH_JSON]
+  contract_path: schemas/pi-graft-entry.v1.json
+  reviewed: 2026-12-07
+
+retcon-compiler:
+  kind: host
+  purpose: Local fork-compaction compiler (retcon.compileSession) invoked by splice to assemble fresh Pi session forks
+  owner: repo-maintainer
+  protocol: local-esm-package
+  failure_mode: fail-closed
+  blast_radius: Splice fork creation aborts cleanly on failure and leaves the active Pi session untouched
+  sdks: [retcon]
+  reviewed: 2026-12-07
+
+remember-checkpoint-cli:
+  kind: host
+  purpose: Optional external Python remember script queried for static graph impact and verified pitfalls during splice assembly; also consumes remember_plugin.py
+  owner: repo-maintainer
+  protocol: subprocess-stdio-json
+  failure_mode: fail-open
+  blast_radius: Enrichment is omitted on timeout or error while fork still compiles from ledger, git, and tail
+  contract_path: remember_plugin.py
+  reviewed: 2026-12-07
+
+git-cli:
+  kind: host
+  purpose: Local git executable invoked by ledger and splice to capture git HEAD and dirty file paths
+  owner: repo-maintainer
+  protocol: subprocess-stdio
+  failure_mode: fail-open
+  blast_radius: git_head defaults to null and dirty_files to empty array when git is unavailable
+  reviewed: 2026-12-07

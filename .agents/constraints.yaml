@@ -1,0 +1,41 @@
+# Non-code constraints for pi-graft.
+# Closed schema; validated by scripts/check-context.mjs and validate_topology.py.
+
+CON-ARCH-001:
+  category: operational
+  owner: repo-maintainer
+  applies_to: [src/ledger/**]
+  rule: src/ledger must never import retcon or src/splice so pi-graft/ledger remains independently loadable
+  verify: npm run arch
+  invariants: [INV-GRAFT-001]
+  permanent: true
+  justification: Independent ./ledger subpath export is a core package contract
+
+CON-ARCH-002:
+  category: operational
+  owner: repo-maintainer
+  applies_to: [evals/**]
+  rule: evals/ must stay completely disconnected from src/ and test/ with no imports in either direction
+  verify: npm run arch
+  invariants: [INV-GRAFT-002]
+  permanent: true
+  justification: Evals test the real Pi CLI without coupling to internal mocks or helpers
+
+CON-COST-001:
+  category: cost
+  owner: repo-maintainer
+  applies_to: [evals/run.mjs, evals/scenario-*.json]
+  rule: Default npm run eval passes --offline to Pi so automated checks never spend live LLM credits without explicit --live
+  verify: npm run eval
+  invariants: [INV-GRAFT-003]
+  permanent: true
+  justification: Prevents accidental LLM API charges during local or CI verification
+
+CON-DIST-001:
+  category: operational
+  owner: repo-maintainer
+  applies_to: [package.json, docs/deployment.md]
+  rule: Replace local file:../../retcon dependency with a published retcon semver range before npm publish
+  verify: npm pack --dry-run
+  invariants: [INV-GRAFT-004]
+  review_by: 2027-06-01
