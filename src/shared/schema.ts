@@ -583,10 +583,37 @@ export function mergeGraftFields(
 export const mergeAnnotationFields = mergeGraftFields;
 export type LlmAnnotationFields = GraftDeltaFields;
 
-/** Folds oldest-ancestor-first lineage into one reduced snapshot. */
+/** `producer_model` of the watermark snapshot splice seeds into each fork. */
+export const SEED_PRODUCER = "pi-graft/splice-seed";
+
+export function isSeedEntry(entry: Pick<GraftEntryV1, "producer_model">): boolean {
+  return entry.producer_model === SEED_PRODUCER;
+}
+
+function cloneReduced(entry: GraftEntryV1): ReducedGraft {
+  return structuredClone({
+    topics: entry.topics,
+    decisions: entry.decisions,
+    pitfalls: entry.pitfalls,
+    invariants: entry.invariants,
+    dead_ends: entry.dead_ends,
+    key_files: entry.key_files,
+    rolling_state: entry.rolling_state,
+  });
+}
+
+/**
+ * Folds oldest-ancestor-first lineage into one reduced snapshot. A splice
+ * seed already carries the fully reduced state at fork time, so it resets
+ * the accumulator instead of re-merging (re-merge is not idempotent).
+ */
 export function reduceGraftEntries(entries: readonly GraftEntryV1[]): ReducedGraft {
   let acc: ReducedGraft | undefined;
   for (const entry of entries) {
+    if (isSeedEntry(entry)) {
+      acc = cloneReduced(entry);
+      continue;
+    }
     acc = mergeGraftFields(acc, {
       topics: entry.topics,
       decisions: entry.decisions,
@@ -631,21 +658,36 @@ export function selectForFork(
     invariants: [] as LedgerInvariant[],
     dead_ends: [] as LedgerDeadEnd[],
   };
-  for (const entry of lineage) {
-    for (const d of collect(entry.decisions)) {
-      if (d.status !== "active") continue;
-      if (!reduced.decisions.some((r) => r.id === d.id)) reactivated.decisions.push(d);
+  // Newest-first walk: the first sighting of an id/statement is its latest
+  // state, so a later `superseded` can never be undone by an older snapshot
+  // that still says `active`. Seen-sets dedupe across repeated snapshots.
+  const seenDecisions = new Set<string>(reduced.decisions.map((r) => r.id));
+  const seenPitfalls = new Set<string>(reduced.pitfalls.map((r) => r.statement));
+  const seenInvariants = new Set<string>(reduced.invariants.map((r) => r.statement));
+  const deadEndKey = (x: LedgerDeadEnd): string => `${x.approach}\u0000${x.reason}`;
+  const seenDeadEnds = new Set<string>(reduced.dead_ends.map(deadEndKey));
+  for (let i = lineage.length - 1; i >= 0; i -= 1) {
+    const entry = lineage[i]!;
+    for (const d of entry.decisions) {
+      if (seenDecisions.has(d.id)) continue;
+      seenDecisions.add(d.id);
+      if (d.status === "active" && d.paths && overlaps(d.paths)) reactivated.decisions.unshift(d);
     }
     for (const p of collect(entry.pitfalls)) {
-      if (!reduced.pitfalls.some((r) => r.statement === p.statement)) reactivated.pitfalls.push(p);
+      if (seenPitfalls.has(p.statement)) continue;
+      seenPitfalls.add(p.statement);
+      reactivated.pitfalls.unshift(p);
     }
     for (const v of collect(entry.invariants)) {
-      if (!reduced.invariants.some((r) => r.statement === v.statement)) reactivated.invariants.push(v);
+      if (seenInvariants.has(v.statement)) continue;
+      seenInvariants.add(v.statement);
+      reactivated.invariants.unshift(v);
     }
     for (const x of collect(entry.dead_ends)) {
-      if (!reduced.dead_ends.some((r) => r.approach === x.approach && r.reason === x.reason)) {
-        reactivated.dead_ends.push(x);
-      }
+      const key = deadEndKey(x);
+      if (seenDeadEnds.has(key)) continue;
+      seenDeadEnds.add(key);
+      reactivated.dead_ends.unshift(x);
     }
   }
   // Path-scoped fork view: when working paths are given, keep only items
@@ -655,9 +697,11 @@ export function selectForFork(
     items.filter((i) => i.paths.length === 0 || overlaps(i.paths));
   return {
     ...reduced,
-    decisions: [...reactivated.decisions, ...scoped(reduced.decisions)].filter((d) => d.status === "active").slice(-MAX_DECISIONS),
-    pitfalls: [...reactivated.pitfalls, ...scoped(reduced.pitfalls)].slice(-MAX_PITFALLS),
+    // Tail-kept caps (`slice(-N)`): reactivated, path-relevant items go last
+    // so fail-open (empty-path) items can never cap them back out.
+    decisions: [...scoped(reduced.decisions), ...reactivated.decisions].filter((d) => d.status === "active").slice(-MAX_DECISIONS),
+    pitfalls: [...scoped(reduced.pitfalls), ...reactivated.pitfalls].slice(-MAX_PITFALLS),
     invariants: [...reactivated.invariants, ...scoped(reduced.invariants)].slice(0, MAX_INVARIANTS),
-    dead_ends: [...reactivated.dead_ends, ...scoped(reduced.dead_ends)].slice(-MAX_DEAD_ENDS),
+    dead_ends: [...scoped(reduced.dead_ends), ...reactivated.dead_ends].slice(-MAX_DEAD_ENDS),
   };
 }

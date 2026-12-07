@@ -428,8 +428,11 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
     });
 
     pi.on("session_shutdown", () => {
+      // Abort background work but keep `lastCtx`: splice's shutdown handler
+      // runs next and issues a bounded flush so turns past the verbatim tail
+      // are annotated before the session closes. Staleness probes guard it;
+      // `session_start` replaces it.
       resetSessionState();
-      lastCtx = null;
       inheritedPromise = null;
       inheritedLoadedForSession = null;
     });

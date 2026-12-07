@@ -28,6 +28,11 @@ flowchart TD
         S_ASM["src/splice/assemble.ts (lineage fold + retcon.compileSession)"]
         S_REM["src/splice/remember.ts (bounded remember checkpoint bridge)"]
         S_SWT["src/splice/switch.ts (fork switch & auto-dispatch guard)"]
+        S_CMP["src/splice/compact.ts (session_before_compact ledger takeover)"]
+        S_RND["src/splice/render.ts (goal block + ledger summary renderers)"]
+        S_IDX --> S_CMP
+        S_CMP --> S_RND
+        S_ASM --> S_RND
         S_IDX --> S_GRD
         S_IDX --> S_ASM
         S_IDX --> S_SWT
@@ -76,5 +81,7 @@ Enforced locally by `npm run arch` ([scripts/check-boundaries.mjs](../scripts/ch
 ## Runtime Handshakes
 
 - **Pre-fork flush (`pi-graft:flush`):** Before compiling a fork, `splice` emits `pi-graft:flush` (with legacy `pi-reel:flush` / `pi-ledger:flush` fallbacks). If `ledger` is mounted and enabled, it sets `handled = true` synchronously, runs a delta annotation if needed, and invokes `done(status)`. When `ledger` is absent or disabled, `handled` stays `false` and `splice` proceeds in 0ms (`"unhandled"`).
+- **Compaction takeover (`session_before_compact`):** `splice` returns a zero-LLM ledger summary with Pi's own `firstKeptEntryId`, or defers to native compaction ([ADR 0004](adr/0004-ledger-backed-compaction-takeover-and-fork-seeding.md)).
+- **Fork seed watermark:** Each fork ends with a `pi-graft.v1` seed at its last message, so the ledger's first delta window excludes the synthetic prefix and spliced tail.
 - **Lineage folding (`src/shared/lineage.ts`):** Both `ledger` (inheriting parent state on `session_start`) and `splice` (folding `S1..Sn` before compilation) walk `parentId` chains across `parentSession` files so abandoned `/tree` branches do not leak into forks.
 - **External integrations:** Declared in [.agents/system-context.yaml](../.agents/system-context.yaml) and [.agents/constraints.yaml](../.agents/constraints.yaml).

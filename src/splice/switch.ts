@@ -41,46 +41,47 @@ export const AUTO_DISPATCH_FALLBACK_NOTICE =
 export type DispatchResult = "dispatched" | "unsupported";
 
 export interface DispatchOptions {
-  deliverAs?: string;
+  /** Optional queue mode. Unused by Pi 1.8 for routed commands, which run immediately even mid-stream. */
+  deliverAs?: "steer" | "followUp";
   expandPromptTemplates?: boolean;
+  /** Fallback-notice sink; the caller gates it to once per session. */
+  notify?: () => void;
 }
 
 /**
  * Safe auto-dispatch for idle/mid-session triggers that lack a command
  * context. Detection predicate: `canDispatchCommand(pi)`. On unsupported
- * hosts, emits the fallback notice once via `ctx.ui.notify` and returns
- * `"unsupported"` WITHOUT sending bare command text to the LLM.
+ * hosts, calls `notify` and returns `"unsupported"` WITHOUT sending bare
+ * command text to the LLM.
  */
 export async function dispatchAutoSplice(
   pi: ExtensionAPI,
-  ctx: ExtensionContext,
   trigger: "idle" | "mid_session",
-  sendOptions?: DispatchOptions,
+  sendOptions: DispatchOptions = {},
 ): Promise<DispatchResult> {
-  if (!canDispatchCommand(pi)) {
+  void trigger;
+  const notify = (): void => {
     try {
-      ctx.ui.notify(AUTO_DISPATCH_FALLBACK_NOTICE, "warning");
+      sendOptions.notify?.();
     } catch {
       // notify is best-effort
     }
+  };
+  if (!canDispatchCommand(pi)) {
+    notify();
     return "unsupported";
   }
   const send = (pi as unknown as {
     sendUserMessage: (text: string, opts?: Record<string, unknown>) => Promise<unknown>;
   }).sendUserMessage;
   const opts: Record<string, unknown> = {
-    expandPromptTemplates: sendOptions?.expandPromptTemplates ?? true,
+    expandPromptTemplates: sendOptions.expandPromptTemplates ?? true,
   };
-  const deliverAs = sendOptions?.deliverAs ?? (trigger === "mid_session" ? "followUp" : undefined);
-  if (deliverAs) opts.deliverAs = deliverAs;
+  if (sendOptions.deliverAs) opts.deliverAs = sendOptions.deliverAs;
   try {
     await send.call(pi, AUTO_DISPATCH_TEXT, opts);
   } catch {
-    try {
-      ctx.ui.notify(AUTO_DISPATCH_FALLBACK_NOTICE, "warning");
-    } catch {
-      // ignore
-    }
+    notify();
     return "unsupported";
   }
   return "dispatched";

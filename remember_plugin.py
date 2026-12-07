@@ -226,8 +226,13 @@ def reduce_entries(
                 continue
             if not stmt:
                 continue
-            # Mirror TS human-authority lock: non-human invariants downgrade to pitfall.
-            if raw_auth != "human":
+            if raw_auth not in ("human", "assistant"):
+                raw_auth = "human" if has_human_turn else "assistant"
+            # Mirror TS cleanAuthority + human-authority lock: an invariant is
+            # demoted to a pitfall only when it is non-human AND the entry had
+            # no human turn; explicit assistant invariants from a human-turn
+            # entry stay invariants (authority "assistant"), as in TS.
+            if raw_auth != "human" and not has_human_turn and stmt not in invariants:
                 prev = pitfalls.get(stmt)
                 pitfalls[stmt] = {
                     "id": f"P{len(pitfalls) + 1}" if not prev else prev["id"],
@@ -249,7 +254,7 @@ def reduce_entries(
                 "id": f"I{len(invariants) + 1}" if not prev else prev["id"],
                 "kind": "invariant",
                 "status": "active",
-                "authority": "human",
+                "authority": "human" if raw_auth == "human" or (prev and prev["authority"] == "human") else "assistant",
                 "text": stmt,
                 "reason": None,
                 "paths": _clean_paths((prev["paths"] if prev else []) + raw_paths),

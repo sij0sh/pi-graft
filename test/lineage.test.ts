@@ -173,3 +173,16 @@ describe("tail extraction pair checks", () => {
     assert.ok(!content.some((b) => b.type === "toolCall" && b.id === "dangling"));
   });
 });
+
+describe("tail extraction drops an aborted live-edge reply", () => {
+  it("strips trailing aborted/error assistant messages", () => {
+    const aborted = {
+      ...(msg("a2", "u2", "assistant", "partial") as object),
+      message: { role: "assistant", content: [{ type: "text", text: "partial" }], stopReason: "aborted", timestamp: 1 },
+    } as unknown as SessionEntry;
+    const branch = [msg("u1", null, "user"), msg("a1", "u1", "assistant"), msg("u2", "a1", "user"), aborted];
+    const tail = extractTailMessages(branch, 4);
+    assert.deepEqual(tail.entries.map((e) => e.id), ["u1", "a1", "u2"]);
+  });
+});
+

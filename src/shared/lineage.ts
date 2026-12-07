@@ -410,6 +410,16 @@ export function extractTailMessages(
     }
     break;
   }
+  // A run stopped for a mid-session splice can leave an aborted/errored
+  // partial assistant reply at the live edge: never replay it.
+  while (tail.length > 0) {
+    const last = tail[tail.length - 1]!.message as { role?: string; stopReason?: string };
+    if (last.role === "assistant" && (last.stopReason === "aborted" || last.stopReason === "error")) {
+      tail = tail.slice(0, -1);
+      continue;
+    }
+    break;
+  }
   if (tail.length === 0) return { entries: [], touchedPaths: [] };
 
   const tailCallIds = new Set<string>();

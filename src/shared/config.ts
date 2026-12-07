@@ -87,6 +87,10 @@ export interface SpliceConfig {
   model?: ModelPair;
   /** Fallback session dir when the manager exposes no session file (tests). */
   fallbackSessionDir?: string;
+  /** `session_before_compact` takeover: "ledger" = zero-LLM ledger summary; "native" = Pi default. */
+  compactTakeover: "ledger" | "native";
+  /** Uncovered completed rounds past the last ledger entry before threshold/manual takeover defers to native. */
+  compactMaxUncoveredRounds: number;
 }
 
 export function defaultSpliceConfig(): SpliceConfig {
@@ -108,6 +112,8 @@ export function defaultSpliceConfig(): SpliceConfig {
     defaultProvider: "commandcode",
     defaultModel: "deepseek/deepseek-v4.1-flash",
     fallbackSessionDir: undefined,
+    compactTakeover: "ledger",
+    compactMaxUncoveredRounds: 8,
   };
 }
 
@@ -228,6 +234,8 @@ function mergeSpliceConfig(
     "defaultProvider",
     "defaultModel",
     "fallbackSessionDir",
+    "compactTakeover",
+    "compactMaxUncoveredRounds",
   ]);
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) throw new Error(`${sourceLabel}: unknown setting "${key}"`);
@@ -286,6 +294,18 @@ function mergeSpliceConfig(
       throw new Error(`${sourceLabel}.rememberScript must be a string`);
     }
     next.rememberScript = raw.rememberScript.trim() || undefined;
+  }
+  if (raw.compactTakeover !== undefined) {
+    if (raw.compactTakeover !== "ledger" && raw.compactTakeover !== "native") {
+      throw new Error(`${sourceLabel}.compactTakeover must be "ledger" or "native"`);
+    }
+    next.compactTakeover = raw.compactTakeover;
+  }
+  if (raw.compactMaxUncoveredRounds !== undefined) {
+    next.compactMaxUncoveredRounds = parsePositiveInt(
+      raw.compactMaxUncoveredRounds,
+      `${sourceLabel}.compactMaxUncoveredRounds`,
+    );
   }
   if (raw.rememberTimeoutMs !== undefined) {
     next.rememberTimeoutMs = parsePositiveInt(raw.rememberTimeoutMs, `${sourceLabel}.rememberTimeoutMs`);

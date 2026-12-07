@@ -110,10 +110,19 @@ throws (with a notifying caller) on invalid values.
     "flushLedgerBeforeSplice": true,
     "rememberTimeoutMs": 8000,
     "defaultProvider": "commandcode",
-    "defaultModel": "deepseek/deepseek-v4.1-flash"
+    "defaultModel": "deepseek/deepseek-v4.1-flash",
+    "compactTakeover": "ledger",
+    "compactMaxUncoveredRounds": 8
   }
 }
 ```
+
+`compactTakeover: "ledger"` (default) answers Pi's `session_before_compact`
+(`/compact`, threshold, overflow recovery) with a zero-LLM summary rendered
+from the reduced ledger; Pi keeps its own cut point (`firstKeptEntryId`).
+Falls back to native compaction when the ledger is empty or trails the
+branch by more than `compactMaxUncoveredRounds` (overflow still uses the
+ledger). `"native"` leaves Pi's summarizer untouched.
 
 `ledger.enabled: false` disables only the annotator; `splice.enabled: false`
 disables only the compactor. A lone `./splice` install with no ledger bails
@@ -126,8 +135,9 @@ pair in `pi-graft.json`. Omit it to follow Pi's own defaults. Precedence,
 highest wins:
 
 - splice: `splice.model` (project file beats global) >
+  active session model (`/model`) >
   Pi `settings.json` `defaultProvider` / `defaultModel` >
-  active session model > builtin `defaultProvider` / `defaultModel`.
+  builtin `defaultProvider` / `defaultModel`.
 - ledger: `ledger.model` >
   `PI_GRAFT_LEDGER_PROVIDER` / `PI_GRAFT_LEDGER_MODEL`
   (plus legacy `PI_REEL_*` / `PI_LEDGER_*` aliases; both parts required, else ignored) >
@@ -152,8 +162,8 @@ pi-graft adds no keys and no auth env vars.
 # ~/.pi/agent/pi-graft.json -> { "splice": { "model": { "provider": "A", "id": "a" } } }
 # fork-compaction resolves A/a (observe producer/target in splice output).
 
-# 2. Remove splice.model: with defaultProvider/defaultModel set in
-# ~/.pi/agent/settings.json, the fork uses Pi's defaults instead.
+# 2. Remove splice.model: the fork follows the active session model
+# (switch with /model; `/splice --dry` reports the resolved pair).
 
 # 3. Negative case: add a "pi-graft" key to settings.json — it is ignored;
 # resolution is unchanged from step 2.
@@ -186,11 +196,10 @@ move over:
 
 ### `/graft` (ledger)
 
-Passive annotator status + manual trigger. Also answers to legacy
-`/reel` / `/ledger` / `/annotate` aliases where registered.
+Passive annotator status + manual trigger. Legacy alias: `/reel`.
 
 - `/graft` — show latest `pi-graft.v1` coverage, goal, next step.
-- `/graft --annotate` (or `/annotate`) — force one annotation round now.
+- `/annotate [--force]` — run one annotation round now.
 
 Triggers (automatic, background): `turn_end` / `agent_settled` gates on token
 delta, round delta, commit activity, test pass-flip reset, user-correction
@@ -203,8 +212,9 @@ to the acting model until a fork folds them back in.
 Fork compactor. Alias: `/fork-compact`.
 
 - `/splice <focus>` — manual fork now (bypasses usage thresholds).
-- `/splice --auto` — internal auto-dispatch target (guarded; never sent as
-  raw LLM prose — see runbook below).
+- `/splice --dry [focus]` — compile + report tokens/model, delete fork, no switch.
+- `/splice --auto` — internal auto-dispatch target; only runs when our own
+  dispatcher queued it (<60s ago). Stray text is swallowed by the `input` guard.
 - Auto triggers: `agent_settled` idle past `idleThresholdPercent` (default 20%),
   `turn_end` mid-session past `midSessionThresholdPercent` (default 70%) with
   `minRoundsSinceFork` fresh-fork immunity, and shutdown compaction.
@@ -212,6 +222,13 @@ Fork compactor. Alias: `/fork-compact`.
   with `refreshTailReads: true` → message-leaf staleness check →
   `remember checkpoint --include-current --include-pitfalls` (fail-open) →
   `switchToFork()`.
+- Forks carry a `pi-graft.v1` seed watermark (`producer_model:
+  "pi-graft/splice-seed"`) at the last spliced message, so the ledger never
+  re-annotates the synthetic prefix/tail. Session name carried over; labels and
+  other extensions' custom entries are not.
+- Mid-session: Pi routes `/splice --auto` immediately (even mid-stream). The
+  run is stopped at the turn boundary, compiled, switched, then resumed with
+  `"Continue with the task."` (on the current session if no fork happens).
 
 ## Triggers summary
 
@@ -222,24 +239,17 @@ Fork compactor. Alias: `/fork-compact`.
 | ledger | `pi-graft:flush` (+ legacy `pi-reel:flush`, `pi-ledger:flush`) | sync `handled=true`, async `done(status)` |
 | splice | `agent_settled` | idle % + immunity + shrinkage |
 | splice | `turn_end` | mid-session % + immunity + shrinkage |
-| splice | shutdown | best-effort fork without flush wait |
+| splice | shutdown | bounded flush (≤3s) + write-only fork for `pi --continue` |
+| splice | `session_before_compact` | ledger summary (`compactTakeover`) |
 | splice | `/splice` | manual, always allowed when enabled |
 
 ## Tail-overflow limitation
 
-Mid-session compaction inside a single autonomous user prompt (one `user`
-message + dozens of assistant/tool turns) can exceed `maxTailTokens` with only
-one round to trim. `retcon`'s round slicer cannot help there (out of scope for
-`pi-graft`); `pi-graft` guards inside `guardSinglePromptOverflow()`:
-
-- Slice trailing assistant-step groups back-to-front until under budget.
-- Insert one minimal `{ role: "user", content: [{ text: "Continue." }] }` seam
-  (`id: "pi-graft-continue-bridge"`) between prefix and the sliced steps.
-- Drop the tail to `[]` + warn if even one step overflows.
-
-Effect: the fork still passes `passesShrinkage (< 0.85)` instead of silently
-aborting mid-session compaction. Oversize single steps still lose tail context
-— split giant autonomous runs with explicit user turns when possible.
+`retcon` owns tail budgeting (`maxTailTokens`): drops oldest rounds, falls
+back to assistant-step slicing with a `"Continue."` user bridge on
+single-round overflow. If the tail is still dropped to empty, `pi-graft`
+warns once and forks without it. Oversize single steps lose tail context —
+split giant autonomous runs with explicit user turns when possible.
 
 ## Checks
 
@@ -255,25 +265,21 @@ npm test
 grep -r 'from "retcon"' src/ledger && exit 1 || echo "ledger retcon-free"
 ```
 
-## Live-Pi auto-dispatch runbook
+## Live-Pi runbook (before disabling native compaction)
 
-`sendUserMessage("/splice --auto")` routing is only provable on live Pi 1.7.0.
-Before relying on unattended mid-session compaction:
+Automated tests mock `switchSession`/`sendUserMessage`; verify on live Pi:
 
-1. On a scratch session at ~50% usage, run `/splice --dry` (or trigger
-   `turn_end` with `midSessionThresholdPercent: 1` on a fork) and confirm the
-   registered `splice` command fires — not an LLM reply quoting
-   `"/splice --auto"`.
-2. Confirm `turn_end`-time `sendUserMessage` accepts
-   `deliverAs: "followUp"` (mid-session) vs plain send (idle). If the host
-   rejects mid-run sends, `pi-graft` emits a one-time notice and defers to Pi
-   native compaction near 90% instead of leaking command prose to the model.
-3. Confirm `expandPromptTemplates: true` routes to `pi.registerCommand`
-   rather than echoing the literal prompt.
-4. Keep `flushLedgerBeforeSplice: true` and `ledgerFlushTimeoutMs: 8000` until
-   step 1 passes; the `message-leaf` guard (`lastMessageEntryId`, not raw
-   `leafId`) is what keeps the post-flush `CustomEntry` from self-aborting the
-   switch.
-5. If auto-dispatch is unavailable, manual `/splice <focus>` always works and
-   exercises the identical flush → re-read → compile → switch path covered by
-   `test/integration.test.ts`.
+1. `/splice --dry` at ~50% usage: notice reports tokens + model; no switch.
+2. `/compact` and `/splice`: ledger summary appears (`pi-graft: ledger
+   compaction`), manual fork switches.
+3. Mid-session: `midSessionThresholdPercent: 1` on a scratch multi-tool loop —
+   run stops at a turn boundary, forks, resumes; no literal `/splice --auto`
+   reaches the model.
+4. Post-fork first turn: no immediate background annotation (`/graft` shows
+   the seed watermark).
+5. Signed-boundary model (Claude/Gemini): no signature/alternation errors.
+6. Overflow: single tool output past the window → ledger compaction, retry
+   succeeds.
+
+Manual `/splice <focus>` always works and exercises the same flush →
+re-read → compile → switch path covered by `test/integration.test.ts`.

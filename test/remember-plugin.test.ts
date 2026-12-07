@@ -119,6 +119,28 @@ describe("remember_plugin.py round-trip", () => {
     assert.ok((result.checkpoint_hints.verified_pitfalls as unknown[]).length <= 8);
   });
 
+  it("keeps an explicit assistant invariant from a human-turn entry (TS cleanAuthority parity)", () => {
+    if (!hasPython()) {
+      console.log("SKIP remember-plugin test: python3 not available");
+      return;
+    }
+    const payload = { ...graftPayload("a1", "Assistant-labelled rule", "assistant", ["src/x.ts"]), has_human_turn: true };
+    const { status, stdout, stderr } = runPlugin({
+      schema_version: 1,
+      repo: "/repo",
+      parent_sessions: {},
+      entries: [{
+        recording_id: "r1", session: "s1", entry_id: "c1", timestamp: "2026-12-03T00:00:01Z", order: 1,
+        custom_type: "pi-graft.v1", payload, cite: "c", ref: "r",
+      }],
+    });
+    assert.equal(status, 0, `plugin failed: ${stderr}`);
+    const rows = (JSON.parse(stdout) as { tables: { graft_items: { rows: Array<Record<string, unknown>> } } }).tables.graft_items.rows;
+    const row = rows.find((r) => r.text === "Assistant-labelled rule");
+    assert.equal(row?.kind, "invariant");
+    assert.equal(row?.authority, "assistant");
+  });
+
   it("rejects wrong protocol versions", () => {
     if (!hasPython()) {
       console.log("SKIP remember-plugin test: python3 not available");

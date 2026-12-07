@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import type {
   ExtensionAPI,
@@ -7,7 +9,7 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { createSpliceExtension, resolveSpliceModel } from "../src/splice/index.ts";
+import { AUTO_PENDING_TTL_MS, createSpliceExtension, resolveSpliceModel } from "../src/splice/index.ts";
 import { checkPreconditions, nextSuppressionFloor, passesShrinkage } from "../src/splice/guards.ts";
 import { lastMessageEntryId } from "../src/shared/flush.ts";
 import { defaultConfig } from "../src/shared/config.ts";
@@ -134,9 +136,16 @@ describe("splice model resolution", () => {
     );
   });
 
-  it("Pi defaults beat the session model", () => {
+  it("session model (/model) beats Pi settings defaults", () => {
     assert.deepEqual(
       resolveSpliceModel(ctxWith({ provider: "S", id: "s" }), base, { provider: "P", id: "p" }),
+      { provider: "S", model: "s" },
+    );
+  });
+
+  it("Pi settings defaults beat the builtin when no session model", () => {
+    assert.deepEqual(
+      resolveSpliceModel(ctxWith(undefined), base, { provider: "P", id: "p" }),
       { provider: "P", model: "p" },
     );
   });
@@ -271,7 +280,7 @@ describe("splice extension", () => {
     assert.ok(host.notices.some((n) => /disabled/.test(n)));
   });
 
-  it("auto-dispatch uses followUp on mid_session and falls back with notice", async () => {
+  it("auto-dispatch falls back with notice on unsupported hosts", async () => {
     assert.equal(canDispatchCommand({} as ExtensionAPI), false);
     // Unsupported host: no sendUserMessage -> fallback notice, no throw.
     const host = fakeSpliceHost();
@@ -328,5 +337,164 @@ describe("splice extension", () => {
     assert.ok(entry);
     await entry("", staleCmdCtx);
     assert.equal(compiles, 0);
+  });
+
+  const fakeResult = (fork = "/tmp/pi-graft-fork.jsonl", approxTokens = 10) => ({
+    fork, approxTokens, messageCount: 1, files: [], gitRepo: false,
+    tailAppended: 1, thinkingStripped: false, tailGuard: { engaged: false, droppedToEmpty: false },
+  });
+
+  it("fallback notice is shown once per session, not on every qualifying turn", async () => {
+    const host = fakeSpliceHost();
+    delete (host.pi as unknown as Record<string, unknown>).sendUserMessage;
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1, midSessionThresholdPercent: 10 }),
+      compile: (async () => fakeResult()) as never,
+      switchToFork: (async () => true) as never,
+    } as never);
+    ext(host.pi);
+    for (let i = 0; i < 3; i += 1) {
+      host.branch.push(msg(`a${i + 2}`, "assistant"));
+      for (const h of host.handlers.get("turn_end") ?? []) await h({}, host.ctx);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(host.notices.filter((n) => n === AUTO_DISPATCH_FALLBACK_NOTICE).length, 1);
+  });
+
+  it("input guard swallows a stray /splice --auto with a structured result", async () => {
+    const host = fakeSpliceHost();
+    createSpliceExtension({ loadConfig: async () => defaultConfig().splice } as never)(host.pi);
+    const [guard] = host.handlers.get("input") ?? [];
+    assert.ok(guard);
+    assert.deepEqual(await guard({ type: "input", text: "/splice --auto", source: "extension" }, host.ctx), { action: "handled" });
+    assert.deepEqual(await guard({ type: "input", text: "hello", source: "interactive" }, host.ctx), { action: "continue" });
+    assert.equal(host.handlers.get("before_agent_start"), undefined);
+  });
+
+  it("dispatched --auto still fires after the leaf advanced (fresh re-check, no strict leaf gate)", async () => {
+    const host = fakeSpliceHost();
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    let compiles = 0;
+    let switched = 0;
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1, flushLedgerBeforeSplice: false }),
+      compile: (async () => {
+        compiles += 1;
+        return fakeResult();
+      }) as never,
+      switchToFork: (async () => {
+        switched += 1;
+        return true;
+      }) as never,
+    } as never);
+    // Simulate Pi routing: the command runs immediately, after the agent appended another message.
+    (host.pi as unknown as { sendUserMessage: unknown }).sendUserMessage = async (text: string) => {
+      host.branch.push(msg("a2", "assistant"));
+      const [cmd, ...rest] = text.slice(1).split(" ");
+      await host.commands.get(cmd!)!(rest.join(" "), host.cmdCtx);
+    };
+    ext(host.pi);
+    for (const h of host.handlers.get("turn_end") ?? []) await h({}, host.ctx);
+    for (const h of host.handlers.get("agent_settled") ?? []) await h({}, host.ctx);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(compiles, 1);
+    assert.equal(switched, 1);
+  });
+
+  it("stray or expired --auto never compiles", async () => {
+    const host = fakeSpliceHost();
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    let compiles = 0;
+    let clock = 1_000;
+    const ext = createSpliceExtension({
+      now: () => clock,
+      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1, flushLedgerBeforeSplice: false }),
+      compile: (async () => {
+        compiles += 1;
+        return fakeResult();
+      }) as never,
+      switchToFork: (async () => true) as never,
+    } as never);
+    ext(host.pi);
+    const cmd = host.commands.get("splice")!;
+    await cmd("--auto", host.cmdCtx); // no pending
+    assert.equal(compiles, 0);
+    for (const h of host.handlers.get("turn_end") ?? []) await h({}, host.ctx);
+    for (const h of host.handlers.get("agent_settled") ?? []) await h({}, host.ctx);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(host.sent().length, 1);
+    clock += AUTO_PENDING_TTL_MS + 1;
+    await cmd("--auto", host.cmdCtx);
+    assert.equal(compiles, 0);
+  });
+
+  it("mid-session --auto stops the run, and resumes the current session if no fork happens", async () => {
+    const host = fakeSpliceHost();
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    let idle = false;
+    let aborted = 0;
+    const resumes: string[] = [];
+    const cmdCtx = {
+      ...host.cmdCtx,
+      isIdle: () => idle,
+      abort: () => {
+        aborted += 1;
+        idle = true;
+      },
+      waitForIdle: async () => {},
+      getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 80 }),
+    } as unknown as ExtensionCommandContext;
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1, flushLedgerBeforeSplice: false }),
+      // No shrinkage -> fork discarded -> run must resume on the current session.
+      compile: (async () => fakeResult(join(mkdtempSync(join(tmpdir(), "pg-")), "f.jsonl"), 99_000)) as never,
+      switchToFork: (async () => true) as never,
+    } as never);
+    (host.pi as unknown as { sendUserMessage: unknown }).sendUserMessage = async (text: string) => {
+      if (text.startsWith("/")) {
+        await host.commands.get("splice")!("--auto", cmdCtx);
+      } else {
+        resumes.push(text);
+      }
+    };
+    ext(host.pi);
+    const ctx80 = { ...host.ctx, getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 80 }) } as unknown as ExtensionContext;
+    for (const h of host.handlers.get("turn_end") ?? []) await h({}, ctx80);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(aborted, 1);
+    assert.deepEqual(resumes, ["Continue with the task."]);
+  });
+
+  it("/splice --dry compiles, reports, deletes the fork, and never switches", async () => {
+    const host = fakeSpliceHost();
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    const fork = join(mkdtempSync(join(tmpdir(), "pg-")), "dry.jsonl");
+    writeFileSync(fork, "{}\n");
+    let switched = 0;
+    let hint: string | undefined;
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({ ...defaultConfig().splice, flushLedgerBeforeSplice: false }),
+      compile: (async (input: { userHint?: string }) => {
+        hint = input.userHint;
+        return fakeResult(fork, 42);
+      }) as never,
+      switchToFork: (async () => {
+        switched += 1;
+        return true;
+      }) as never,
+    } as never);
+    ext(host.pi);
+    await host.commands.get("splice")!("--dry focus here", host.cmdCtx);
+    assert.equal(switched, 0);
+    assert.equal(existsSync(fork), false);
+    assert.equal(hint, "focus here");
+    assert.ok(host.notices.some((n) => n.startsWith("pi-splice --dry:") && n.includes("~42 tok")));
+  });
+
+  it("registers a session_before_compact takeover", () => {
+    const host = fakeSpliceHost();
+    createSpliceExtension({ loadConfig: async () => defaultConfig().splice } as never)(host.pi);
+    assert.equal((host.handlers.get("session_before_compact") ?? []).length, 1);
   });
 });

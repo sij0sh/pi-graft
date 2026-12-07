@@ -10,12 +10,22 @@ import {
   type Msg,
   type ThinkingLevel as RetconThinking,
 } from "retcon";
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
   extractTailMessages,
   loadLineageEntries,
 } from "../shared/lineage.ts";
-import { reduceGraftEntries, selectForFork } from "../shared/schema.ts";
+import {
+  ENTRY_CUSTOM_TYPE,
+  ENTRY_SCHEMA_VERSION,
+  SEED_PRODUCER,
+  reduceGraftEntries,
+  selectForFork,
+  type GraftEntryV1,
+  type ReducedGraft,
+} from "../shared/schema.ts";
+import { lastMessageEntryId } from "../shared/flush.ts";
+import { buildGoalBlock, type ForkItem } from "./render.ts";
 import { sanitizeForContext } from "../shared/normalize.ts";
 import { listDirtyFiles } from "../shared/git.ts";
 import { queryRememberCheckpoint } from "./remember.ts";
@@ -41,6 +51,8 @@ export interface SpliceBuildInput {
   rememberTimeoutMs?: number;
   maxTailTokens?: number;
   maxLineageDepth?: number;
+  /** Parent Pi session name; re-applied to the fork via `session_info`. */
+  sessionName?: string;
 }
 
 export interface SpliceBuildResult {
@@ -111,38 +123,7 @@ function firstUserGoal(branch: readonly SessionEntry[], cwd: string): string {
   return "";
 }
 
-interface ForkItem {
-  kind: string;
-  text: string;
-  reason?: string;
-}
-
-/** Plain-style Turn 1 (plain/low beats heavy contract headers). */
-export function buildGoalBlock(
-  goal: string,
-  rolling: { in_progress: string[]; next_step: string } | null,
-  active: ForkItem[],
-  reactivated: ForkItem[],
-  userHint?: string,
-): string {
-  const parts: string[] = [goal];
-  if (rolling && rolling.in_progress.length > 0) {
-    parts.push(`In progress on disk:\n${rolling.in_progress.map((x) => `- ${x}`).join("\n")}`);
-  }
-  const decisions = active.filter((i) => i.kind === "decision");
-  if (decisions.length > 0) {
-    parts.push(`Settled decisions:\n${decisions.map((d) => `- ${d.text}`).join("\n")}`);
-  }
-  const deadEnds = [...active, ...reactivated].filter((i) => i.kind === "dead_end");
-  if (deadEnds.length > 0) {
-    parts.push(
-      `Abandoned approaches (do not repeat):\n${deadEnds.map((x) => `- ${x.text}${x.reason ? ` (${x.reason})` : ""}`).join("\n")}`,
-    );
-  }
-  if (rolling?.next_step) parts.push(`Next step: ${rolling.next_step}`);
-  if (userHint?.trim()) parts.push(`Additional focus: ${userHint.trim()}`);
-  return parts.join("\n\n");
-}
+export { buildGoalBlock } from "./render.ts";
 
 function forkFileName(): string {
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
@@ -247,10 +228,9 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     files,
     ...(verifiedInvariants.length > 0 ? { verified_invariants: verifiedInvariants } : {}),
     ...(verifiedPitfalls.length > 0 ? { verified_pitfalls: verifiedPitfalls } : {}),
+    // No `think`: Turn 4 precedes the replayed tail, so the tail's final
+    // thought would appear before the rounds that produced it.
     closing_anchor: {
-      ...(dialect.kind === "plaintext_inject" && extractedTail.finalThinking
-        ? { think: extractedTail.finalThinking }
-        : {}),
       say:
         `Context refreshed from session lineage.\n` +
         `- Branch: ${repo.repo ? `${repo.branch} @ ${repo.head.slice(0, 10)}${repo.dirty ? " (dirty)" : ""}` : "non-git"}\n` +
@@ -285,6 +265,11 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     mkdirSync(input.sessionDir, { recursive: true });
     const dest = join(input.sessionDir, forkFileName());
     moveFileAtomic(compiled.fork, dest);
+    seedFork(dest, input.sessionDir, reduced, {
+      gitHead: repo.repo ? repo.head : null,
+      dirtyFiles: dirtyPaths,
+      sessionName: input.sessionName,
+    });
 
     return {
       fork: dest,
@@ -294,9 +279,41 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
       gitRepo: compiled.gitRepo,
       tailAppended: compiled.tailMessages,
       thinkingStripped: dialect.kind !== "plaintext_inject",
-      tailGuard: { engaged: false, droppedToEmpty: false }, // retcon owns overflow; kept for shape compat
+      tailGuard: {
+        engaged: (compiled.tailReport?.trimmed ?? 0) > 0,
+        droppedToEmpty: tailEntries.length > 0 && compiled.tailMessages === 0,
+      },
     };
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }
+}
+
+/**
+ * Appends the ledger watermark (and session name) to a compiled fork so the
+ * ledger's first delta window starts after the synthetic prefix + spliced
+ * tail instead of re-annotating them as uncovered (and as human-authored).
+ */
+export function seedFork(
+  forkPath: string,
+  sessionDir: string,
+  reduced: ReducedGraft,
+  meta: { gitHead: string | null; dirtyFiles: string[]; sessionName?: string },
+): void {
+  const manager = SessionManager.open(forkPath, sessionDir);
+  const coverageEndId = lastMessageEntryId(manager.getBranch());
+  if (!coverageEndId) return;
+  const seed: GraftEntryV1 = {
+    schema_version: ENTRY_SCHEMA_VERSION,
+    coverage_start_id: null,
+    coverage_end_id: coverageEndId,
+    has_human_turn: false,
+    git_head: meta.gitHead,
+    dirty_files: meta.dirtyFiles,
+    producer_model: SEED_PRODUCER,
+    ...structuredClone(reduced),
+  };
+  manager.appendCustomEntry(ENTRY_CUSTOM_TYPE, seed);
+  const name = meta.sessionName?.trim();
+  if (name) manager.appendSessionInfo(name);
 }

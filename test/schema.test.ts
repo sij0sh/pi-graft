@@ -205,3 +205,28 @@ describe("uniform paths + selectForFork reactivation", () => {
     assert.ok(!cold.decisions.some((d) => d.id === "D-old"));
   });
 });
+
+describe("selectForFork latest-status reactivation", () => {
+  const paths = ["src/api.ts"];
+  const filler = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ id: `F${i}`, statement: `filler ${i}`, status: "active" as const, paths: [] }));
+
+  it("never resurrects a decision superseded before eviction", () => {
+    const d1 = { id: "D1", statement: "old way", status: "active" as const, paths };
+    const s1 = baseEntry({ decisions: [d1] });
+    const s2 = baseEntry({ decisions: [{ ...d1, status: "superseded" }, { id: "D2", statement: "new way", status: "active", paths }] });
+    // s3 evicts D1 past MAX_DECISIONS (24).
+    const s3 = baseEntry({ decisions: [{ id: "D2", statement: "new way", status: "active", paths }, ...filler(24)] });
+    const forked = selectForFork([s1, s2, s3], paths);
+    assert.equal(forked.decisions.some((d) => d.id === "D1"), false);
+  });
+
+  it("reactivates each evicted item once across many snapshots", () => {
+    const old = { statement: "Old pitfall", paths };
+    const snaps = [1, 2, 3, 4].map(() => baseEntry({ pitfalls: [old] }));
+    const evicted = baseEntry({ pitfalls: Array.from({ length: 40 }, (_, i) => ({ statement: `p${i}`, paths: [] })) });
+    const forked = selectForFork([...snaps, evicted], paths);
+    assert.equal(forked.pitfalls.filter((p) => p.statement === "Old pitfall").length, 1);
+  });
+});
+
