@@ -16,7 +16,7 @@ function runPlugin(request: unknown): { status: number; stdout: string; stderr: 
   return { status: child.status ?? 1, stdout: String(child.stdout ?? ""), stderr: String(child.stderr ?? "") };
 }
 
-function reelPayload(end: string, statement: string, authority: "human" | "assistant", paths: string[]): Record<string, unknown> {
+function graftPayload(end: string, statement: string, authority: "human" | "assistant", paths: string[]): Record<string, unknown> {
   return {
     schema_version: 1,
     coverage_start_id: null,
@@ -36,7 +36,7 @@ function reelPayload(end: string, statement: string, authority: "human" | "assis
 }
 
 describe("remember_plugin.py round-trip", () => {
-  it("emits reel_deltas/reel_items with authority mirror, leads, and checkpoint_hints", () => {
+  it("emits graft_deltas/graft_items with authority mirror, leads, and checkpoint_hints", () => {
     if (!hasPython()) {
       console.log("SKIP remember-plugin test: python3 not available");
       return;
@@ -53,7 +53,7 @@ describe("remember_plugin.py round-trip", () => {
           timestamp: "2026-12-03T00:00:01Z",
           order: 1,
           custom_type: "pi-reel.v1",
-          payload: reelPayload("a1", "Never mutate req.body in src/api.ts", "human", ["src/api.ts"]),
+          payload: graftPayload("a1", "Never mutate req.body in src/api.ts", "human", ["src/api.ts"]),
           cite: "cite-1",
           ref: "ref-1",
         },
@@ -64,19 +64,31 @@ describe("remember_plugin.py round-trip", () => {
           timestamp: "2026-12-03T00:00:02Z",
           order: 2,
           custom_type: "pi-reel.v1",
-          payload: reelPayload("a2", "Assistant guess", "assistant", ["src/other.ts"]),
+          payload: graftPayload("a2", "Assistant guess", "assistant", ["src/other.ts"]),
           cite: "cite-2",
           ref: "ref-2",
+        },
+        // Canonical primary type ingested alongside the legacy rows above.
+        {
+          recording_id: "r1",
+          session: "s2",
+          entry_id: "c3",
+          timestamp: "2026-12-03T00:00:03Z",
+          order: 3,
+          custom_type: "pi-graft.v1",
+          payload: graftPayload("a3", "Canonical graft invariant", "human", ["src/graft.ts"]),
+          cite: "cite-3",
+          ref: "ref-3",
         },
         // Legacy noise must be ignored.
         {
           recording_id: "r1",
           session: "s2",
           entry_id: "cold",
-          timestamp: "2026-12-03T00:00:03Z",
-          order: 3,
+          timestamp: "2026-12-03T00:00:04Z",
+          order: 4,
           custom_type: "remember.annotation.v1",
-          payload: reelPayload("a3", "Legacy", "human", []),
+          payload: graftPayload("a4", "Legacy", "human", []),
         },
       ],
     };
@@ -84,20 +96,22 @@ describe("remember_plugin.py round-trip", () => {
     assert.equal(status, 0, `plugin failed: ${stderr}`);
     const result = JSON.parse(stdout) as {
       schema_version: number;
-      tables: { reel_deltas: { columns: Record<string, string>; rows: unknown[] }; reel_items: { columns: Record<string, string>; rows: Array<Record<string, unknown>> } };
+      tables: { graft_deltas: { columns: Record<string, string>; rows: unknown[] }; graft_items: { columns: Record<string, string>; rows: Array<Record<string, unknown>> } };
       leads: Array<{ category: string }>;
       checkpoint_hints: { files: string[]; verified_pitfalls: unknown[]; topics: string[] };
     };
     assert.equal(result.schema_version, 1);
-    assert.equal(result.tables.reel_deltas.rows.length, 2, "only pi-reel.v1 rows");
-    assert.ok(result.tables.reel_items.rows.length >= 2);
-    const byText = new Map(result.tables.reel_items.rows.map((r) => [r.text, r]));
+    // Two legacy pi-reel.v1 rows plus one canonical pi-graft.v1 row ingested; noise ignored.
+    assert.equal(result.tables.graft_deltas.rows.length, 3, "legacy + canonical rows");
+    assert.ok(result.tables.graft_items.rows.length >= 3);
+    const byText = new Map(result.tables.graft_items.rows.map((r) => [r.text, r]));
     // Human-authority mirror: human invariant stays invariant; assistant demotes to pitfall.
     assert.equal(byText.get("Never mutate req.body in src/api.ts")?.kind, "invariant");
     assert.equal(byText.get("Never mutate req.body in src/api.ts")?.authority, "human");
     const demoted = byText.get("Assistant guess");
     assert.ok(demoted, "assistant invariant present");
     assert.equal(demoted.kind, "pitfall", "non-human invariant downgraded to pitfall");
+    assert.equal(byText.get("Canonical graft invariant")?.kind, "invariant", "canonical type ingested");
     assert.ok(result.leads.length >= 2);
     assert.ok(Array.isArray(result.checkpoint_hints.files));
     assert.ok(result.checkpoint_hints.files.length <= 16);

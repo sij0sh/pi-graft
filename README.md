@@ -1,19 +1,19 @@
-# pi-reel
+# pi-graft
 
 Layer-3 session continuity for Pi: passive ledger annotations plus `retcon` fork-compaction.
 
-`pi-reel` merges the former `pi-ledger` (passive annotator) and `pi-splice`
-(fork compactor) into one flat package with a single `pi-reel.v1` schema, a
+`pi-graft` merges the former `pi-ledger` (passive annotator) and `pi-splice`
+(fork compactor) into one flat package with a single `pi-graft.v1` schema, a
 single flush handshake, and a single active-branch lineage walker. Either half
 stays independently loadable via `./ledger` or `./splice`; the root entry
-mounts both and each half toggles itself via `pi-reel.json`.
+mounts both and each half toggles itself via `pi-graft.json`.
 
 ## Install
 
 Requires Node `>=22.19` and Pi coding agent `^1.7.0`.
 
 ```bash
-npm install pi-reel
+npm install pi-graft
 # retcon is a file:../retcon dependency; keep the sibling checkout in place
 ```
 
@@ -21,7 +21,7 @@ Register the extension (Pi `pi.extensions`):
 
 ```json
 {
-  "extensions": ["pi-reel"]
+  "extensions": ["pi-graft"]
 }
 ```
 
@@ -29,56 +29,56 @@ Or load à-la-carte:
 
 ```json
 {
-  "extensions": ["pi-reel/ledger"]
+  "extensions": ["pi-graft/ledger"]
 }
 ```
 
 ```json
 {
-  "extensions": ["pi-reel/splice"]
+  "extensions": ["pi-graft/splice"]
 }
 ```
 
 ### `remember` Fact-Plugin
 
-`remember_plugin.py` (stdlib only) mirrors `pi-reel.v1` entries into
-`reel_deltas` / `reel_items` tables plus `leads` and `checkpoint_hints`.
+`remember_plugin.py` (stdlib only) mirrors `pi-graft.v1` entries into
+`graft_deltas` / `graft_items` tables plus `leads` and `checkpoint_hints`.
 
 Register via any one of:
 
 ```bash
-export REMEMBER_PLUGINS='[{"name":"pi-reel","custom_types":["pi-reel.v1"],"command":["python3","~/.pi/agent/extensions/pi-reel/remember_plugin.py"],"tables":["reel_deltas","reel_items"]}]'
+export REMEMBER_PLUGINS='[{"name":"pi-graft","custom_types":["pi-graft.v1"],"command":["python3","~/.pi/agent/extensions/pi-graft/remember_plugin.py"],"tables":["graft_deltas","graft_items"]}]'
 ```
 
 ```bash
-remember --plugin '{"name":"pi-reel","custom_types":["pi-reel.v1"],"command":["python3","~/.pi/agent/extensions/pi-reel/remember_plugin.py"]}' query "SELECT * FROM reel_items LIMIT 5"
+remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v1"],"command":["python3","~/.pi/agent/extensions/pi-graft/remember_plugin.py"]}' query "SELECT * FROM graft_items LIMIT 5"
 ```
 
 ```json
 {
   "plugins": [
     {
-      "name": "pi-reel",
-      "custom_types": ["pi-reel.v1"],
-      "command": ["python3", "~/.pi/agent/extensions/pi-reel/remember_plugin.py"]
+      "name": "pi-graft",
+      "custom_types": ["pi-graft.v1"],
+      "command": ["python3", "~/.pi/agent/extensions/pi-graft/remember_plugin.py"]
     }
   ]
 }
 ```
 
 Full descriptor with the `tables` column map lives in `src/index.ts` docs and
-`schemas/pi-reel-entry.v1.json` is the wire SSOT for both TypeScript and Python.
+`schemas/pi-graft-entry.v1.json` is the wire SSOT for both TypeScript and Python.
 
 > **XDG note:** `remember` today reads plugins from `$REMEMBER_PLUGINS`,
 > `--plugin`, and `settings.json` inside the skill repo. Until the 8-line
 > `configured_plugins()` XDG lookup lands (`$XDG_CONFIG_HOME/remember/plugins.json`,
 > default `~/.config/remember/plugins.json`), registering here edits tracked
-> skill files. Prefer `$REMEMBER_PLUGINS` so enabling/removing `pi-reel` never
+> skill files. Prefer `$REMEMBER_PLUGINS` so enabling/removing `pi-graft` never
 > dirties `~/.agents/skills/remember`.
 
-## Config: `pi-reel.json`
+## Config: `pi-graft.json`
 
-Unified file at `~/.pi/agent/pi-reel.json` (global), then `.pi/pi-reel.json`
+Unified file at `~/.pi/agent/pi-graft.json` (global), then `.pi/pi-graft.json`
 when the project is trusted, then env overrides. Fail-open on missing file;
 throws (with a notifying caller) on invalid values.
 
@@ -122,73 +122,75 @@ out of the pre-fork flush in 0ms (`"unhandled"`).
 ### Model selection
 
 Both halves take an optional `model: { "provider": "...", "id": "..." }`
-pair in `pi-reel.json`. Omit it to follow Pi's own defaults. Precedence,
+pair in `pi-graft.json`. Omit it to follow Pi's own defaults. Precedence,
 highest wins:
 
 - splice: `splice.model` (project file beats global) >
   Pi `settings.json` `defaultProvider` / `defaultModel` >
   active session model > builtin `defaultProvider` / `defaultModel`.
 - ledger: `ledger.model` >
-  `PI_REEL_LEDGER_PROVIDER` / `PI_REEL_LEDGER_MODEL`
-  (plus legacy `PI_LEDGER_*` aliases; both parts required, else ignored) >
+  `PI_GRAFT_LEDGER_PROVIDER` / `PI_GRAFT_LEDGER_MODEL`
+  (plus legacy `PI_REEL_*` / `PI_LEDGER_*` aliases; both parts required, else ignored) >
   Pi `settings.json` `defaultProvider` / `defaultModel` >
   active session model.
 
 Splice has no env model override by design; malformed pairs throw at
 config-load time (same `must specify both provider and id` error as
 `ledger.model`). Unknown-but-well-formed pairs pass through to retcon's
-dialect resolution — no registry gating on the pi-reel side.
+dialect resolution — no registry gating on the pi-graft side.
 
 Auth is Pi's own: credentials live in Pi's `auth.json` / `/login` flow.
-pi-reel adds no keys and no auth env vars.
+pi-graft adds no keys and no auth env vars.
 
-> A `pi-reel` key in `settings.json` is **not** read. Only Pi's native
+> A `pi-graft` key in `settings.json` is **not** read. Only Pi's native
 > `defaultProvider` / `defaultModel` are honored as fallback.
 
 ### Verification
 
 ```bash
 # 1. Pin the splice model globally:
-# ~/.pi/agent/pi-reel.json -> { "splice": { "model": { "provider": "A", "id": "a" } } }
+# ~/.pi/agent/pi-graft.json -> { "splice": { "model": { "provider": "A", "id": "a" } } }
 # fork-compaction resolves A/a (observe producer/target in splice output).
 
 # 2. Remove splice.model: with defaultProvider/defaultModel set in
 # ~/.pi/agent/settings.json, the fork uses Pi's defaults instead.
 
-# 3. Negative case: add a "pi-reel" key to settings.json — it is ignored;
+# 3. Negative case: add a "pi-graft" key to settings.json — it is ignored;
 # resolution is unchanged from step 2.
 ```
 
-Env overrides: `PI_REEL_LEDGER_ENABLED`, `PI_REEL_SPLICE_ENABLED`,
-`PI_REEL_LEDGER_PROVIDER` / `PI_REEL_LEDGER_MODEL`
-(plus legacy `PI_LEDGER_*` aliases for the ledger pair).
+Env overrides: `PI_GRAFT_LEDGER_ENABLED`, `PI_GRAFT_SPLICE_ENABLED`,
+`PI_GRAFT_LEDGER_PROVIDER` / `PI_GRAFT_LEDGER_MODEL`
+(plus legacy `PI_REEL_*` / `PI_LEDGER_*` aliases for the ledger pair).
 
-### Migration from `pi-ledger.json` / `pi-splice.json`
+### Migrating from pi-reel
 
-No silent legacy fallback — one manual move:
+`pi-graft` is a rename of `pi-reel`. Everything old keeps working while you
+move over:
 
-```bash
-# ~/.pi/agent/pi-reel.json
-{ "ledger": { /* contents of pi-ledger.json */ },
-  "splice": { /* contents of pi-splice.json */ } }
-```
-
-1. Copy `pi-ledger.json` object under `ledger:`.
-2. Copy `pi-splice.json` object under `splice:`.
-3. Rename `remember.annotation.v1` / `pi-ledger.delta.v1` entries: only
-   `pi-reel.v1` is emitted/accepted now; legacy entries are ignored.
-4. Delete the two old files.
-5. Re-run `npm run check`.
+1. Session entries: `pi-reel.v1` entries already on a branch are still read
+   (reducer, lineage walker, flush window, and the `remember` plugin all
+   accept the legacy type); only `pi-graft.v1` is emitted going forward.
+2. Config: `pi-reel.json` is still loaded when `pi-graft.json` is absent
+   (global and project locations alike; primary wins when both exist).
+   Rename it to `pi-graft.json` at your convenience.
+3. Env: `PI_REEL_*` / `PI_LEDGER_*` vars still apply as fallbacks behind the
+   `PI_GRAFT_*` vars.
+4. Commands/events: `/reel` still works as a legacy alias for `/graft`, and
+   the `pi-reel:flush` / `pi-ledger:flush` event names are still subscribed
+   for mixed installs (canonical is `pi-graft:flush`).
+5. `remember` plugin: the plugin emits `graft_deltas` / `graft_items` now;
+   update `tables` in your plugin registration and re-run `npm run check`.
 
 ## Commands
 
-### `/reel` (ledger)
+### `/graft` (ledger)
 
 Passive annotator status + manual trigger. Also answers to legacy
-`/ledger` / `/annotate` aliases where registered.
+`/reel` / `/ledger` / `/annotate` aliases where registered.
 
-- `/reel` — show latest `pi-reel.v1` coverage, goal, next step.
-- `/reel --annotate` (or `/annotate`) — force one annotation round now.
+- `/graft` — show latest `pi-graft.v1` coverage, goal, next step.
+- `/graft --annotate` (or `/annotate`) — force one annotation round now.
 
 Triggers (automatic, background): `turn_end` / `agent_settled` gates on token
 delta, round delta, commit activity, test pass-flip reset, user-correction
@@ -216,8 +218,8 @@ Fork compactor. Alias: `/fork-compact`.
 | Half | Event | Gate |
 | --- | --- | --- |
 | ledger | `turn_end`, `agent_settled` | token/round delta, commit, test-flip, correction phrase |
-| ledger | `session_start` | inherit nearest `parentSession` `pi-reel.v1` |
-| ledger | `pi-reel:flush` (+ legacy `pi-ledger:flush`) | sync `handled=true`, async `done(status)` |
+| ledger | `session_start` | inherit nearest `parentSession` `pi-graft.v1` |
+| ledger | `pi-graft:flush` (+ legacy `pi-reel:flush`, `pi-ledger:flush`) | sync `handled=true`, async `done(status)` |
 | splice | `agent_settled` | idle % + immunity + shrinkage |
 | splice | `turn_end` | mid-session % + immunity + shrinkage |
 | splice | shutdown | best-effort fork without flush wait |
@@ -228,11 +230,11 @@ Fork compactor. Alias: `/fork-compact`.
 Mid-session compaction inside a single autonomous user prompt (one `user`
 message + dozens of assistant/tool turns) can exceed `maxTailTokens` with only
 one round to trim. `retcon`'s round slicer cannot help there (out of scope for
-`pi-reel`); `pi-reel` guards inside `guardSinglePromptOverflow()`:
+`pi-graft`); `pi-graft` guards inside `guardSinglePromptOverflow()`:
 
 - Slice trailing assistant-step groups back-to-front until under budget.
 - Insert one minimal `{ role: "user", content: [{ text: "Continue." }] }` seam
-  (`id: "pi-reel-continue-bridge"`) between prefix and the sliced steps.
+  (`id: "pi-graft-continue-bridge"`) between prefix and the sliced steps.
 - Drop the tail to `[]` + warn if even one step overflows.
 
 Effect: the fork still passes `passesShrinkage (< 0.85)` instead of silently
@@ -264,7 +266,7 @@ Before relying on unattended mid-session compaction:
    `"/splice --auto"`.
 2. Confirm `turn_end`-time `sendUserMessage` accepts
    `deliverAs: "followUp"` (mid-session) vs plain send (idle). If the host
-   rejects mid-run sends, `pi-reel` emits a one-time notice and defers to Pi
+   rejects mid-run sends, `pi-graft` emits a one-time notice and defers to Pi
    native compaction near 90% instead of leaking command prose to the model.
 3. Confirm `expandPromptTemplates: true` routes to `pi.registerCommand`
    rather than echoing the literal prompt.

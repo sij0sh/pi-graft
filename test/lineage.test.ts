@@ -47,7 +47,7 @@ function custom(
   } as unknown as SessionEntry;
 }
 
-function reelData(end: string): unknown {
+function graftData(end: string): unknown {
   return {
     schema_version: 1,
     coverage_start_id: null,
@@ -72,7 +72,7 @@ describe("active-branch walk excludes abandoned /tree branches", () => {
     // u1 -> tree-a (annotated) is NOT an ancestor of a2.
     const u1 = msg("u1", null, "user", "start");
     const a1 = msg("a1", "u1", "assistant", "work");
-    const treeCustom = custom("c-tree", "u1", ENTRY_CUSTOM_TYPE, reelData("a1"));
+    const treeCustom = custom("c-tree", "u1", ENTRY_CUSTOM_TYPE, graftData("a1"));
     const u2 = msg("u2", "a1", "user", "continue");
     const a2 = msg("a2", "u2", "assistant", "done");
     const entries = [u1, a1, treeCustom, u2, a2];
@@ -89,7 +89,7 @@ describe("S1..Sn inheritance via loadLineageEntries", () => {
       JSON.stringify({ type: "session", id: "s1", timestamp: "t", cwd: "/x", parentSession: null }),
       JSON.stringify({ type: "message", id: "u1", parentId: null, timestamp: "t", message: { role: "user", content: [{ type: "text", text: "hi" }] } }),
       JSON.stringify({ type: "message", id: "a1", parentId: "u1", timestamp: "t", message: { role: "assistant", content: [{ type: "text", text: "yo" }] } }),
-      JSON.stringify({ type: "custom", id: "c1", parentId: "a1", timestamp: "2026-12-03T00:00:01Z", customType: ENTRY_CUSTOM_TYPE, data: reelData("a1") }),
+      JSON.stringify({ type: "custom", id: "c1", parentId: "a1", timestamp: "2026-12-03T00:00:01Z", customType: ENTRY_CUSTOM_TYPE, data: graftData("a1") }),
     ].join("\n");
     const s2line = [
       JSON.stringify({ type: "session", id: "s2", timestamp: "t", cwd: "/x", parentSession: "/s/s1.jsonl" }),

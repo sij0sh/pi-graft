@@ -61,7 +61,7 @@ function fakeSpliceHost() {
       getLeafId: () => (branch.length > 0 ? branch[branch.length - 1]!.id : null),
       getSessionId: () => "s1",
       getSessionFile: () => undefined,
-      getSessionDir: () => "/tmp/pi-reel-test",
+      getSessionDir: () => "/tmp/pi-graft-test",
     },
     getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 50 }),
     ui: { notify: (m: string) => { notices.push(m); } },
@@ -99,7 +99,10 @@ describe("splice guards", () => {
   it("message-leaf guard ignores custom entries", () => {
     const branch = [msg("u1", "user"), msg("a1", "assistant")];
     assert.equal(lastMessageEntryId(branch), "a1");
-    const withCustom = [...branch, { type: "custom", id: "c1", customType: "pi-reel.v1" } as unknown as SessionEntry];
+    // Both the canonical and the legacy custom types are ignored by the message-leaf guard.
+    const withLegacyCustom = [...branch, { type: "custom", id: "c0", customType: "pi-reel.v1" } as unknown as SessionEntry];
+    assert.equal(lastMessageEntryId(withLegacyCustom), "a1");
+    const withCustom = [...branch, { type: "custom", id: "c1", customType: "pi-graft.v1" } as unknown as SessionEntry];
     assert.equal(lastMessageEntryId(withCustom), "a1");
   });
 });
@@ -174,7 +177,7 @@ describe("splice model resolution", () => {
       compile: (async (input: { provider: string; model: string }) => {
         seen = { provider: input.provider, model: input.model };
         return {
-          fork: "/tmp/pi-reel-fork.jsonl", approxTokens: 10, messageCount: 1, files: [], gitRepo: false,
+          fork: "/tmp/pi-graft-fork.jsonl", approxTokens: 10, messageCount: 1, files: [], gitRepo: false,
           tailAppended: 1, thinkingStripped: false, tailGuard: { engaged: false, droppedToEmpty: false },
         };
       }) as never,
@@ -200,7 +203,7 @@ describe("splice model resolution", () => {
       compile: (async (input: { provider: string; model: string }) => {
         seen = { provider: input.provider, model: input.model };
         return {
-          fork: "/tmp/pi-reel-fork.jsonl", approxTokens: 10, messageCount: 1, files: [], gitRepo: false,
+          fork: "/tmp/pi-graft-fork.jsonl", approxTokens: 10, messageCount: 1, files: [], gitRepo: false,
           tailAppended: 1, thinkingStripped: false, tailGuard: { engaged: false, droppedToEmpty: false },
         };
       }) as never,
@@ -230,7 +233,7 @@ describe("splice extension", () => {
       }),
       compile: (async (input: { branch: SessionEntry[] }) => {
         seenBranchLen = input.branch.length;
-        fork = "/tmp/pi-reel-fork.jsonl";
+        fork = "/tmp/pi-graft-fork.jsonl";
         return {
           fork, approxTokens: 10, messageCount: 1, files: [], gitRepo: false,
           tailAppended: 1, thinkingStripped: false, tailGuard: { engaged: false, droppedToEmpty: false },
@@ -239,12 +242,13 @@ describe("splice extension", () => {
       switchToFork: (async () => true) as never,
     } as never);
     ext(host.pi);
-    // Custom entry bumps raw leafId but not the message leaf.
-    host.branch.push({ type: "custom", id: "c1", customType: "pi-reel.v1", data: {} } as unknown as SessionEntry);
+    // Custom entries (canonical and legacy) bump raw leafId but not the message leaf.
+    host.branch.push({ type: "custom", id: "c0", customType: "pi-reel.v1", data: {} } as unknown as SessionEntry);
+    host.branch.push({ type: "custom", id: "c1", customType: "pi-graft.v1", data: {} } as unknown as SessionEntry);
     const entry = host.commands.get("splice");
     assert.ok(entry);
     await entry("", host.cmdCtx);
-    assert.equal(seenBranchLen, 3);
+    assert.equal(seenBranchLen, 4);
   });
 
   it("disabled splice no-ops", async () => {

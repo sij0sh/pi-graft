@@ -14,11 +14,11 @@ import { createSpliceExtension } from "../src/splice/index.ts";
 import { defaultConfig } from "../src/shared/config.ts";
 import {
   FLUSH_EVENT,
-  LEGACY_FLUSH_EVENT,
+  LEGACY_FLUSH_EVENTS,
   lastMessageEntryId,
   requestLedgerFlush,
 } from "../src/shared/flush.ts";
-import { ENTRY_CUSTOM_TYPE, isReelEntryV1 } from "../src/shared/schema.ts";
+import { ENTRY_CUSTOM_TYPE, isGraftEntryV1 } from "../src/shared/schema.ts";
 
 // ---------------------------------------------------------------------------
 // Shared fake Pi host: one event bus for BOTH reals (zero mocked handshakes).
@@ -54,7 +54,7 @@ function createFakeHost(): FakeHost {
   const branch: SessionEntry[] = [];
   const appended: Array<{ customType: string; data: unknown }> = [];
   const order: string[] = [];
-  const sessionDir = mkdtempSync(join(tmpdir(), "pi-reel-int-"));
+  const sessionDir = mkdtempSync(join(tmpdir(), "pi-graft-int-"));
   const sessionFile = join(sessionDir, "live.jsonl");
   let sessionId = "session-1";
 
@@ -173,7 +173,7 @@ function annotatorCompletion() {
   };
 }
 
-function reelConfig(overrides: { ledgerEnabled?: boolean; spliceEnabled?: boolean } = {}) {
+function graftConfig(overrides: { ledgerEnabled?: boolean; spliceEnabled?: boolean } = {}) {
   const base = defaultConfig();
   return {
     ...base,
@@ -205,7 +205,7 @@ describe("REAL ledger + REAL splice on one fake bus", () => {
     let forkPath = "";
 
     const ledgerExt = createLedgerExtension({
-      loadConfig: async () => reelConfig(),
+      loadConfig: async () => graftConfig(),
       createCompletion: annotatorCompletion,
       gitRunner: async (args: string[]) => {
         if (args[0] === "rev-parse") return "deadbeef1234567\n";
@@ -214,17 +214,17 @@ describe("REAL ledger + REAL splice on one fake bus", () => {
     } as unknown as Parameters<typeof createLedgerExtension>[0]);
 
     const spliceExt = createSpliceExtension({
-      loadConfig: async () => reelConfig(),
+      loadConfig: async () => graftConfig(),
       compile: (async (input: unknown) => {
         compileCalls.push({ atAppends: host.appended.length, branchLen: host.branch.length });
         const live = (input as { branch?: SessionEntry[] } | undefined)?.branch ?? host.branch.slice();
-        const reelEntries = live.filter(
+        const graftEntries = live.filter(
           (e) => e.type === "custom" && (e as unknown as { customType: string }).customType === ENTRY_CUSTOM_TYPE,
         );
-        assert.ok(reelEntries.length >= 1, "compile must see the freshly flushed pi-reel.v1 entry");
-        const latest = reelEntries[reelEntries.length - 1]!;
+        assert.ok(graftEntries.length >= 1, "compile must see the freshly flushed pi-graft.v1 entry");
+        const latest = graftEntries[graftEntries.length - 1]!;
         const payload = (latest as unknown as { data: unknown }).data;
-        assert.equal(isReelEntryV1(payload), true);
+        assert.equal(isGraftEntryV1(payload), true);
         const inv = (payload as { invariants: Array<{ statement: string }> }).invariants[0]!.statement;
 
         forkPath = join(host.sessionDir, "fork.jsonl");
@@ -266,12 +266,14 @@ describe("REAL ledger + REAL splice on one fake bus", () => {
     // Canonical flush handshake is synchronous.
     const syncReq = { handled: false, done: () => {} };
     (host.pi.events as { emit: (c: string, d: unknown) => void }).emit(FLUSH_EVENT, syncReq);
-    assert.equal((syncReq as { handled: boolean }).handled, true, "canonical pi-reel:flush handled sync");
+    assert.equal((syncReq as { handled: boolean }).handled, true, "canonical pi-graft:flush handled sync");
 
-    // Legacy alias still handled for mixed installs.
-    const legacyReq = { handled: false, done: () => {} };
-    (host.pi.events as { emit: (c: string, d: unknown) => void }).emit(LEGACY_FLUSH_EVENT, legacyReq);
-    assert.equal((legacyReq as { handled: boolean }).handled, true, "legacy pi-ledger:flush alias handled");
+    // Legacy aliases still handled for mixed installs: each legacy event drives a handled flush.
+    for (const legacyEvent of LEGACY_FLUSH_EVENTS) {
+      const legacyReq = { handled: false, done: () => {} };
+      (host.pi.events as { emit: (c: string, d: unknown) => void }).emit(legacyEvent, legacyReq);
+      assert.equal((legacyReq as { handled: boolean }).handled, true, `legacy ${legacyEvent} alias handled`);
+    }
 
     // Two turns including a user correction.
     pushTurn(host, "u1", "Add validation to the API", "a1", "Added basic validation.");
@@ -284,10 +286,10 @@ describe("REAL ledger + REAL splice on one fake bus", () => {
 
     await invokeSplice(host, "harden api");
 
-    // Ledger appended pi-reel.v1 before compile ran.
+    // Ledger appended pi-graft.v1 before compile ran.
     assert.equal(host.appended.length, 1, "exactly one ledger append expected");
     assert.equal(host.appended[0]!.customType, ENTRY_CUSTOM_TYPE);
-    assert.equal(isReelEntryV1(host.appended[0]!.data), true);
+    assert.equal(isGraftEntryV1(host.appended[0]!.data), true);
     const payload = host.appended[0]!.data as { invariants: Array<{ statement: string; authority: string }> };
     assert.ok(payload.invariants.some((i) => /never mutate req\.body/i.test(i.statement)), "fresh invariant from correction");
     assert.equal(host.order[0], "append", "append recorded before compile");
@@ -325,7 +327,7 @@ describe("REAL ledger + REAL splice on one fake bus", () => {
   it("disabled ledger yields unhandled (0ms bail)", async () => {
     const host = createFakeHost();
     const ledgerExt = createLedgerExtension({
-      loadConfig: async () => reelConfig({ ledgerEnabled: false }),
+      loadConfig: async () => graftConfig({ ledgerEnabled: false }),
       createCompletion: annotatorCompletion,
       gitRunner: async () => "",
     } as unknown as Parameters<typeof createLedgerExtension>[0]);
@@ -340,7 +342,7 @@ describe("REAL ledger + REAL splice on one fake bus", () => {
     const host = createFakeHost();
     let compiles = 0;
     const spliceExt = createSpliceExtension({
-      loadConfig: async () => reelConfig({ spliceEnabled: false }),
+      loadConfig: async () => graftConfig({ spliceEnabled: false }),
       compile: (async () => {
         compiles += 1;
         return { fork: "/tmp/never.jsonl", approxTokens: 1, messageCount: 0, files: [], gitRepo: false, tailAppended: 0, thinkingStripped: false };
@@ -365,7 +367,7 @@ describe("REAL ledger + REAL splice on one fake bus", () => {
       exports?: Record<string, string>;
       dependencies?: Record<string, string>;
     };
-    assert.equal(pkg.name, "pi-reel");
+    assert.equal(pkg.name, "pi-graft");
     assert.deepEqual(pkg.pi?.extensions, ["./src/index.ts"]);
     assert.equal(pkg.exports?.["."], "./src/index.ts");
     assert.equal(pkg.exports?.["./ledger"], "./src/ledger/index.ts");

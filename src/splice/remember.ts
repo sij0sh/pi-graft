@@ -7,7 +7,7 @@ const execFileAsync = promisify(execFile);
  * Optional, strictly bounded `remember checkpoint` bridge. Enriches the fork
  * with static graph impact (targets -> tests -> direct consumers) and
  * verified pitfalls. Fail-open: any error, timeout, or shape mismatch yields
- * `undefined` and the fork compiles cleanly from pi-reel + git + tail.
+ * `undefined` and the fork compiles cleanly from pi-graft + git + tail.
  */
 
 export interface RememberEnrichment {

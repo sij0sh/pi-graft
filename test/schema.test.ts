@@ -5,16 +5,16 @@ import {
   ENTRY_CUSTOM_TYPE,
   ENTRY_SCHEMA_VERSION,
   findLatestEntry,
-  isReelEntryV1,
-  mergeReelFields,
-  reduceReelEntries,
+  isGraftEntryV1,
+  mergeGraftFields,
+  reduceGraftEntries,
   selectForFork,
-  type ReelDeltaFields,
-  type ReelEntryV1,
-  type ReducedReel,
+  type GraftDeltaFields,
+  type GraftEntryV1,
+  type ReducedGraft,
 } from "../src/shared/schema.ts";
 
-function baseEntry(overrides: Partial<ReelEntryV1> = {}): ReelEntryV1 {
+function baseEntry(overrides: Partial<GraftEntryV1> = {}): GraftEntryV1 {
   return {
     schema_version: 1,
     coverage_start_id: null,
@@ -40,7 +40,7 @@ function baseEntry(overrides: Partial<ReelEntryV1> = {}): ReelEntryV1 {
   };
 }
 
-function delta(overrides: Partial<ReelDeltaFields> = {}): ReelDeltaFields {
+function delta(overrides: Partial<GraftDeltaFields> = {}): GraftDeltaFields {
   return {
     topics: [],
     decisions: [],
@@ -59,14 +59,14 @@ function delta(overrides: Partial<ReelDeltaFields> = {}): ReelDeltaFields {
   };
 }
 
-describe("pi-reel.v1 schema validation", () => {
+describe("pi-graft.v1 schema validation", () => {
   it("accepts a minimal valid entry and matches the JSON schema file", () => {
     const entry = baseEntry();
-    assert.equal(isReelEntryV1(entry), true);
-    assert.equal(ENTRY_CUSTOM_TYPE, "pi-reel.v1");
+    assert.equal(isGraftEntryV1(entry), true);
+    assert.equal(ENTRY_CUSTOM_TYPE, "pi-graft.v1");
     assert.equal(ENTRY_SCHEMA_VERSION, 1);
 
-    const schemaRaw = readFileSync(new URL("../schemas/pi-reel-entry.v1.json", import.meta.url), "utf8");
+    const schemaRaw = readFileSync(new URL("../schemas/pi-graft-entry.v1.json", import.meta.url), "utf8");
     const schema = JSON.parse(schemaRaw) as { required: string[]; properties: Record<string, unknown> };
     for (const key of [
       "schema_version",
@@ -91,17 +91,17 @@ describe("pi-reel.v1 schema validation", () => {
   });
 
   it("rejects malformed entries", () => {
-    assert.equal(isReelEntryV1(null), false);
-    assert.equal(isReelEntryV1({}), false);
-    assert.equal(isReelEntryV1(baseEntry({ schema_version: 2 as unknown as 1 })), false);
-    assert.equal(isReelEntryV1(baseEntry({ coverage_end_id: "" })), false);
+    assert.equal(isGraftEntryV1(null), false);
+    assert.equal(isGraftEntryV1({}), false);
+    assert.equal(isGraftEntryV1(baseEntry({ schema_version: 2 as unknown as 1 })), false);
+    assert.equal(isGraftEntryV1(baseEntry({ coverage_end_id: "" })), false);
     assert.equal(
-      isReelEntryV1(baseEntry({ invariants: [{ statement: "x", paths: ["a"] }] as never })),
+      isGraftEntryV1(baseEntry({ invariants: [{ statement: "x", paths: ["a"] }] as never })),
       false,
       "invariant without authority rejected",
     );
     assert.equal(
-      isReelEntryV1(baseEntry({ decisions: [{ id: "D1", statement: "s", status: "bogus", paths: [] }] as never })),
+      isGraftEntryV1(baseEntry({ decisions: [{ id: "D1", statement: "s", status: "bogus", paths: [] }] as never })),
       false,
     );
   });
@@ -139,7 +139,7 @@ describe("pi-reel.v1 schema validation", () => {
 
 describe("human-authority lock", () => {
   it("demotes assistant invariants to pitfalls without a human turn (fresh)", () => {
-    const merged = mergeReelFields(
+    const merged = mergeGraftFields(
       undefined,
       delta({ invariants: ["Assistant claim"] }),
       false,
@@ -150,7 +150,7 @@ describe("human-authority lock", () => {
   });
 
   it("keeps assistant invariants when a human turn is present", () => {
-    const merged = mergeReelFields(
+    const merged = mergeGraftFields(
       undefined,
       delta({ invariants: ["Assistant claim"] }),
       true,
@@ -161,7 +161,7 @@ describe("human-authority lock", () => {
   });
 
   it("demotes non-human invariants on the merge path and clamps humans first", () => {
-    const prev: ReducedReel = {
+    const prev: ReducedGraft = {
       topics: [],
       decisions: [],
       pitfalls: [],
@@ -170,7 +170,7 @@ describe("human-authority lock", () => {
       key_files: [],
       rolling_state: { goal: "", completed: [], in_progress: [], open_issues: [], next_step: "" },
     };
-    const merged = mergeReelFields(
+    const merged = mergeGraftFields(
       prev,
       delta({
         invariants: [{ statement: "Sneaky assistant rule", paths: [], authority: "assistant" }],
@@ -185,7 +185,7 @@ describe("human-authority lock", () => {
 
 describe("uniform paths + selectForFork reactivation", () => {
   it("reactivates evicted items when working paths overlap", () => {
-    const mk = (n: number, paths: string[]): ReelEntryV1 =>
+    const mk = (n: number, paths: string[]): GraftEntryV1 =>
       baseEntry({
         coverage_end_id: `a${n}`,
         topics: [`topic-${n}`],
@@ -196,7 +196,7 @@ describe("uniform paths + selectForFork reactivation", () => {
     // Lineage where the old entry's items would be evicted from a reduced
     // snapshot but share paths with current work.
     const lineage = [mk(1, ["src/api.ts"]), mk(2, ["other.ts"])];
-    const reduced = reduceReelEntries(lineage);
+    const reduced = reduceGraftEntries(lineage);
     void reduced;
     const reactivated = selectForFork(lineage, ["src/api.ts"]);
     assert.ok(reactivated.decisions.some((d) => d.id === "D-old"));

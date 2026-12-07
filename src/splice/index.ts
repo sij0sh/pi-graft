@@ -43,7 +43,7 @@ function defaultGetPiDefaults(pi: ExtensionAPI): ModelPair | undefined {
 
 /**
  * Resolves the fork-compaction model in one explicit chain (highest wins):
- * `splice.model` from pi-reel.json > Pi `settings.json` defaults
+ * `splice.model` from pi-graft.json > Pi `settings.json` defaults
  * (`defaultProvider`/`defaultModel`) > session `ctx.model` > builtin
  * `defaultProvider`/`defaultModel`. Returns plain pass-through strings —
  * no registry gating; downstream `resolveDialect`/retcon owns the pair.
@@ -67,11 +67,11 @@ export function resolveSpliceModel(
 
 const NO_SHRINKAGE_NOTICE = "pi-splice: fork skipped (net shrinkage < 15%); continuing on current session";
 const AUTO_DISPATCH_ARG = "--auto";
-const DISABLED_NOTICE = "pi-reel splice is disabled in pi-reel.json";
+const DISABLED_NOTICE = "pi-graft splice is disabled in pi-graft.json";
 
 /**
- * Thin Layer-3 fork-compactor. Holds no database and never imports pi-reel
- * ledger runtime code: it reads `pi-reel.v1` entries off Pi's append-only
+ * Thin Layer-3 fork-compactor. Holds no database and never imports pi-graft
+ * ledger runtime code: it reads `pi-graft.v1` entries off Pi's append-only
  * session lineage, compiles a fresh session through retcon, and switches Pi
  * onto the fork.
  */
@@ -214,7 +214,7 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
         if (isContextStale(ctx)) return false;
 
         // 2. Re-read branch AFTER flush so compile() sees the freshly
-        // appended pi-reel.v1 entry.
+        // appended pi-graft.v1 entry.
         const freshBranch = ctx.sessionManager.getBranch();
         const anchorMessageId = lastMessageEntryId(freshBranch);
         if (!anchorMessageId) return false;
@@ -238,7 +238,7 @@ export function createSpliceExtension(deps: SpliceDependencies = {}) {
 
         if (result.tailGuard?.droppedToEmpty && !isContextStale(ctx)) {
           try {
-            ctx.ui.notify("pi-reel: single-prompt tail overflow — forked without tail to preserve shrinkage", "warning");
+            ctx.ui.notify("pi-graft: single-prompt tail overflow — forked without tail to preserve shrinkage", "warning");
           } catch {
             // ignore
           }

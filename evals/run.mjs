@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * pi-reel eval runner — drives the REAL `pi` CLI through REAL sessions.
+ * pi-graft eval runner — drives the REAL `pi` CLI through REAL sessions.
  *
  * Standalone harness: stdlib only, no imports from src/ or test/ (and nothing
  * in src/ or test/ may import this). Safe to run without model credentials:
@@ -281,7 +281,7 @@ function cleanupSandbox(sandbox) {
 
 function runScenario(s, opts, flight) {
   const startedAt = new Date().toISOString();
-  const sandbox = mkdtempSync(join(tmpdir(), `pi-reel-eval-${s.name}-`));
+  const sandbox = mkdtempSync(join(tmpdir(), `pi-graft-eval-${s.name}-`));
   const agentDir = join(sandbox, "agent");
   const sessionDir = join(sandbox, "sessions");
   const workDir = join(sandbox, "work");
@@ -290,7 +290,7 @@ function runScenario(s, opts, flight) {
   mkdirSync(workDir, { recursive: true });
 
   const seed = deepMerge({ ledger: { enabled: true }, splice: { enabled: true } }, s.config ?? {});
-  writeFileSync(join(agentDir, "pi-reel.json"), `${JSON.stringify(seed, null, 2)}\n`);
+  writeFileSync(join(agentDir, "pi-graft.json"), `${JSON.stringify(seed, null, 2)}\n`);
 
   // --live only: seed real credentials read-only into the sandbox agent dir.
   let liveAuth = { sourceDir: null, seeded: 0 };
@@ -416,7 +416,7 @@ function strip(p, base) {
 
 function writeSummary(opts, records) {
   const lines = [
-    "# pi-reel eval summary",
+    "# pi-graft eval summary",
     "",
     `Updated: ${new Date().toISOString()} (pi ${records[0]?.piVersion ?? "?"}, sha ${records[0]?.gitSha ?? "?"}, live=${records[0]?.live ?? false})`,
     "",

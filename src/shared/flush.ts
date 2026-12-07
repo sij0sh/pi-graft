@@ -1,15 +1,15 @@
 import type { ExtensionAPI, SessionEntry } from "@earendil-works/pi-coding-agent";
 
-export const FLUSH_EVENT = "pi-reel:flush";
-/** Legacy wire name subscribed once for mixed-install migration. */
-export const LEGACY_FLUSH_EVENT = "pi-ledger:flush";
+export const FLUSH_EVENT = "pi-graft:flush";
+/** Legacy wire names subscribed once for mixed-install migration. */
+export const LEGACY_FLUSH_EVENTS = ["pi-reel:flush", "pi-ledger:flush"] as const;
 export type FlushStatus = "appended" | "up_to_date" | "skipped" | "failed";
 
 export interface FlushRequest {
   leafId?: string;
   /** Set synchronously to true by the ledger listener; lets splice bail in 0ms when ledger is off. */
   handled: boolean;
-  /** Called by pi-reel ledger once the flush appends, skips (up-to-date), or fails. */
+  /** Called by pi-graft ledger once the flush appends, skips (up-to-date), or fails. */
   done: (status: FlushStatus) => void;
 }
 
@@ -47,8 +47,10 @@ export async function requestLedgerFlush(
 
   try {
     events.emit(FLUSH_EVENT, req);
-    // Migration shim: also notify legacy listeners that only know the old name.
-    if (!req.handled) events.emit(LEGACY_FLUSH_EVENT, req);
+    // Migration shims: also notify legacy listeners that only know the old names.
+    for (const legacyEvent of LEGACY_FLUSH_EVENTS) {
+      if (!req.handled) events.emit(legacyEvent, req);
+    }
   } catch {
     return "failed";
   }

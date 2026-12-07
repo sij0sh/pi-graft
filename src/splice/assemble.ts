@@ -15,7 +15,7 @@ import {
   extractTailMessages,
   loadLineageEntries,
 } from "../shared/lineage.ts";
-import { reduceReelEntries, selectForFork } from "../shared/schema.ts";
+import { reduceGraftEntries, selectForFork } from "../shared/schema.ts";
 import { sanitizeForContext } from "../shared/normalize.ts";
 import { listDirtyFiles } from "../shared/git.ts";
 import { queryRememberCheckpoint } from "./remember.ts";
@@ -174,11 +174,11 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     maxLineageDepth: input.maxLineageDepth ?? 16,
   });
   const lineage = loaded.entries.map((e) => e.data);
-  const reduced = reduceReelEntries(lineage);
+  const reduced = reduceGraftEntries(lineage);
 
   const extractedTail = extractTailMessages(input.branch, input.tailRounds);
   // retcon owns single-round overflow trimming (prepareTail maxTailTokens);
-  // pi-reel passes the extracted tail through verbatim.
+  // pi-graft passes the extracted tail through verbatim.
   const tailEntries = extractedTail.entries;
   const tailMessages = tailEntries.map((e) => e.message as unknown as Msg);
 

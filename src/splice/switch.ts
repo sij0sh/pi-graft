@@ -36,7 +36,7 @@ export function canDispatchCommand(pi: ExtensionAPI): boolean {
 
 export const AUTO_DISPATCH_TEXT = "/splice --auto";
 export const AUTO_DISPATCH_FALLBACK_NOTICE =
-  "pi-reel: auto-splice unavailable (host cannot route /splice); continuing without fork";
+  "pi-graft: auto-splice unavailable (host cannot route /splice); continuing without fork";
 
 export type DispatchResult = "dispatched" | "unsupported";
 

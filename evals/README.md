@@ -1,6 +1,6 @@
-# pi-reel evals
+# pi-graft evals
 
-Drive the pi-reel extension through **real `pi` sessions** (the real CLI, real
+Drive the pi-graft extension through **real `pi` sessions** (the real CLI, real
 session files, real extension code) and record what happened. This harness is
 deliberately disconnected from the product: it lives in `evals/`, imports
 nothing from `src/` or `test/`, and nothing in `src/` or `test/` imports it.
@@ -12,7 +12,7 @@ output) is git-ignored; the harness itself is tracked.
 
 - pi **1.8.0** (`node_modules/.bin/pi`; check yours with `pi --version`).
 - Non-interactive runs: `pi -p -- <prompt>` (`-p` / `--print`).
-- Isolation: `--agent-dir <tmp>` (settings, auth, seeded `pi-reel.json`) and
+- Isolation: `--agent-dir <tmp>` (settings, auth, seeded `pi-graft.json`) and
   `--session-dir <tmp>` (session storage), fresh temp dirs per scenario run.
 - Extension loading: `-e <abs path to src/index.ts>` (`--extension`; repeatable).
 - Session continuity across prompts in one scenario: `--session-id <id>`.
@@ -60,8 +60,8 @@ One JSON file per scenario: `evals/scenario-<name>.json`.
   "expect": [
     { "kind": "exitCode", "value": 0 },
     { "kind": "sessionFileExists" },
-    { "kind": "sessionContains", "match": { "customType": "pi-reel.v1" }, "min": 1 },
-    { "kind": "outputMatches", "stream": "either", "pattern": "pi-reel", "soft": true }
+    { "kind": "sessionContains", "match": { "customType": "pi-graft.v1" }, "min": 1 },
+    { "kind": "outputMatches", "stream": "either", "pattern": "pi-graft", "soft": true }
   ]
 }
 ```
@@ -70,7 +70,7 @@ One JSON file per scenario: `evals/scenario-<name>.json`.
   recorded as SKIP (offline default). All three starters set this: asserting
   on real session artifacts needs the real agent loop.
 - `config`: deep-merged over `{ ledger: { enabled: true }, splice: { enabled: true } }`
-  and written as `<tmp-agent-dir>/pi-reel.json` before the run.
+  and written as `<tmp-agent-dir>/pi-graft.json` before the run.
 - `prompts`: executed in order as separate `pi -p` invocations sharing one
   `--session-id`, so later prompts continue the same session.
 - Expectation kinds:
@@ -97,11 +97,11 @@ pi version, model, git sha), `transcript.md`, and copies of the session
 
 | scenario | proves (live) |
 | --- | --- |
-| `reel-status-empty` | `/reel` on a fresh session reports pi-reel state and writes no `pi-reel.v1` entry |
-| `ledger-annotation` | two turns + `/annotate --force` appends a `pi-reel.v1` custom entry to the session file |
+| `graft-status-empty` | `/graft` on a fresh session reports pi-graft state and writes no `pi-graft.v1` entry |
+| `ledger-annotation` | two turns + `/annotate --force` appends a `pi-graft.v1` custom entry to the session file |
 | `splice-manual` | `/splice` after a seeded turn exits cleanly with the session intact (fork mention is a soft assertion) |
 
-All assert on **session-file artifacts** (`customType: "pi-reel.v1"` lines in
+All assert on **session-file artifacts** (`customType: "pi-graft.v1"` lines in
 the recorded JSONL), never on mocks — the FakeHost unit tests in `test/`
 already cover logic; these cover the real wiring.
 
@@ -133,8 +133,8 @@ already cover logic; these cover the real wiring.
 - **Flaky by nature:** model wording varies; keep wording-sensitive assertions
   `soft` and assert on structural artifacts (entry presence, exit codes).
 - Observed while probing (pi 1.8.0, no credentials): a credential-less
-  `pi -p "/reel"` run surfaced an unhandled extension error
+  `pi -p "/graft"` run surfaced an unhandled extension error
   (`This extension ctx is stale after session replacement...` from the ledger
   `session_start` path) and wrote no session file. Untouched here (`src/` is
-  out of scope), but a live `/reel` eval will confirm or deny it under real
+  out of scope), but a live `/graft` eval will confirm or deny it under real
   conditions — check the recorded `stderrTail` in `result.json`.

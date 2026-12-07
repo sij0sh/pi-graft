@@ -1,6 +1,11 @@
 import type { CustomEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
 
-export const ENTRY_CUSTOM_TYPE = "pi-reel.v1";
+export const ENTRY_CUSTOM_TYPE = "pi-graft.v1";
+/** Legacy wire names accepted on read for mixed-install migration. */
+export const LEGACY_ENTRY_CUSTOM_TYPES = ["pi-reel.v1"] as const;
+export function isEntryCustomType(value: string): boolean {
+  return value === ENTRY_CUSTOM_TYPE || (LEGACY_ENTRY_CUSTOM_TYPES as readonly string[]).includes(value);
+}
 export const ENTRY_SCHEMA_VERSION = 1 as const;
 
 export const DECISION_STATUSES = ["active", "superseded", "rejected"] as const;
@@ -48,7 +53,7 @@ export interface RollingState {
   next_step: string;
 }
 
-export interface ReelEntryV1 {
+export interface GraftEntryV1 {
   schema_version: typeof ENTRY_SCHEMA_VERSION;
   // Code-owned envelope (never LLM-generated)
   coverage_start_id: string | null;
@@ -68,7 +73,7 @@ export interface ReelEntryV1 {
 }
 
 /** LLM-owned delta fields parsed from the 1-shot annotator output. */
-export interface ReelDeltaFields {
+export interface GraftDeltaFields {
   topics: string[];
   decisions: LedgerDecision[];
   pitfalls: LedgerPitfall[];
@@ -78,13 +83,13 @@ export interface ReelDeltaFields {
   rolling_state: RollingState;
 }
 
-export interface StoredReelEntry {
+export interface StoredGraftEntry {
   entryId: string;
   timestamp: string;
-  data: ReelEntryV1;
+  data: GraftEntryV1;
 }
 
-export interface ReducedReel {
+export interface ReducedGraft {
   topics: string[];
   decisions: LedgerDecision[];
   pitfalls: LedgerPitfall[];
@@ -157,8 +162,8 @@ function cleanAuthority(value: unknown, hasHumanTurn: boolean): "human" | "assis
   return hasHumanTurn ? "human" : "assistant";
 }
 
-/** Structural validation for `pi-reel.v1` entries read from a session branch. */
-export function isReelEntryV1(value: unknown): value is ReelEntryV1 {
+/** Structural validation for `pi-graft.v1` entries read from a session branch. */
+export function isGraftEntryV1(value: unknown): value is GraftEntryV1 {
   if (!isRecord(value)) return false;
   if (value.schema_version !== ENTRY_SCHEMA_VERSION) return false;
   if (value.coverage_start_id !== null && typeof value.coverage_start_id !== "string") return false;
@@ -221,14 +226,14 @@ export function isReelEntryV1(value: unknown): value is ReelEntryV1 {
   return true;
 }
 
-/** Finds the newest structurally valid `pi-reel.v1` entry on a branch. */
-export function findLatestEntry(branch: readonly SessionEntry[]): StoredReelEntry | undefined {
+/** Finds the newest structurally valid `pi-graft.v1` entry on a branch (legacy `pi-reel.v1` accepted). */
+export function findLatestEntry(branch: readonly SessionEntry[]): StoredGraftEntry | undefined {
   for (let i = branch.length - 1; i >= 0; i -= 1) {
     const entry = branch[i];
     if (entry.type !== "custom") continue;
     const custom = entry as CustomEntry;
-    if (custom.customType !== ENTRY_CUSTOM_TYPE) continue;
-    if (!isReelEntryV1(custom.data)) continue;
+    if (!isEntryCustomType(custom.customType)) continue;
+    if (!isGraftEntryV1(custom.data)) continue;
     return {
       entryId: custom.id,
       timestamp: custom.timestamp,
@@ -276,7 +281,7 @@ export function extractJsonObject(rawText: string): Record<string, unknown> {
  * Parses and normalizes LLM-owned delta fields. Rejects output missing
  * `rolling_state`; clamps so noisy completions cannot bloat the session JSONL.
  */
-export function parseReelDeltaOutput(rawText: string): ReelDeltaFields {
+export function parseGraftDeltaOutput(rawText: string): GraftDeltaFields {
   const raw = extractJsonObject(rawText);
   if (!isRecord(raw.rolling_state)) {
     throw new Error("Annotator JSON is missing required 'rolling_state' object");
@@ -355,7 +360,7 @@ export function parseReelDeltaOutput(rawText: string): ReelDeltaFields {
     }
   }
 
-  const dead_ends: ReelDeltaFields["dead_ends"] = [];
+  const dead_ends: GraftDeltaFields["dead_ends"] = [];
   if (Array.isArray(raw.dead_ends)) {
     const seen = new Set<string>();
     for (const item of raw.dead_ends) {
@@ -401,7 +406,7 @@ export function parseReelDeltaOutput(rawText: string): ReelDeltaFields {
 }
 
 function normalizeDeltaInvariants(
-  items: ReelDeltaFields["invariants"],
+  items: GraftDeltaFields["invariants"],
   hasHumanTurn: boolean,
 ): LedgerInvariant[] {
   const out: LedgerInvariant[] = [];
@@ -423,7 +428,7 @@ function normalizeDeltaInvariants(
   return out;
 }
 
-function normalizeDeltaDeadEnds(items: ReelDeltaFields["dead_ends"]): LedgerDeadEnd[] {
+function normalizeDeltaDeadEnds(items: GraftDeltaFields["dead_ends"]): LedgerDeadEnd[] {
   return items.map((d) => ({
     approach: d.approach,
     reason: d.reason,
@@ -439,11 +444,11 @@ function normalizeDeltaDeadEnds(items: ReelDeltaFields["dead_ends"]): LedgerDead
  * human user turn is downgraded to a pitfall. Human invariants sort first
  * when clamping to MAX_INVARIANTS so assistant items can never evict them.
  */
-export function mergeReelFields(
-  previous: ReducedReel | undefined,
-  delta: ReelDeltaFields,
+export function mergeGraftFields(
+  previous: ReducedGraft | undefined,
+  delta: GraftDeltaFields,
   hasHumanTurn: boolean,
-): ReducedReel {
+): ReducedGraft {
   if (!previous) {
     const invariants = normalizeDeltaInvariants(delta.invariants, hasHumanTurn);
     const human: LedgerInvariant[] = [];
@@ -575,14 +580,14 @@ export function mergeReelFields(
 }
 
 /** Back-compat alias for the ledger name used across ported modules. */
-export const mergeAnnotationFields = mergeReelFields;
-export type LlmAnnotationFields = ReelDeltaFields;
+export const mergeAnnotationFields = mergeGraftFields;
+export type LlmAnnotationFields = GraftDeltaFields;
 
 /** Folds oldest-ancestor-first lineage into one reduced snapshot. */
-export function reduceReelEntries(entries: readonly ReelEntryV1[]): ReducedReel {
-  let acc: ReducedReel | undefined;
+export function reduceGraftEntries(entries: readonly GraftEntryV1[]): ReducedGraft {
+  let acc: ReducedGraft | undefined;
   for (const entry of entries) {
-    acc = mergeReelFields(acc, {
+    acc = mergeGraftFields(acc, {
       topics: entry.topics,
       decisions: entry.decisions,
       pitfalls: entry.pitfalls,
@@ -608,10 +613,10 @@ export function reduceReelEntries(entries: readonly ReelEntryV1[]): ReducedReel 
  * evicted by MAX_* caps whenever `workingPaths` touches one of their paths.
  */
 export function selectForFork(
-  lineage: readonly ReelEntryV1[],
+  lineage: readonly GraftEntryV1[],
   workingPaths: readonly string[],
-): ReducedReel {
-  const reduced = reduceReelEntries(lineage);
+): ReducedGraft {
+  const reduced = reduceGraftEntries(lineage);
   if (workingPaths.length === 0) return reduced;
   const working = new Set(workingPaths.map((p) => p.trim().replace(/^\.\//, "")));
   const overlaps = (paths: readonly string[]): boolean =>

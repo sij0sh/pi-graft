@@ -10,12 +10,12 @@ import type { LedgerConfig, ModelPair } from "../shared/config.ts";
 import { probeGitState, type GitRunner } from "../shared/git.ts";
 import {
   ENTRY_SCHEMA_VERSION,
-  mergeReelFields,
-  parseReelDeltaOutput,
-  type ReelDeltaFields,
-  type ReelEntryV1,
-  type ReducedReel,
-  type StoredReelEntry,
+  mergeGraftFields,
+  parseGraftDeltaOutput,
+  type GraftDeltaFields,
+  type GraftEntryV1,
+  type ReducedGraft,
+  type StoredGraftEntry,
 } from "../shared/schema.ts";
 
 export interface CompletionInterface {
@@ -38,7 +38,7 @@ export function createRegistryCompletion(
 
 /**
  * Resolves the annotator model in priority order:
- * 1. Explicit pi-reel config / env model
+ * 1. Explicit pi-graft config / env model
  * 2. Pi's configured default model (`defaultProvider` / `defaultModel`)
  * 3. Active session model (`ctx.model`)
  */
@@ -99,7 +99,7 @@ Rules:
 6. Output raw JSON only.`;
 
 export function buildAnnotatorContext(
-  previousAnnotation: StoredReelEntry | undefined,
+  previousAnnotation: StoredGraftEntry | undefined,
   distilledDelta: string,
 ): Context {
   const sections: string[] = [];
@@ -139,7 +139,7 @@ export interface AnnotateDeltaOptions {
   config: Pick<LedgerConfig, "thinkingLevel" | "maxTokens">;
   coverageStartId: string | null;
   coverageEndId: string;
-  previousAnnotation?: StoredReelEntry;
+  previousAnnotation?: StoredGraftEntry;
   distilledDelta: string;
   hasHumanTurn: boolean;
   completion: CompletionInterface;
@@ -151,7 +151,7 @@ export interface AnnotateDeltaOptions {
  * Runs a single-shot cheap LLM call over the distilled delta and stamps
  * deterministic metadata (`schema_version`, coverage IDs, git state, producer_model).
  */
-export async function annotateDelta(options: AnnotateDeltaOptions): Promise<ReelEntryV1> {
+export async function annotateDelta(options: AnnotateDeltaOptions): Promise<GraftEntryV1> {
   const context = buildAnnotatorContext(options.previousAnnotation, options.distilledDelta);
   const streamOptions: ModelsSimpleStreamOptions = {
     maxTokens: options.config.maxTokens,
@@ -174,8 +174,8 @@ export async function annotateDelta(options: AnnotateDeltaOptions): Promise<Reel
   }
 
   const rawText = extractAssistantText(response);
-  const deltaSemantic: ReelDeltaFields = parseReelDeltaOutput(rawText);
-  const previousFields: ReducedReel | undefined = options.previousAnnotation
+  const deltaSemantic: GraftDeltaFields = parseGraftDeltaOutput(rawText);
+  const previousFields: ReducedGraft | undefined = options.previousAnnotation
     ? {
         topics: options.previousAnnotation.data.topics,
         decisions: options.previousAnnotation.data.decisions,
@@ -186,7 +186,7 @@ export async function annotateDelta(options: AnnotateDeltaOptions): Promise<Reel
         rolling_state: options.previousAnnotation.data.rolling_state,
       }
     : undefined;
-  const semantic = mergeReelFields(previousFields, deltaSemantic, options.hasHumanTurn);
+  const semantic = mergeGraftFields(previousFields, deltaSemantic, options.hasHumanTurn);
 
   return {
     schema_version: ENTRY_SCHEMA_VERSION,

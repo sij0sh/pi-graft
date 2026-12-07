@@ -13,9 +13,9 @@ import { defaultConfig, loadConfig } from "../src/shared/config.ts";
 import {
   ENTRY_CUSTOM_TYPE,
   findLatestEntry,
-  mergeReelFields,
+  mergeGraftFields,
 } from "../src/shared/schema.ts";
-import { FLUSH_EVENT, LEGACY_FLUSH_EVENT, requestLedgerFlush } from "../src/shared/flush.ts";
+import { FLUSH_EVENT, LEGACY_FLUSH_EVENTS, requestLedgerFlush } from "../src/shared/flush.ts";
 
 function msg(id: string, parentId: string | null, role: string, text: string): SessionEntry {
   return {
@@ -27,7 +27,7 @@ function msg(id: string, parentId: string | null, role: string, text: string): S
   } as unknown as SessionEntry;
 }
 
-function reelEntry(id: string, end: string): SessionEntry {
+function graftEntry(id: string, end: string): SessionEntry {
   return {
     type: "custom",
     id,
@@ -113,8 +113,8 @@ function fakePiHost() {
 }
 
 describe("ledger distill + triggers", () => {
-  it("findDeltaWindow excludes own pi-reel.v1 entries", () => {
-    const branch = [msg("u1", null, "user", "hi"), msg("a1", "u1", "assistant", "yo"), reelEntry("c1", "a1")];
+  it("findDeltaWindow excludes own pi-graft.v1 entries", () => {
+    const branch = [msg("u1", null, "user", "hi"), msg("a1", "u1", "assistant", "yo"), graftEntry("c1", "a1")];
     const win = findDeltaWindow(branch, findLatestEntry(branch));
     assert.equal(win.coverageEndId, null);
     assert.equal(win.entries.length, 0);
@@ -141,7 +141,7 @@ describe("ledger distill + triggers", () => {
   });
 
   it("human-authority lock demotes assistant invariants without human turn", () => {
-    const merged = mergeReelFields(undefined, {
+    const merged = mergeGraftFields(undefined, {
       topics: [],
       decisions: [],
       pitfalls: [],
@@ -171,9 +171,11 @@ describe("ledger flush handshake", () => {
     const syncReq = { handled: false, done: (_s: string) => {} };
     (host.pi.events as unknown as { emit: (c: string, d: unknown) => void }).emit(FLUSH_EVENT, syncReq);
     assert.equal((syncReq as { handled: boolean }).handled, true);
-    const legacyReq = { handled: false, done: (_s: string) => {} };
-    (host.pi.events as unknown as { emit: (c: string, d: unknown) => void }).emit(LEGACY_FLUSH_EVENT, legacyReq);
-    assert.equal((legacyReq as { handled: boolean }).handled, true);
+    for (const legacyEvent of LEGACY_FLUSH_EVENTS) {
+      const legacyReq = { handled: false, done: (_s: string) => {} };
+      (host.pi.events as unknown as { emit: (c: string, d: unknown) => void }).emit(legacyEvent, legacyReq);
+      assert.equal((legacyReq as { handled: boolean }).handled, true, `legacy ${legacyEvent} handled`);
+    }
 
     const status = await requestLedgerFlush(host.pi, "leaf-1", 500);
     assert.ok(["appended", "up_to_date", "skipped", "failed"].includes(status));
@@ -228,6 +230,8 @@ async function withEnv(vars: Record<string, string | undefined>, fn: () => Promi
 }
 
 const LEDGER_ENV_KEYS = [
+  "PI_GRAFT_LEDGER_PROVIDER",
+  "PI_GRAFT_LEDGER_MODEL",
   "PI_REEL_LEDGER_PROVIDER",
   "PI_REEL_LEDGER_MODEL",
   "PI_LEDGER_PROVIDER",
@@ -235,7 +239,7 @@ const LEDGER_ENV_KEYS = [
 ];
 
 function noFileCtx() {
-  return { cwd: "/nonexistent-pi-reel-ledger-test", isProjectTrusted: () => true };
+  return { cwd: "/nonexistent-pi-graft-ledger-test", isProjectTrusted: () => true };
 }
 
 describe("ledger model regression (frozen behavior)", () => {
@@ -266,11 +270,13 @@ describe("ledger model regression (frozen behavior)", () => {
     );
   });
 
-  it("PI_REEL_LEDGER_PROVIDER/MODEL env sets ledger.model", async () => {
+  it("PI_GRAFT_LEDGER_PROVIDER/MODEL env sets ledger.model", async () => {
     await withEnv(
       {
-        PI_REEL_LEDGER_PROVIDER: "E",
-        PI_REEL_LEDGER_MODEL: "e",
+        PI_GRAFT_LEDGER_PROVIDER: "E",
+        PI_GRAFT_LEDGER_MODEL: "e",
+        PI_REEL_LEDGER_PROVIDER: undefined,
+        PI_REEL_LEDGER_MODEL: undefined,
         PI_LEDGER_PROVIDER: undefined,
         PI_LEDGER_MODEL: undefined,
       },
@@ -282,9 +288,29 @@ describe("ledger model regression (frozen behavior)", () => {
     for (const key of LEDGER_ENV_KEYS) assert.equal(process.env[key], undefined);
   });
 
+  it("PI_REEL_* env still works as a fallback when PI_GRAFT_* is absent", async () => {
+    await withEnv(
+      {
+        PI_GRAFT_LEDGER_PROVIDER: undefined,
+        PI_GRAFT_LEDGER_MODEL: undefined,
+        PI_REEL_LEDGER_PROVIDER: "R",
+        PI_REEL_LEDGER_MODEL: "r",
+        PI_LEDGER_PROVIDER: undefined,
+        PI_LEDGER_MODEL: undefined,
+      },
+      async () => {
+        const config = await loadConfig(noFileCtx());
+        assert.deepEqual(config.ledger.model, { provider: "R", id: "r" });
+      },
+    );
+    for (const key of LEDGER_ENV_KEYS) assert.equal(process.env[key], undefined);
+  });
+
   it("PI_LEDGER_* legacy aliases still work", async () => {
     await withEnv(
       {
+        PI_GRAFT_LEDGER_PROVIDER: undefined,
+        PI_GRAFT_LEDGER_MODEL: undefined,
         PI_REEL_LEDGER_PROVIDER: undefined,
         PI_REEL_LEDGER_MODEL: undefined,
         PI_LEDGER_PROVIDER: "L",
@@ -298,8 +324,13 @@ describe("ledger model regression (frozen behavior)", () => {
     for (const key of LEDGER_ENV_KEYS) assert.equal(process.env[key], undefined);
   });
 
-  it("settings.json pi-reel key is ignored; only defaultProvider/defaultModel feed Pi defaults", () => {
+  it("settings.json pi-graft/pi-reel keys are ignored; only defaultProvider/defaultModel feed Pi defaults", () => {
     const settings = {
+      "pi-graft": {
+        ledger: { model: { provider: "X", id: "x" } },
+        splice: { model: { provider: "X", id: "x" } },
+      },
+      // Legacy key stays inert too.
       "pi-reel": {
         ledger: { model: { provider: "X", id: "x" } },
         splice: { model: { provider: "X", id: "x" } },
@@ -308,15 +339,15 @@ describe("ledger model regression (frozen behavior)", () => {
       defaultModel: "s",
     };
     // Same extraction the ledger uses (ledger/index.ts configuredDefaultModel):
-    // only the two Pi-native fields, never the pi-reel key.
+    // only the two Pi-native fields, never the pi-graft key.
     const s = settings as unknown as { defaultProvider?: unknown; defaultModel?: unknown };
     const provider = typeof s.defaultProvider === "string" ? s.defaultProvider.trim() : "";
     const id = typeof s.defaultModel === "string" ? s.defaultModel.trim() : "";
     const pair = provider && id ? { provider, id } : undefined;
     assert.deepEqual(pair, { provider: "S", id: "s" });
 
-    // The X/x pair from the pi-reel key is inert: even when it is the only
-    // registered model, resolution never selects it.
+    // The X/x pair from the pi-graft / pi-reel keys is inert: even when it
+    // is the only registered model, resolution never selects it.
     const xM = { provider: "X", id: "x" };
     const sessM = { provider: "sess", id: "s" };
     assert.equal(resolveAnnotatorModel(registryCtx({ "X/x": xM }, sessM), {}, pair), sessM);

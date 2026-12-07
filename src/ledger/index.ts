@@ -11,13 +11,14 @@ import { findLatestParentEntry, type LineageFileReader } from "../shared/lineage
 import {
   ENTRY_CUSTOM_TYPE,
   findLatestEntry,
-  type ReelEntryV1,
-  type StoredReelEntry,
+  isEntryCustomType,
+  type GraftEntryV1,
+  type StoredGraftEntry,
 } from "../shared/schema.ts";
 import { evaluateTrigger } from "./triggers.ts";
 import {
   FLUSH_EVENT,
-  LEGACY_FLUSH_EVENT,
+  LEGACY_FLUSH_EVENTS,
   type FlushRequest,
   type FlushStatus,
 } from "../shared/flush.ts";
@@ -57,15 +58,15 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
   const resolveConfig = deps.loadConfig ?? defaultLoadConfig;
   const resolveCompletion = deps.createCompletion ?? createRegistryCompletion;
 
-  return function piReelLedger(pi: ExtensionAPI): void {
+  return function piGraftLedger(pi: ExtensionAPI): void {
     let configPromise: Promise<LedgerConfig> | undefined;
     let generation = 0;
     let inFlightAbort: AbortController | null = null;
-    let inFlightPromise: Promise<ReelEntryV1 | null> | null = null;
+    let inFlightPromise: Promise<GraftEntryV1 | null> | null = null;
     let lastFailedLeafId: string | null = null;
     let configErrorReported = false;
     let lastCtx: ExtensionContext | null = null;
-    let inheritedPromise: Promise<StoredReelEntry | undefined> | null = null;
+    let inheritedPromise: Promise<StoredGraftEntry | undefined> | null = null;
     let inheritedLoadedForSession: string | null = null;
     // Sync-handshake cache: undefined = not yet loaded (fail-open enabled).
     // Set on every config load + primed at mount so a disabled ledger can
@@ -82,7 +83,7 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
       lastFailedLeafId = null;
     };
 
-    const ensureInheritedAnnotation = (ctx: ExtensionContext): Promise<StoredReelEntry | undefined> => {
+    const ensureInheritedAnnotation = (ctx: ExtensionContext): Promise<StoredGraftEntry | undefined> => {
       // Probe FIRST: the sessionManager getter itself throws once Pi has
       // replaced/reloaded the session, so no ctx touch may precede this.
       try {
@@ -153,7 +154,7 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
     const runAnnotation = async (
       ctx: ExtensionContext,
       options: { manual: boolean; force?: boolean },
-    ): Promise<{ status: "appended"; annotation: ReelEntryV1 } | { status: "skipped"; reason: string }> => {
+    ): Promise<{ status: "appended"; annotation: GraftEntryV1 } | { status: "skipped"; reason: string }> => {
       let config: LedgerConfig;
       try {
         config = await getConfig(ctx);
@@ -162,7 +163,7 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
         if (options.manual || !configErrorReported) {
           configErrorReported = true;
           if (!isContextStale(ctx)) {
-            ctx.ui.notify(`pi-reel ledger: invalid config (${message})`, "warning");
+            ctx.ui.notify(`pi-graft ledger: invalid config (${message})`, "warning");
           }
         }
         return { status: "skipped", reason: "invalid_config" };
@@ -199,7 +200,7 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
         }
         delta.coverageEndId = fallbackLeaf;
         delta.entries = branch.filter(
-          (entry) => !(entry.type === "custom" && (entry as { customType?: string }).customType === ENTRY_CUSTOM_TYPE),
+          (entry) => !(entry.type === "custom" && isEntryCustomType((entry as { customType?: string }).customType as string)),
         );
       }
 
@@ -225,7 +226,7 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
       const model = resolveAnnotatorModel(ctx, config, configuredDefaultModel());
       if (!model) {
         if (options.manual) {
-          ctx.ui.notify("pi-reel ledger: no model available for annotation", "warning");
+          ctx.ui.notify("pi-graft ledger: no model available for annotation", "warning");
         }
         return { status: "skipped", reason: "no_model" };
       }
@@ -241,7 +242,7 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
       const abort = new AbortController();
       inFlightAbort = abort;
 
-      const task = (async (): Promise<ReelEntryV1 | null> => {
+      const task = (async (): Promise<GraftEntryV1 | null> => {
         try {
           const annotation = await annotateDelta({
             cwd: ctx.cwd,
@@ -273,7 +274,7 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
 
           if (config.notifyOnAnnotate && !options.manual) {
             ctx.ui.notify(
-              `pi-reel ledger: annotated through ${targetCoverageEndId.slice(0, 8)} (${annotation.topics.join(", ") || "no topics"})`,
+              `pi-graft ledger: annotated through ${targetCoverageEndId.slice(0, 8)} (${annotation.topics.join(", ") || "no topics"})`,
               "info",
             );
           }
@@ -284,7 +285,7 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
             lastFailedLeafId = targetCoverageEndId;
             if (options.manual && !isContextStale(ctx)) {
               const msg = error instanceof Error ? error.message : String(error);
-              ctx.ui.notify(`pi-reel ledger: annotation failed (${msg})`, "warning");
+              ctx.ui.notify(`pi-graft ledger: annotation failed (${msg})`, "warning");
             }
           }
           return null;
@@ -446,11 +447,11 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
     const events = (pi as unknown as { events?: { on?: (ch: string, h: (d: unknown) => void) => void } }).events;
     if (events && typeof events.on === "function") {
       events.on(FLUSH_EVENT, handleFlush);
-      events.on(LEGACY_FLUSH_EVENT, handleFlush);
+      for (const legacyEvent of LEGACY_FLUSH_EVENTS) events.on(legacyEvent, handleFlush);
     }
 
     pi.registerCommand("annotate", {
-      description: "Run an immediate delta annotation and append pi-reel.v1 to the session",
+      description: "Run an immediate delta annotation and append pi-graft.v1 to the session",
       handler: async (args, cmdCtx) => {
         const force = args.split(/\s+/).includes("--force");
         const result = await runAnnotation(cmdCtx, { manual: true, force });
@@ -460,80 +461,87 @@ export function createLedgerExtension(deps: LedgerDependencies = {}) {
           const activeDecisions = annotation.decisions.filter((d) => d.status === "active").length;
           const topics = annotation.topics.length > 0 ? annotation.topics.join(", ") : "none";
           cmdCtx.ui.notify(
-            `pi-reel: appended annotation (${topics}; ${activeDecisions} active decisions; goal: ${annotation.rolling_state.goal || "n/a"})`,
+            `pi-graft: appended annotation (${topics}; ${activeDecisions} active decisions; goal: ${annotation.rolling_state.goal || "n/a"})`,
             "info",
           );
         } else if (result.reason === "up_to_date") {
-          cmdCtx.ui.notify("pi-reel: already up to date (use /annotate --force to re-run)", "info");
+          cmdCtx.ui.notify("pi-graft: already up to date (use /annotate --force to re-run)", "info");
         } else if (result.reason === "empty_session" || result.reason === "empty_delta") {
-          cmdCtx.ui.notify("pi-reel: nothing to annotate yet", "info");
+          cmdCtx.ui.notify("pi-graft: nothing to annotate yet", "info");
         } else if (result.reason === "disabled") {
-          cmdCtx.ui.notify("pi-reel ledger is disabled in pi-reel.json", "warning");
+          cmdCtx.ui.notify("pi-graft ledger is disabled in pi-graft.json", "warning");
         }
       },
     });
 
-    pi.registerCommand("reel", {
-      description: "Show the latest pi-reel.v1 state and uncovered delta on this branch",
-      handler: async (_args, cmdCtx) => {
+    const graftStatusHandler = async (_args: string, cmdCtx: ExtensionContext): Promise<void> => {
+      try {
+        if (isContextStale(cmdCtx)) return;
+      } catch {
+        return;
+      }
+      let branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>;
+      try {
+        branch = cmdCtx.sessionManager.getBranch();
+      } catch {
+        return;
+      }
+      const latestOnBranch = findLatestEntry(branch);
+      let latest: typeof latestOnBranch;
+      try {
+        latest = latestOnBranch ?? (await ensureInheritedAnnotation(cmdCtx));
+      } catch {
+        return;
+      }
+      let cwd: string;
+      try {
+        cwd = cmdCtx.cwd;
+      } catch {
+        return;
+      }
+      const delta = findDeltaWindow(branch, latestOnBranch);
+      const distilled = distillDelta(delta.entries, cwd);
+
+      if (!latest) {
         try {
           if (isContextStale(cmdCtx)) return;
-        } catch {
-          return;
-        }
-        let branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>;
-        try {
-          branch = cmdCtx.sessionManager.getBranch();
-        } catch {
-          return;
-        }
-        const latestOnBranch = findLatestEntry(branch);
-        let latest: typeof latestOnBranch;
-        try {
-          latest = latestOnBranch ?? (await ensureInheritedAnnotation(cmdCtx));
-        } catch {
-          return;
-        }
-        let cwd: string;
-        try {
-          cwd = cmdCtx.cwd;
-        } catch {
-          return;
-        }
-        const delta = findDeltaWindow(branch, latestOnBranch);
-        const distilled = distillDelta(delta.entries, cwd);
-
-        if (!latest) {
-          try {
-            if (isContextStale(cmdCtx)) return;
-            cmdCtx.ui.notify(
-              `pi-reel: no annotations on this branch yet (uncovered: ~${distilled.rawEstimatedTokens} tokens, ${distilled.assistantRounds} rounds)`,
-              "info",
-            );
-          } catch {
-            // Stale ctx after the awaits; nothing to show on.
-          }
-          return;
-        }
-
-        const data = latest.data;
-        const activeDecisions = data.decisions.filter((d) => d.status === "active").length;
-        const sourceTag = latestOnBranch ? "" : " [inherited from parent]";
-        const lines = [
-          `pi-reel (${data.producer_model}, leaf ${data.coverage_end_id.slice(0, 8)})${sourceTag}:`,
-          `  goal: ${data.rolling_state.goal || "(none)"}`,
-          `  next: ${data.rolling_state.next_step || "(none)"}`,
-          `  topics: ${data.topics.join(", ") || "(none)"}`,
-          `  decisions: ${activeDecisions} active / ${data.decisions.length} total | pitfalls: ${data.pitfalls.length} | invariants: ${data.invariants.length} | dead_ends: ${data.dead_ends.length}`,
-          `  git: ${data.git_head ? data.git_head.slice(0, 8) : "n/a"} (${data.dirty_files.length} dirty) | uncovered: ~${distilled.rawEstimatedTokens} tokens, ${distilled.assistantRounds} rounds`,
-        ];
-        try {
-          if (isContextStale(cmdCtx)) return;
-          cmdCtx.ui.notify(lines.join("\n"), "info");
+          cmdCtx.ui.notify(
+            `pi-graft: no annotations on this branch yet (uncovered: ~${distilled.rawEstimatedTokens} tokens, ${distilled.assistantRounds} rounds)`,
+            "info",
+          );
         } catch {
           // Stale ctx after the awaits; nothing to show on.
         }
-      },
+        return;
+      }
+
+      const data = latest.data;
+      const activeDecisions = data.decisions.filter((d) => d.status === "active").length;
+      const sourceTag = latestOnBranch ? "" : " [inherited from parent]";
+      const lines = [
+        `pi-graft (${data.producer_model}, leaf ${data.coverage_end_id.slice(0, 8)})${sourceTag}:`,
+        `  goal: ${data.rolling_state.goal || "(none)"}`,
+        `  next: ${data.rolling_state.next_step || "(none)"}`,
+        `  topics: ${data.topics.join(", ") || "(none)"}`,
+        `  decisions: ${activeDecisions} active / ${data.decisions.length} total | pitfalls: ${data.pitfalls.length} | invariants: ${data.invariants.length} | dead_ends: ${data.dead_ends.length}`,
+        `  git: ${data.git_head ? data.git_head.slice(0, 8) : "n/a"} (${data.dirty_files.length} dirty) | uncovered: ~${distilled.rawEstimatedTokens} tokens, ${distilled.assistantRounds} rounds`,
+      ];
+      try {
+        if (isContextStale(cmdCtx)) return;
+        cmdCtx.ui.notify(lines.join("\n"), "info");
+      } catch {
+        // Stale ctx after the awaits; nothing to show on.
+      }
+    };
+
+    pi.registerCommand("graft", {
+      description: "Show the latest pi-graft.v1 state and uncovered delta on this branch",
+      handler: graftStatusHandler,
+    });
+    // Legacy alias for mixed installs.
+    pi.registerCommand("reel", {
+      description: "Show the latest pi-graft.v1 state and uncovered delta on this branch (legacy alias for /graft)",
+      handler: graftStatusHandler,
     });
   };
 }
@@ -543,9 +551,11 @@ export default createLedgerExtension();
 export {
   ENTRY_CUSTOM_TYPE,
   ENTRY_SCHEMA_VERSION,
+  LEGACY_ENTRY_CUSTOM_TYPES,
   findLatestEntry,
-  isReelEntryV1,
-  type ReelEntryV1,
-  type ReducedReel,
+  isEntryCustomType,
+  isGraftEntryV1,
+  type GraftEntryV1,
+  type ReducedGraft,
   type RollingState,
 } from "../shared/schema.ts";

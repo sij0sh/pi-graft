@@ -1,0 +1,16 @@
+{
+  "name": "graft-status-empty",
+  "description": "Run /graft on a fresh session: reports empty state and writes no annotation.",
+  "requiresModel": true,
+  "config": {
+    "ledger": { "enabled": true },
+    "splice": { "enabled": true }
+  },
+  "prompts": ["/graft"],
+  "expect": [
+    { "kind": "exitCode", "value": 0 },
+    { "kind": "sessionFileExists" },
+    { "kind": "outputMatches", "stream": "either", "pattern": "pi-graft" },
+    { "kind": "sessionContains", "match": { "customType": "pi-graft.v1" }, "min": 0, "max": 0 }
+  ]
+}

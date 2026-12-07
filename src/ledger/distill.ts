@@ -1,6 +1,6 @@
 import type { CustomEntry, SessionEntry, SessionMessageEntry } from "@earendil-works/pi-coding-agent";
 import { estimateTextTokens, redactSecretValue, sanitizeForContext } from "../shared/normalize.ts";
-import { ENTRY_CUSTOM_TYPE, type StoredReelEntry } from "../shared/schema.ts";
+import { isEntryCustomType, type StoredGraftEntry } from "../shared/schema.ts";
 
 export interface DeltaWindow {
   coverageStartId: string | null;
@@ -28,12 +28,12 @@ const MAX_EDIT_SNIPPET_CHARS = 240;
 
 /**
  * Slices the branch after `latestAnnotation.data.coverage_end_id`, excluding
- * own pi-reel.v1 custom entries so appending an annotation never
+ * own pi-graft.v1 custom entries so appending an annotation never
  * counts as new uncovered history.
  */
 export function findDeltaWindow(
   branch: readonly SessionEntry[],
-  latestAnnotation?: StoredReelEntry,
+  latestAnnotation?: StoredGraftEntry,
 ): DeltaWindow {
   const coverageStartId = latestAnnotation?.data.coverage_end_id ?? null;
   let startIndex = 0;
@@ -47,7 +47,7 @@ export function findDeltaWindow(
   const entries: SessionEntry[] = [];
   for (let i = startIndex; i < branch.length; i += 1) {
     const entry = branch[i];
-    if (entry.type === "custom" && (entry as CustomEntry).customType === ENTRY_CUSTOM_TYPE) {
+    if (entry.type === "custom" && isEntryCustomType((entry as CustomEntry).customType)) {
       continue;
     }
     entries.push(entry);

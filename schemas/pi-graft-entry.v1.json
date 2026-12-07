@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://pi-reel.local/schemas/pi-reel-entry.v1.json",
-  "title": "PiReelEntryV1",
+  "$id": "https://pi-graft.local/schemas/pi-graft-entry.v1.json",
+  "title": "PiGraftEntryV1",
   "type": "object",
   "additionalProperties": false,
   "required": [

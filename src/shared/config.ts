@@ -73,9 +73,9 @@ export interface SpliceConfig {
   maxTailTokens: number;
   /** Cap on parentSession ancestry walk (S1..Sn). */
   maxLineageDepth: number;
-  /** Pre-fork pi-reel flush budget in ms (skipped on shutdown). */
+  /** Pre-fork pi-graft flush budget in ms (skipped on shutdown). */
   ledgerFlushTimeoutMs: number;
-  /** Emit a best-effort pi-reel flush before compiling (except shutdown). */
+  /** Emit a best-effort pi-graft flush before compiling (except shutdown). */
   flushLedgerBeforeSplice: boolean;
   /** Optional path to a `remember` script for static graph impact + verified pitfalls. */
   rememberScript?: string;
@@ -111,12 +111,12 @@ export function defaultSpliceConfig(): SpliceConfig {
   };
 }
 
-export interface ReelConfig {
+export interface GraftConfig {
   ledger: LedgerConfig;
   splice: SpliceConfig;
 }
 
-export function defaultConfig(): ReelConfig {
+export function defaultConfig(): GraftConfig {
   return { ledger: defaultLedgerConfig(), splice: defaultSpliceConfig() };
 }
 
@@ -314,19 +314,23 @@ function mergeSpliceConfig(
 
 function applyLedgerEnvOverrides(config: LedgerConfig, env: NodeJS.ProcessEnv = process.env): LedgerConfig {
   const next: LedgerConfig = { ...config };
-  const enabledEnv = env.PI_REEL_LEDGER_ENABLED?.trim().toLowerCase()
+  const enabledEnv = env.PI_GRAFT_LEDGER_ENABLED?.trim().toLowerCase()
+    ?? env.PI_REEL_LEDGER_ENABLED?.trim().toLowerCase()
     ?? env.PI_LEDGER_ENABLED?.trim().toLowerCase();
   if (enabledEnv === "0" || enabledEnv === "false") next.enabled = false;
   else if (enabledEnv === "1" || enabledEnv === "true") next.enabled = true;
-  const provider = env.PI_REEL_LEDGER_PROVIDER?.trim() ?? env.PI_LEDGER_PROVIDER?.trim();
-  const id = env.PI_REEL_LEDGER_MODEL?.trim() ?? env.PI_LEDGER_MODEL?.trim();
+  const provider = env.PI_GRAFT_LEDGER_PROVIDER?.trim()
+    ?? env.PI_REEL_LEDGER_PROVIDER?.trim() ?? env.PI_LEDGER_PROVIDER?.trim();
+  const id = env.PI_GRAFT_LEDGER_MODEL?.trim()
+    ?? env.PI_REEL_LEDGER_MODEL?.trim() ?? env.PI_LEDGER_MODEL?.trim();
   if (provider && id) next.model = { provider, id };
   return next;
 }
 
 function applySpliceEnvOverrides(config: SpliceConfig, env: NodeJS.ProcessEnv = process.env): SpliceConfig {
   const next: SpliceConfig = { ...config };
-  const enabledEnv = env.PI_REEL_SPLICE_ENABLED?.trim().toLowerCase();
+  const enabledEnv = env.PI_GRAFT_SPLICE_ENABLED?.trim().toLowerCase()
+    ?? env.PI_REEL_SPLICE_ENABLED?.trim().toLowerCase();
   if (enabledEnv === "0" || enabledEnv === "false") next.enabled = false;
   else if (enabledEnv === "1" || enabledEnv === "true") next.enabled = true;
   return next;
@@ -351,41 +355,59 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function applyConfigRaw(
+  config: GraftConfig,
+  raw: Record<string, unknown> | undefined,
+  sourcePath: string,
+): GraftConfig {
+  if (!raw) return config;
+  let next = config;
+  if (raw.ledger !== undefined) {
+    if (!isRecord(raw.ledger)) throw new Error(`${sourcePath}.ledger must be an object`);
+    next = { ...next, ledger: mergeLedgerConfig(next.ledger, raw.ledger, `${sourcePath}.ledger`) };
+  }
+  if (raw.splice !== undefined) {
+    if (!isRecord(raw.splice)) throw new Error(`${sourcePath}.splice must be an object`);
+    next = { ...next, splice: mergeSpliceConfig(next.splice, raw.splice, `${sourcePath}.splice`) };
+  }
+  return next;
+}
+
 /**
- * Loads unified `~/.pi/agent/pi-reel.json` (`{ ledger: {...}, splice: {...} }`),
- * then `.pi/pi-reel.json` when the project is trusted, then env overrides.
+ * Loads unified `~/.pi/agent/pi-graft.json` (`{ ledger: {...}, splice: {...} }`),
+ * then `.pi/pi-graft.json` when the project is trusted, then env overrides.
+ * Each location falls back to the legacy `pi-reel.json` filename when the
+ * primary file is absent (primary wins when present).
  * Fail-open on missing file; throws on invalid values.
  */
+async function readConfigWithLegacyFallback(
+  primaryPath: string,
+  legacyPath: string,
+): Promise<{ raw: Record<string, unknown> | undefined; sourcePath: string }> {
+  const primary = await readOptionalJson(primaryPath);
+  if (primary !== undefined) return { raw: primary, sourcePath: primaryPath };
+  const legacy = await readOptionalJson(legacyPath);
+  return { raw: legacy, sourcePath: legacy !== undefined ? legacyPath : primaryPath };
+}
+
 export async function loadConfig(
   ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">,
-): Promise<ReelConfig> {
+): Promise<GraftConfig> {
   let config = defaultConfig();
-  const globalPath = join(getAgentDir(), "pi-reel.json");
-  const globalRaw = await readOptionalJson(globalPath);
-  if (globalRaw) {
-    if (globalRaw.ledger !== undefined) {
-      if (!isRecord(globalRaw.ledger)) throw new Error(`${globalPath}.ledger must be an object`);
-      config = { ...config, ledger: mergeLedgerConfig(config.ledger, globalRaw.ledger, `${globalPath}.ledger`) };
-    }
-    if (globalRaw.splice !== undefined) {
-      if (!isRecord(globalRaw.splice)) throw new Error(`${globalPath}.splice must be an object`);
-      config = { ...config, splice: mergeSpliceConfig(config.splice, globalRaw.splice, `${globalPath}.splice`) };
-    }
-  }
+  const globalPaths = {
+    primary: join(getAgentDir(), "pi-graft.json"),
+    legacy: join(getAgentDir(), "pi-reel.json"),
+  };
+  const global = await readConfigWithLegacyFallback(globalPaths.primary, globalPaths.legacy);
+  config = applyConfigRaw(config, global.raw, global.sourcePath);
 
   if (ctx.isProjectTrusted()) {
-    const projectPath = join(ctx.cwd, CONFIG_DIR_NAME, "pi-reel.json");
-    const projectRaw = await readOptionalJson(projectPath);
-    if (projectRaw) {
-      if (projectRaw.ledger !== undefined) {
-        if (!isRecord(projectRaw.ledger)) throw new Error(`${projectPath}.ledger must be an object`);
-        config = { ...config, ledger: mergeLedgerConfig(config.ledger, projectRaw.ledger, `${projectPath}.ledger`) };
-      }
-      if (projectRaw.splice !== undefined) {
-        if (!isRecord(projectRaw.splice)) throw new Error(`${projectPath}.splice must be an object`);
-        config = { ...config, splice: mergeSpliceConfig(config.splice, projectRaw.splice, `${projectPath}.splice`) };
-      }
-    }
+    const projectPaths = {
+      primary: join(ctx.cwd, CONFIG_DIR_NAME, "pi-graft.json"),
+      legacy: join(ctx.cwd, CONFIG_DIR_NAME, "pi-reel.json"),
+    };
+    const project = await readConfigWithLegacyFallback(projectPaths.primary, projectPaths.legacy);
+    config = applyConfigRaw(config, project.raw, project.sourcePath);
   }
 
   return {

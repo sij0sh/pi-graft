@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Stateless remember Fact-Plugin for pi-reel.v1 custom entries (Python 3.11+ stdlib only)."""
+"""Stateless remember Fact-Plugin for pi-graft.v1 custom entries (Python 3.11+ stdlib only).
+
+Reads the canonical `pi-graft.v1` type plus the legacy `pi-reel.v1` type.
+"""
 from __future__ import annotations
 
 import json
@@ -7,7 +10,9 @@ import sys
 from typing import Any
 
 PROTOCOL_SCHEMA = 1
-CUSTOM_TYPE = "pi-reel.v1"
+CUSTOM_TYPE = "pi-graft.v1"
+LEGACY_CUSTOM_TYPES = ("pi-reel.v1",)
+ACCEPTED_CUSTOM_TYPES = (CUSTOM_TYPE, *LEGACY_CUSTOM_TYPES)
 ROLE_RANK = {"target": 0, "dependency": 1, "test": 2, "reference": 3}
 AGENT_STATE_PREFIXES = (".agents/", ".claude/", ".pi/", ".codex/", ".gemini/")
 
@@ -100,7 +105,7 @@ def reduce_entries(
         row
         for row in entries
         if isinstance(row, dict)
-        and row.get("custom_type") == CUSTOM_TYPE
+        and row.get("custom_type") in ACCEPTED_CUSTOM_TYPES
         and _valid_payload(row.get("payload"))
     ]
 
@@ -369,8 +374,8 @@ def reduce_entries(
     return {
         "schema_version": PROTOCOL_SCHEMA,
         "tables": {
-            "reel_deltas": {"columns": DELTAS_COLUMNS, "rows": delta_rows},
-            "reel_items": {"columns": ITEMS_COLUMNS, "rows": item_rows},
+            "graft_deltas": {"columns": DELTAS_COLUMNS, "rows": delta_rows},
+            "graft_items": {"columns": ITEMS_COLUMNS, "rows": item_rows},
         },
         "leads": leads,
         "checkpoint_hints": {

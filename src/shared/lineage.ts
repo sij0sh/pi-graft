@@ -7,10 +7,10 @@ import type {
   SessionMessageEntry,
 } from "@earendil-works/pi-coding-agent";
 import {
-  ENTRY_CUSTOM_TYPE,
-  isReelEntryV1,
-  type ReelEntryV1,
-  type StoredReelEntry,
+  isEntryCustomType,
+  isGraftEntryV1,
+  type GraftEntryV1,
+  type StoredGraftEntry,
 } from "./schema.ts";
 
 /**
@@ -108,7 +108,7 @@ export function readSessionFile(
   };
 }
 
-export interface StoredLineageEntry extends StoredReelEntry {
+export interface StoredLineageEntry extends StoredGraftEntry {
   sourceFile: string | null;
 }
 
@@ -120,8 +120,8 @@ function collectEntries(
   for (const entry of branch) {
     if (entry.type !== "custom") continue;
     const custom = entry as CustomEntry;
-    if (custom.customType !== ENTRY_CUSTOM_TYPE) continue;
-    if (!isReelEntryV1(custom.data)) continue;
+    if (!isEntryCustomType(custom.customType)) continue;
+    if (!isGraftEntryV1(custom.data)) continue;
     into.push({
       sourceFile,
       entryId: custom.id,
@@ -134,14 +134,14 @@ function collectEntries(
 export interface LineageEntries {
   /** Oldest ancestor first, ending with the current session file (when known). */
   lineageFiles: string[];
-  /** pi-reel.v1 entries oldest -> newest across the whole lineage. */
+  /** pi-graft.v1 entries oldest -> newest across the whole lineage. */
   entries: StoredLineageEntry[];
   lastCoverageEndId: string | null;
   uncoveredRounds: number;
 }
 
 /**
- * Walks S1 -> ... -> Sn and folds every pi-reel.v1 entry on the active
+ * Walks S1 -> ... -> Sn and folds every pi-graft.v1 entry on the active
  * ancestry. Pure filesystem access is injectable for tests.
  */
 export function loadLineageEntries(
@@ -193,12 +193,12 @@ function entriesAfterId(branch: readonly SessionEntry[], id: string | null): Ses
 }
 
 function isOwnEntry(entry: SessionEntry): boolean {
-  return entry.type === "custom" && (entry as CustomEntry).customType === ENTRY_CUSTOM_TYPE;
+  return entry.type === "custom" && isEntryCustomType((entry as CustomEntry).customType);
 }
 
 /**
  * Walks `header.parentSession` links on disk (capped, cycle-safe) and
- * returns the newest valid `pi-reel.v1` entry from the nearest ancestor.
+ * returns the newest valid `pi-graft.v1` entry from the nearest ancestor.
  * Reads each ancestor through the active-branch walker so abandoned
  * `/tree` branches never leak in.
  */
@@ -207,7 +207,7 @@ const MAX_PARENT_HOPS = 16;
 export async function findLatestParentEntry(
   header: SessionHeader | null | undefined,
   reader: LineageFileReader = defaultReader,
-): Promise<StoredReelEntry | undefined> {
+): Promise<StoredGraftEntry | undefined> {
   let currentPath =
     typeof header?.parentSession === "string" && header.parentSession.trim()
       ? header.parentSession.trim()
@@ -230,9 +230,9 @@ export async function findLatestParentEntry(
       const entry = branch[i]!;
       if (entry.type !== "custom") continue;
       const custom = entry as CustomEntry;
-      if (custom.customType !== ENTRY_CUSTOM_TYPE) continue;
-      if (!isReelEntryV1(custom.data)) continue;
-      return { entryId: custom.id, timestamp: custom.timestamp, data: custom.data as ReelEntryV1 };
+      if (!isEntryCustomType(custom.customType)) continue;
+      if (!isGraftEntryV1(custom.data)) continue;
+      return { entryId: custom.id, timestamp: custom.timestamp, data: custom.data as GraftEntryV1 };
     }
     currentPath =
       typeof parentHeader?.parentSession === "string" && parentHeader.parentSession.trim()
