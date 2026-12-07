@@ -29,6 +29,7 @@ import { buildGoalBlock, type ForkItem } from "./render.ts";
 import { sanitizeForContext } from "./normalize.ts";
 import { listDirtyFiles } from "./git.ts";
 import { queryRememberCheckpoint } from "./remember.ts";
+import { recoverFromPriorSlices } from "./slices.ts";
 
 /**
  * Compiler assembly: whole-lineage ledger + `remember` enrichment + live
@@ -53,6 +54,8 @@ export interface SpliceBuildInput {
   maxLineageDepth?: number;
   /** Parent Pi session name; re-applied to the fork via `session_info`. */
   sessionName?: string;
+  /** Token budget for prior-slice primer lines (recover_hints). */
+  maxRecoveredTokens?: number;
 }
 
 export interface SpliceBuildResult {
@@ -65,6 +68,8 @@ export interface SpliceBuildResult {
   tailAppended: number;
   thinkingStripped: boolean;
   tailGuard: { engaged: boolean; droppedToEmpty: boolean };
+  /** Prior-slice indexes folded into the fork (empty when none). */
+  recoveredSlices?: number[];
 }
 
 function isRecordBlock(value: unknown): value is Record<string, unknown> {
@@ -198,9 +203,19 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
       })
     : undefined;
 
+  // Prior-slice recovery, only when the live model asked for it.
+  const recovered = recoverFromPriorSlices({
+    sessionFile: input.sessionFile,
+    cwd: input.cwd,
+    hints: reduced.recover_hints,
+    maxLineageDepth: input.maxLineageDepth ?? 16,
+    maxRecoveredTokens: input.maxRecoveredTokens,
+  });
+
   const files = Array.from(
     new Set([
       ...dirtyPaths,
+      ...(recovered?.files ?? []),
       ...[...reduced.key_files]
         .sort((a, b) => roleRank(a.role) - roleRank(b.role) || a.path.localeCompare(b.path))
         .map((k) => k.path),
@@ -213,6 +228,17 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     ...forked.pitfalls.map((p) => p.statement),
     ...(rem?.verifiedPitfalls ?? []),
   ].slice(0, 6);
+
+  const primer =
+    recovered && (recovered.hypotheses.length || recovered.decisions.length || recovered.dead_ends.length)
+      ? {
+          diagnosis: [],
+          ...(recovered.hypotheses.length ? { hypotheses: recovered.hypotheses } : {}),
+          ...(recovered.decisions.length ? { decisions: recovered.decisions } : {}),
+          ...(recovered.dead_ends.length ? { dead_ends: recovered.dead_ends } : {}),
+          edit_plan: [],
+        }
+      : undefined;
 
   const dialect = resolveDialect({ provider: input.provider, model: input.model, thinking });
   const checkpoint: CuratedCheckpoint = {
@@ -227,9 +253,13 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     files,
     ...(verifiedInvariants.length > 0 ? { verified_invariants: verifiedInvariants } : {}),
     ...(verifiedPitfalls.length > 0 ? { verified_pitfalls: verifiedPitfalls } : {}),
-    // No `think`: Turn 4 precedes the replayed tail, so the tail's final
-    // thought would appear before the rounds that produced it.
+    ...(primer ? { primer } : {}),
+    // No tail-derived `think`: Turn 4 precedes the replayed tail, so the
+    // tail's final thought would appear before the rounds that produced it.
     closing_anchor: {
+      ...(primer
+        ? { think: "Earlier context from prior slices is recovered but unverified against the current tree; files above were re-read live." }
+        : {}),
       say:
         `Context refreshed from session lineage.\n` +
         `- Branch: ${repo.repo ? `${repo.branch} @ ${repo.head.slice(0, 10)}${repo.dirty ? " (dirty)" : ""}` : "non-git"}\n` +
@@ -277,6 +307,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
       files: compiled.files,
       gitRepo: compiled.gitRepo,
       tailAppended: compiled.tailMessages,
+      recoveredSlices: recovered?.slices ?? [],
       thinkingStripped: dialect.kind !== "plaintext_inject",
       tailGuard: {
         engaged: (compiled.tailReport?.trimmed ?? 0) > 0,

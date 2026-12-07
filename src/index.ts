@@ -451,7 +451,8 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
           return false;
         }
         const before = currentTokens !== null ? `${currentTokens}` : "?";
-        notify(ctx, `pi-splice: forked (${trigger}) ${before} -> ~${result.approxTokens} tok`, "info");
+        const recovered = result.recoveredSlices?.length ? `, recovered ${result.recoveredSlices.length} prior slice(s)` : "";
+        notify(ctx, `pi-splice: forked (${trigger}) ${before} -> ~${result.approxTokens} tok${recovered}`, "info");
         return true;
       } catch (error) {
         // Fail-closed: leave the current session untouched for native compaction.

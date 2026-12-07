@@ -14,6 +14,14 @@ One pipeline, one extension: **extract → record → compile → switch**.
    folded lineage + verbatim tail. Runs only after extraction finished.
 4. **switch** — Pi `switchSession` onto the fork.
 
+**Prior-slice recovery.** A checkpoint may carry `recover_hints` (paths,
+topics, queries) when work returns to an earlier slice (a span between
+compactions/forks across the `parentSession` lineage). The next fork then:
+- re-reads matching files **live** (never replays old tool results);
+- adds tool-free conclusions plus recorded decisions/dead ends from the top
+  1-2 matching slices to the Turn-4 primer as unverified hypotheses
+  (≤4k tokens). Never added to the verbatim tail.
+
 ## Install
 
 Requires Node `>=22.19` and Pi coding agent `^1.7.0`.

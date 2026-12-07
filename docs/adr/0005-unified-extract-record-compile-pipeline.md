@@ -19,6 +19,8 @@ Two halves (`src/ledger/`, `src/splice/`) were joined by a `pi-graft:flush` even
 - `session_before_compact`: if the ledger is behind and the reason is not overflow, one cache-warm extraction runs, then the ledger summary is returned. Overflow uses the existing entry, or falls back to native compaction.
 - Session walking (`loadPiBranch`, `loadPiLineage`, `listSessionSlices`, `stripAbortedTail`, `toolCallPaths`) moves into retcon 0.1.23. `src/lineage.ts` becomes a thin adapter over it.
 
+- Prior-slice recovery (0.2.2, `src/slices.ts`): optional `recover_hints` on the latest record. Tier 1: matching slice paths are re-read live. Tier 2: tool-free conclusions and recorded decisions/dead ends go into primer `hypotheses`/`decisions`/`dead_ends` (4k-token budget), never into the tail. Tier 3 (`retcon.compileHistoricSlice`) is deferred.
+
 ## Consequences
 
 - Easier: the extractor sees the full, unclipped conversation. About 1,000 lines removed (distill, triggers, flush, ledger index). One hook per event; no ordering dependency between mounts.
