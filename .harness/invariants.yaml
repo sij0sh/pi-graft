@@ -36,7 +36,7 @@ invariants:
     severity: critical
     enforcement: advisory
     verification: contract
-    statement: "schemas/pi-graft-entry.v1.json, src/shared/schema.ts, and remember_plugin.py stay aligned on the pi-graft.v1 wire format."
+    statement: "schemas/pi-graft-entry.v1.json, src/schema.ts, and remember_plugin.py stay aligned on the pi-graft.v1 wire format."
     rationale: "TypeScript extension and Python remember plugin share the same session entry schema."
     code_paths:
       - "schemas/**"
