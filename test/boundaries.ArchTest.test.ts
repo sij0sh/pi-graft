@@ -13,16 +13,17 @@ describe("architecture boundaries", () => {
       cwd: ROOT,
       encoding: "utf8",
     });
-    assert.match(out, /boundaries ok/);
+    assert(/boundaries ok/.test(out), `expected boundaries ok output, got: ${out}`);
   });
 
   // @inv INV-GRAFT-004
   it("keeps the invariant ledger and external context inventories present", () => {
-    assert.equal(existsSync(resolve(ROOT, ".harness/invariants.yaml")), true);
-    const invariants = readFileSync(resolve(ROOT, ".harness/invariants.yaml"), "utf8");
-    assert.match(invariants, /INV-GRAFT-001/);
-    assert.match(invariants, /INV-GRAFT-002/);
-    assert.match(invariants, /INV-GRAFT-004/);
-    assert.match(invariants, /INV-GRAFT-005/);
+    const invariantsPath = resolve(ROOT, ".harness/invariants.yaml");
+    assert(existsSync(invariantsPath), "expected .harness/invariants.yaml to exist");
+    const invariants = readFileSync(invariantsPath, "utf8");
+    assert(invariants.includes("INV-GRAFT-001"), "missing INV-GRAFT-001 in .harness/invariants.yaml");
+    assert(invariants.includes("INV-GRAFT-002"), "missing INV-GRAFT-002 in .harness/invariants.yaml");
+    assert(invariants.includes("INV-GRAFT-004"), "missing INV-GRAFT-004 in .harness/invariants.yaml");
+    assert(invariants.includes("INV-GRAFT-005"), "missing INV-GRAFT-005 in .harness/invariants.yaml");
   });
 });
