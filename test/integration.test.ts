@@ -12,7 +12,10 @@ import type {
 import { createGraftExtension, type GraftDependencies } from "../src/index.ts";
 import { defaultConfig } from "../src/config.ts";
 import { lastMessageEntryId } from "../src/lineage.ts";
-import { ENTRY_CUSTOM_TYPE, isGraftEntryV1 } from "../src/schema.ts";
+import { ENTRY_CUSTOM_TYPE, isGraftEntryV1, type GraftEntryV1 } from "../src/schema.ts";
+import { appendSidecar, sidecarPathFor } from "../src/sidecar.ts";
+import type { WorkerJob } from "../src/spawn.ts";
+import { existsSync } from "node:fs";
 
 // ---------------------------------------------------------------------------
 // Fake Pi host driving the REAL unified pipeline: extract -> record -> compile -> switch.
@@ -356,5 +359,100 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
     assert.deepEqual(Object.keys(pkg.exports ?? {}).sort(), [".", "./schema"]);
     assert.ok(pkg.exports?.["./schema"]?.endsWith(".json"));
     assert.ok(pkg.dependencies?.retcon?.startsWith("file:"), "retcon file dep required");
+  });
+});
+
+describe("detached worker wiring", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+  const fire = async (host: FakeHost, event: string) => {
+    for (const h of host.handlers.get(event) ?? []) await h({}, host.ctx);
+    await settle();
+  };
+
+  it("mid-session record spawns a frozen record job once per leaf (no in-process model call)", async () => {
+    const host = createFakeHost();
+    const jobs: WorkerJob[] = [];
+    let compiles = 0;
+    createGraftExtension({
+      loadConfig: async () => graftConfig({ spliceEnabled: false }),
+      spawnWorker: (job) => (jobs.push(job), undefined),
+      compile: (async () => (compiles += 1)) as never,
+    })(host.pi);
+    pushTurn(host, "u1", "hi", "a1", "yo");
+    pushTurn(host, "u2", "more", "a2", "ok");
+    for (const h of host.handlers.get("context_with_system") ?? []) h({ messages: [{ role: "system", content: "S", timestamp: 0 }] }, host.ctx);
+    await fire(host, "turn_end");
+    assert.equal(jobs.length, 1);
+    const job = jobs[0]!;
+    assert.equal(job.mode, "record");
+    assert.equal(job.parentPid, process.pid);
+    assert.equal(job.sessionFile, host.sessionFile);
+    assert.equal(job.extract.enabled, true);
+    assert.equal(job.extract.coverageEndId, "a2");
+    assert.equal(job.extract.provider, "commandcode");
+    assert.equal(host.appended.length, 0);
+    assert.equal(compiles, 0);
+    // Same leaf, same band: no second job.
+    await fire(host, "agent_settled");
+    assert.equal(jobs.length, 1);
+  });
+
+  it("absorbs a finished sidecar record into the live session on the next event", async () => {
+    const host = createFakeHost();
+    createGraftExtension({
+      loadConfig: async () => graftConfig({ spliceEnabled: false }),
+      spawnWorker: () => undefined,
+    })(host.pi);
+    pushTurn(host, "u1", "hi", "a1", "yo");
+    const entry = {
+      schema_version: 1, coverage_start_id: null, coverage_end_id: "a1", has_human_turn: true, git_head: null,
+      dirty_files: [], producer_model: "w/m", topics: [], decisions: [], pitfalls: [], invariants: [], dead_ends: [],
+      key_files: [], rolling_state: { goal: "bg", completed: [], in_progress: [], open_issues: [], next_step: "" },
+    } as unknown as GraftEntryV1;
+    appendSidecar(host.sessionFile, entry);
+    await fire(host, "agent_settled");
+    assert.equal(host.appended.length, 1);
+    assert.equal(host.appended[0]!.customType, ENTRY_CUSTOM_TYPE);
+    assert.equal(existsSync(sidecarPathFor(host.sessionFile)), false);
+  });
+
+  it("session_shutdown hands a shutdown_splice job to the worker and compiles nothing in-process", async () => {
+    const host = createFakeHost();
+    const jobs: WorkerJob[] = [];
+    let compiles = 0;
+    createGraftExtension({
+      loadConfig: async () => graftConfig({ extractEnabled: true }),
+      spawnWorker: (job) => (jobs.push(job), undefined),
+      compile: (async () => (compiles += 1)) as never,
+      getPiDefaults: () => undefined,
+    })(host.pi);
+    pushTurn(host, "u1", "hi", "a1", "yo");
+    for (const h of host.handlers.get("context_with_system") ?? []) h({ messages: [] }, host.ctx);
+    await fire(host, "turn_end");
+    for (const h of host.handlers.get("session_shutdown") ?? []) await h({}, host.ctx);
+    const shutdown = jobs.find((j) => j.mode === "shutdown_splice");
+    assert.ok(shutdown, "shutdown job spawned");
+    assert.equal(shutdown.splice?.provider, "commandcode");
+    assert.equal(shutdown.extract.enabled, true, "warm cache: extraction rides along");
+    assert.equal(compiles, 0);
+  });
+
+  it("cold cache at shutdown: fork job without extraction", async () => {
+    const host = createFakeHost();
+    const jobs: WorkerJob[] = [];
+    let t = 0;
+    createGraftExtension({
+      loadConfig: async () => graftConfig(),
+      spawnWorker: (job) => (jobs.push(job), undefined),
+      now: () => t,
+    })(host.pi);
+    pushTurn(host, "u1", "hi", "a1", "yo");
+    for (const h of host.handlers.get("context_with_system") ?? []) h({ messages: [] }, host.ctx);
+    await fire(host, "turn_end");
+    t = 10 * 60_000;
+    for (const h of host.handlers.get("session_shutdown") ?? []) await h({}, host.ctx);
+    const shutdown = jobs.filter((j) => j.mode === "shutdown_splice");
+    assert.equal(shutdown.length, 1);
+    assert.equal(shutdown[0]!.extract.enabled, false);
   });
 });

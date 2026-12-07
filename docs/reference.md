@@ -156,16 +156,45 @@ absent; `/reel` aliases `/graft`.
 
 | Event | Action |
 | --- | --- |
-| `agent_settled` | ≥ `splice.idleThresholdPercent` → splice; else ≥ `extract.idleThresholdPercent` + `minNewRounds` → record-only |
-| `turn_end` | ≥ `splice.midSessionThresholdPercent` → stop run, splice, resume; else ≥ `extract.midSessionThresholdPercent` → record-only once per 10% band |
-| `session_shutdown` | record (≤3s) + write-only fork for `pi --continue` |
+| `agent_settled` | ≥ `splice.idleThresholdPercent` → splice; else ≥ `extract.idleThresholdPercent` + `minNewRounds` → record-only (detached worker) |
+| `turn_end` | ≥ `splice.midSessionThresholdPercent` → stop run, splice, resume; else ≥ `extract.midSessionThresholdPercent` → record-only once per 10% band (detached worker) |
+| `session_shutdown` | freeze job → detached worker: record + write-only fork for `pi --continue`; Pi exits immediately |
 | `session_before_compact` | refresh (non-overflow) + ledger summary |
-| `context_with_system` | observe only: snapshot of the transcript as sent (prefix anchor) |
+| `context_with_system` | observe only: snapshot of the transcript as sent (prefix anchor) + cache-TTL stamp |
 
 Guards: no extraction while a tool call is unresolved, no headroom
 (`tokens + prompt + maxTokens ≥ window`), or nothing new. Forks get a
 `pi-graft.v1` seed at their last message, so post-fork records cover only new
 work.
+
+## Detached worker
+
+Background records + shutdown splice run in a detached `unref()` Node child
+(`src/spawn.ts` → `src/worker.ts` → `src/worker-job.ts`). Interactive paths
+(`/annotate`, `/splice`, compaction) stay in-process.
+
+- Parent freezes a `WorkerJob` (reconciled wire messages, window, model,
+  thinking, splice plan) → `<agentDir>/graft-jobs/*.json` (dir 0700, file
+  0600). Worker unlinks it on read; orphans >1h reaped.
+- Worker loads zero extensions; rebuilds `ModelRuntime` + `ModelRegistry`
+  from the agent dir (models.json/auth.json). Extension-registered providers
+  are not visible → `model_not_found` (logged, no record). Pi peer deps
+  resolved via Pi's own install (resolve hook).
+- `PI_GRAFT_WORKER=1` in the child: the extension never mounts there.
+- Record mode → `<sessionFile>.graft.ndjson` sidecar (never `*.jsonl`).
+  Parent absorbs it (entries whose `coverage_end_id` is on the active
+  branch) on next auto event, `/annotate`, `/graft`, compaction, shutdown.
+  `loadLineageEntries` also merges unabsorbed sidecar entries.
+- Shutdown mode → extract, wait for Pi PID exit (≤3s), absorb sidecar +
+  append inline to the closed `.jsonl`, compile fork, shrinkage gate. Parent
+  still alive (reload) → sidecar only, no fork.
+- Per-session `O_EXCL` lock (`graft-jobs/locks/`); shutdown waits ≤15s for a
+  running record worker. Dead-PID locks reaped.
+- Cache-TTL gate: stamp on `context_with_system`; >4.5 min → skip
+  opportunistic records; shutdown forks without extraction.
+- In-memory sessions (no file) or an injected `createCompletion` → old
+  in-process path (`SHUTDOWN_EXTRACT_CAP_MS` budget).
+- Debug: `PI_GRAFT_DEBUG=1` → `<agentDir>/graft-jobs/worker.log`.
 
 ## Tail-overflow limitation
 
@@ -181,7 +210,8 @@ npm run check   # typecheck + arch boundaries + context + tests
 `src/extract.ts` stays retcon-free (INV-GRAFT-006, `npm run arch`).
 
 `npm run arch` enforces INV-GRAFT-002 (evals isolation), INV-GRAFT-005
-(leaf purity), and INV-GRAFT-006 (extract retcon-free), exiting 1 on
+(leaf purity), INV-GRAFT-006 (extract retcon-free), and INV-GRAFT-007
+(worker/sidecar layering), exiting 1 on
 violation; it runs on demand (no CI) via `npm run arch` → `lint` → `check`.
 INV-GRAFT-003 (fail-open) and INV-GRAFT-004 (wire alignment) stay advisory
 via unit/contract tests.
@@ -189,7 +219,8 @@ via unit/contract tests.
 ## Debugging cache parity
 
 - `PI_GRAFT_DEBUG=1`: one `[pi-graft] extract {usage, coldRisk}` line per
-  extraction on stderr (`pi -p` drops UI notices).
+  in-process extraction on stderr (`pi -p` drops UI notices); detached
+  workers log to `<agentDir>/graft-jobs/worker.log`.
 - `PI_GRAFT_DEBUG_DIR=<dir>`: dump main + extraction provider payloads to
   diff. The extraction body must start with the main body's `messages`.
 - DeepSeek (commandcode): caches in 512-token blocks. The first request past

@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { compileSplicedFork } from "./assemble.ts";
@@ -14,6 +14,7 @@ import { loadConfig as defaultLoadConfig, type GraftConfig, type ModelPair } fro
 import {
   createRegistryCompletion,
   extractState,
+  reconcileWireMessages,
   type CompletionInterface,
   type ExtractResult,
 } from "./extract.ts";
@@ -25,6 +26,8 @@ import {
   type LineageFileReader,
 } from "./lineage.ts";
 import { findLatestEntry, ENTRY_CUSTOM_TYPE, type StoredGraftEntry } from "./schema.ts";
+import { absorbSidecar, isPidAlive } from "./sidecar.ts";
+import { spawnDetachedWorker, WORKER_ENV, type WorkerExtractJob, type WorkerJob } from "./spawn.ts";
 import { createSpliceRunner, defaultGetPiDefaults, safe, type SpliceState } from "./splice.ts";
 import { isContextStale, switchToFork } from "./switch.ts";
 
@@ -38,8 +41,17 @@ import { isContextStale, switchToFork } from "./switch.ts";
  *  - switch:  Pi `switchSession` onto the fork (`switch.ts`).
  *
  * Record-only checkpoints run on idle / mid-session thresholds so an overflow
- * compaction can use a recent entry without making an LLM call.
+ * compaction can use a recent entry without making an LLM call. Those, and
+ * the shutdown splice, run in a detached worker (`spawn.ts` → `worker.ts`):
+ * the parent only freezes a job; results come back via a sidecar the parent
+ * absorbs (`sidecar.ts`) or, after Pi exits, inline in the closed `.jsonl`.
+ * Interactive paths (/annotate, /splice, compaction) stay in-process.
  */
+
+/** Provider prefix caches typically expire after ~5 min idle. */
+export const CACHE_WARM_MS = 270_000;
+const RECORD_WORKER_BUDGET_MS = 120_000;
+const SHUTDOWN_WORKER_BUDGET_MS = 25_000;
 
 export interface GraftDependencies {
   loadConfig?: (ctx: ExtensionContext) => Promise<GraftConfig>;
@@ -50,6 +62,12 @@ export interface GraftDependencies {
   gitRunner?: GitRunner;
   lineageReader?: LineageFileReader;
   now?: () => number;
+  /**
+   * Detached worker launcher. `null` keeps background records and shutdown
+   * in-process. Default: real worker, unless `createCompletion` is injected
+   * (a worker cannot use an in-memory completion).
+   */
+  spawnWorker?: ((job: WorkerJob) => number | undefined) | null;
 }
 
 /** Opt-in payload dumps for cache-parity debugging (`PI_GRAFT_DEBUG_DIR`). */
@@ -81,8 +99,13 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
   const switchFork = deps.switchToFork ?? switchToFork;
   const getPiDefaults = deps.getPiDefaults ?? defaultGetPiDefaults;
   const now = deps.now ?? Date.now;
+  const spawnWorker =
+    deps.spawnWorker !== undefined ? deps.spawnWorker : deps.createCompletion ? null : spawnDetachedWorker;
 
   return function piGraft(pi: ExtensionAPI): void {
+    // Never mount inside our own detached worker (no recursive spawns).
+    if (process.env[WORKER_ENV] === "1") return;
+
     // ---- per-session state ----
     let configPromise: Promise<GraftConfig> | undefined;
     let configErrorReported = false;
@@ -96,6 +119,10 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     let lastFailedLeafId: string | null = null;
     /** Highest mid-session band (percent floor) already recorded. */
     let recordedMidBand = 0;
+    /** Last `context_with_system` (≈ provider request) time: cache-TTL gate. */
+    let lastProviderCallAt: number | undefined;
+    /** Last detached record worker: one at a time, never twice for one leaf. */
+    let recordWorker: { pid: number | undefined; leafId: string } | null = null;
 
     const splice: SpliceState = {
       spliceInFlight: false,
@@ -121,6 +148,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       extractAbort = null;
       extractInFlight = null;
       lastFailedLeafId = null;
+      recordWorker = null;
       resetThresholds();
       splice.spliceInFlight = false;
       splice.newRoundsSinceFork = 0;
@@ -160,6 +188,18 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       return promise;
     };
 
+    /** Folds finished detached-worker records into the live session. */
+    const absorb = (ctx: ExtensionContext): number =>
+      safe(() => {
+        if (isContextStale(ctx)) return 0;
+        const file = ctx.sessionManager.getSessionFile?.();
+        return absorbSidecar(file, ctx.sessionManager.getBranch(), {
+          appendEntry: (type, data) => pi.appendEntry(type, data),
+        });
+      }) ?? 0;
+
+    const cacheCold = (): boolean => lastProviderCallAt === undefined || now() - lastProviderCallAt > CACHE_WARM_MS;
+
     // ---------------------------------------------------------------- record step
 
     const runRecord = async (
@@ -193,6 +233,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
         if (extractInFlight === pending) break;
       }
       if (safe(() => isContextStale(ctx)) !== false) return { status: "skipped", reason: "stale_context" };
+      absorb(ctx);
 
       const branch = ctx.sessionManager.getBranch();
       if (hasUnresolvedToolCalls(branch)) return { status: "skipped", reason: "tool_in_flight" };
@@ -285,7 +326,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
 
     // ---------------------------------------------------------------- splice (compile + switch)
 
-    const { runSplice, runAutoSplice } = createSpliceRunner({
+    const { runSplice, runAutoSplice, planShutdown } = createSpliceRunner({
       pi,
       state: splice,
       getSpliceConfig: async (ctx) => (await getConfig(ctx)).splice,
@@ -296,6 +337,104 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       getPiDefaults,
       now,
     });
+
+    // ---------------------------------------------------------------- detached worker jobs
+
+    const noExtract = (config: GraftConfig, budgetMs: number): WorkerExtractJob => ({
+      enabled: false,
+      maxTokens: config.extract.maxTokens,
+      wireMessages: [],
+      coldRisk: false,
+      coverageStartId: null,
+      coverageEndId: null,
+      rounds: 0,
+      hasHumanTurn: false,
+      budgetMs,
+    });
+
+    /** Freezes the extraction half of a job (same inputs as `runRecord`). */
+    const freezeExtract = async (ctx: ExtensionContext, config: GraftConfig, budgetMs: number): Promise<WorkerExtractJob> => {
+      const off = noExtract(config, budgetMs);
+      if (!config.extract.enabled || !ctx.model) return off;
+      const branch = ctx.sessionManager.getBranch();
+      if (hasUnresolvedToolCalls(branch)) return off;
+      const latestOnBranch = findLatestEntry(branch);
+      const window = uncoveredWindow(branch, latestOnBranch);
+      if (!window.coverageEndId) return off;
+      const previous = latestOnBranch ?? (await inheritedEntry(ctx));
+      if (safe(() => isContextStale(ctx)) !== false) return off;
+      const { messages, coldRisk } = reconcileWireMessages(
+        wireSnapshot as never,
+        ctx.sessionManager.buildSessionProjection().messages,
+      );
+      const settings = safe(() => pi.getSettings()) as { thinkingBudgets?: Record<string, unknown> } | undefined;
+      const usage = safe(() => ctx.getContextUsage());
+      return {
+        enabled: true,
+        provider: ctx.model.provider,
+        modelId: ctx.model.id,
+        thinkingLevel: ctx.thinkingLevel ?? safe(() => pi.getThinkingLevel()),
+        thinkingBudgets: settings?.thinkingBudgets,
+        maxTokens: config.extract.maxTokens,
+        wireMessages: messages as unknown[],
+        coldRisk,
+        previous,
+        coverageStartId: window.coverageStartId,
+        coverageEndId: window.coverageEndId,
+        rounds: window.rounds,
+        hasHumanTurn: window.hasHumanTurn,
+        usage: usage ? { tokens: usage.tokens ?? null, contextWindow: usage.contextWindow } : undefined,
+        budgetMs,
+      };
+    };
+
+    const jobBase = (ctx: ExtensionContext, sessionFile: string) => ({
+      version: 1 as const,
+      parentPid: process.pid,
+      cwd: ctx.cwd,
+      sessionFile,
+      sessionDir: dirname(sessionFile),
+      sessionId: ctx.sessionManager.getSessionId(),
+      sessionName: safe(() => ctx.sessionManager.getSessionName?.()),
+    });
+
+    /** Background record in a detached worker; false = caller runs it in-process. */
+    const spawnRecord = async (ctx: ExtensionContext, config: GraftConfig): Promise<boolean> => {
+      if (!spawnWorker) return false;
+      const sessionFile = safe(() => ctx.sessionManager.getSessionFile?.());
+      if (!sessionFile) return false; // in-memory session: nowhere to write back
+      if (extractInFlight) return true;
+      if (recordWorker?.pid !== undefined && isPidAlive(recordWorker.pid)) return true;
+      const extract = await freezeExtract(ctx, config, RECORD_WORKER_BUDGET_MS);
+      if (!extract.enabled || !extract.coverageEndId) return true;
+      if (recordWorker?.leafId === extract.coverageEndId || lastFailedLeafId === extract.coverageEndId) return true;
+      if (safe(() => isContextStale(ctx)) !== false) return true;
+      const pid = safe(() => spawnWorker({ ...jobBase(ctx, sessionFile), mode: "record", extract }));
+      recordWorker = { pid, leafId: extract.coverageEndId };
+      // A spawned record satisfies the current mid-session band.
+      const percent = safe(() => ctx.getContextUsage())?.percent;
+      if (typeof percent === "number") recordedMidBand = Math.max(recordedMidBand, midBand(percent));
+      return true;
+    };
+
+    /** Shutdown: freeze and hand off to a detached worker so Pi exits immediately. */
+    const onShutdown = async (ctx: ExtensionContext): Promise<void> => {
+      const sessionFile = spawnWorker ? safe(() => (isContextStale(ctx) ? undefined : ctx.sessionManager.getSessionFile?.())) : undefined;
+      if (!spawnWorker || !sessionFile) {
+        await runSplice(ctx, "shutdown");
+        return;
+      }
+      absorb(ctx);
+      const plan = await planShutdown(ctx);
+      if (!plan) return;
+      const config = await getConfig(ctx);
+      if (safe(() => isContextStale(ctx)) !== false) return;
+      const extract = cacheCold()
+        ? noExtract(config, SHUTDOWN_WORKER_BUDGET_MS)
+        : await freezeExtract(ctx, config, SHUTDOWN_WORKER_BUDGET_MS);
+      if (safe(() => isContextStale(ctx)) !== false) return;
+      safe(() => spawnWorker({ ...jobBase(ctx, sessionFile), mode: "shutdown_splice", extract, splice: plan }));
+    };
 
     // ---------------------------------------------------------------- automatic triggers
 
@@ -314,6 +453,9 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       const branch = safe(() => ctx.sessionManager.getBranch());
       if (!branch) return;
       if (uncoveredWindow(branch, findLatestEntry(branch)).rounds < ex.minNewRounds) return;
+      // Opportunistic: never pay a cold prefill just to take notes.
+      if (lastProviderCallAt !== undefined && cacheCold()) return;
+      if (await spawnRecord(ctx, config)) return;
       await runRecord(ctx, kind);
     };
 
@@ -322,6 +464,10 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
         if (safe(() => isContextStale(ctx)) !== false) return;
         if (hasUnresolvedToolCalls(ctx.sessionManager.getBranch())) return;
         const config = await getConfig(ctx);
+        const absorbed = absorb(ctx);
+        if (absorbed > 0 && config.extract.notifyOnExtract) {
+          notify(ctx, `pi-graft: recorded (background; ${absorbed} entr${absorbed === 1 ? "y" : "ies"})`, "info");
+        }
         const percent = safe(() => ctx.getContextUsage())?.percent ?? 0;
         const spliceThreshold = kind === "idle" ? config.splice.idleThresholdPercent : config.splice.midSessionThresholdPercent;
         if (config.splice.enabled && percent >= spliceThreshold) {
@@ -368,6 +514,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     pi.on("context_with_system", (event) => {
       // Observe only: returning nothing leaves the request untouched.
       wireSnapshot = Array.isArray(event?.messages) ? event.messages.slice() : undefined;
+      lastProviderCallAt = now();
       return undefined;
     });
 
@@ -389,7 +536,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     });
 
     pi.on("session_shutdown", (_event, ctx) => {
-      return runSplice(ctx, "shutdown").then(
+      return onShutdown(ctx).then(
         () => undefined,
         () => undefined,
       );
@@ -397,6 +544,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
 
     pi.on("session_before_compact", async (event, ctx) => {
       if (splice.spliceInFlight) return undefined;
+      absorb(ctx);
       return handleBeforeCompact(
         event,
         ctx,
@@ -417,6 +565,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
         return pending;
       },
       inheritedEntry,
+      absorb,
       notify,
       now,
     });
@@ -427,6 +576,8 @@ export default createGraftExtension();
 
 export { AUTO_PENDING_TTL_MS, type RecordOutcome, type RecordReason } from "./commands.ts";
 export { resolveSpliceModel, SHUTDOWN_EXTRACT_CAP_MS } from "./splice.ts";
+export { sidecarPathFor, readSidecar, absorbSidecar } from "./sidecar.ts";
+export type { WorkerJob } from "./spawn.ts";
 
 export {
   ENTRY_CUSTOM_TYPE,

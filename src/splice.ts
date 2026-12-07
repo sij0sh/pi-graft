@@ -10,6 +10,7 @@ import type { AutoTrigger, RecordOutcome, RecordReason } from "./commands.ts";
 import type { ModelPair, SpliceConfig } from "./config.ts";
 import { checkPreconditions, nextSuppressionFloor, passesShrinkage, type TriggerKind } from "./guards.ts";
 import { hasUnresolvedToolCalls, lastMessageEntryId } from "./lineage.ts";
+import type { WorkerSpliceJob } from "./spawn.ts";
 import {
   AUTO_DISPATCH_FALLBACK_NOTICE,
   canSwitchDirectly,
@@ -27,7 +28,7 @@ import {
 const NO_SHRINKAGE_NOTICE = "pi-graft: fork skipped (net shrinkage < 15%); continuing on current session";
 const RESUME_PROMPT = "Continue with the task.";
 const DISABLED_NOTICE = "pi-graft splice is disabled in pi-graft.json";
-/** Shutdown extraction budget: quitting must stay snappy. */
+/** In-process shutdown extraction budget (fallback when no detached worker). */
 export const SHUTDOWN_EXTRACT_CAP_MS = 3_000;
 
 export function safe<T>(fn: () => T): T | undefined {
@@ -91,30 +92,27 @@ export interface SpliceEnv {
 export function createSpliceRunner(env: SpliceEnv) {
   const { pi, state, getSpliceConfig, runRecord, notify, compile, switchFork, getPiDefaults, now } = env;
 
-  const runSplice = async (
-    ctx: ExtensionContext,
-    trigger: TriggerKind,
-    opts: { userHint?: string; cmdCtx?: ExtensionCommandContext; dry?: boolean; resumeAfter?: boolean } = {},
-  ): Promise<boolean> => {
-    if (state.spliceInFlight) return false;
-    if (safe(() => isContextStale(ctx)) !== false) return false;
+  /** Shared pre-compile gate: snapshot, config, preconditions. */
+  const gate = async (ctx: ExtensionContext, trigger: TriggerKind) => {
+    if (state.spliceInFlight) return undefined;
+    if (safe(() => isContextStale(ctx)) !== false) return undefined;
     const snap = safe(() => ({ branch: ctx.sessionManager.getBranch(), leaf: ctx.sessionManager.getLeafId() }));
-    if (!snap?.leaf || snap.branch.length === 0) return false;
+    if (!snap?.leaf || snap.branch.length === 0) return undefined;
     const initialLeafId = snap.leaf;
     const initialMessageId = lastMessageEntryId(snap.branch);
-    if (!initialMessageId) return false;
+    if (!initialMessageId) return undefined;
 
     let config: SpliceConfig;
     try {
       config = await getSpliceConfig(ctx);
     } catch {
-      return false;
+      return undefined;
     }
     if (!config.enabled) {
       if (trigger === "manual") notify(ctx, DISABLED_NOTICE, "warning");
-      return false;
+      return undefined;
     }
-    if (safe(() => isContextStale(ctx)) !== false) return false;
+    if (safe(() => isContextStale(ctx)) !== false) return undefined;
     const usage = safe(() => ctx.getContextUsage());
     const decision = checkPreconditions(
       trigger,
@@ -134,7 +132,42 @@ export function createSpliceRunner(env: SpliceEnv) {
         suppressedBypassTokens: config.suppressedBypassTokens,
       },
     );
-    if (!decision.fire) return false;
+    if (!decision.fire) return undefined;
+    return { config, usage, initialLeafId, initialMessageId };
+  };
+
+  /**
+   * Shutdown plan for the detached worker: same gates as an in-process
+   * shutdown splice, frozen into plain data. Undefined = do not fork.
+   */
+  const planShutdown = async (ctx: ExtensionContext): Promise<WorkerSpliceJob | undefined> => {
+    const g = await gate(ctx, "shutdown");
+    if (!g) return undefined;
+    const { config, usage } = g;
+    const spliceModel = resolveSpliceModel(ctx, config, getPiDefaults(pi));
+    return {
+      provider: spliceModel.provider,
+      model: spliceModel.model,
+      thinking: ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "low",
+      tailRounds: config.idleTailRounds,
+      currentTokens: usage?.tokens ?? null,
+      shrinkageRatio: config.shrinkageRatio,
+      maxTailTokens: config.maxTailTokens,
+      maxLineageDepth: config.maxLineageDepth,
+      maxRecoveredTokens: config.maxRecoveredTokens,
+      rememberScript: config.rememberScript,
+      rememberTimeoutMs: config.rememberTimeoutMs,
+    };
+  };
+
+  const runSplice = async (
+    ctx: ExtensionContext,
+    trigger: TriggerKind,
+    opts: { userHint?: string; cmdCtx?: ExtensionCommandContext; dry?: boolean; resumeAfter?: boolean } = {},
+  ): Promise<boolean> => {
+    const g = await gate(ctx, trigger);
+    if (!g) return false;
+    const { config, usage, initialLeafId, initialMessageId } = g;
 
     const switchCtx = opts.cmdCtx ?? (canSwitchDirectly(ctx) ? ctx : undefined);
     if (!switchCtx && trigger !== "shutdown") {
@@ -290,5 +323,5 @@ export function createSpliceRunner(env: SpliceEnv) {
     }
   };
 
-  return { runSplice, runAutoSplice };
+  return { runSplice, runAutoSplice, planShutdown };
 }

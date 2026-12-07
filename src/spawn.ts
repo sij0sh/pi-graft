@@ -1,0 +1,115 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { getAgentDir, getPackageDir } from "@earendil-works/pi-coding-agent";
+import type { StoredGraftEntry } from "./schema.ts";
+
+/**
+ * Frozen job + detached launcher. The parent captures everything the worker
+ * needs at the trigger boundary (<5 ms, no LLM), writes it 0600 under the
+ * agent dir and spawns an `unref()`'d Node child; it never touches
+ * `ExtensionContext` again for that job.
+ */
+
+export const WORKER_ENV = "PI_GRAFT_WORKER";
+
+export interface WorkerExtractJob {
+  enabled: boolean;
+  provider?: string;
+  modelId?: string;
+  thinkingLevel?: string;
+  thinkingBudgets?: Record<string, unknown>;
+  maxTokens: number;
+  /** Reconciled wire messages (`reconcileWireMessages(snapshot, projection)`). */
+  wireMessages: unknown[];
+  coldRisk: boolean;
+  previous?: StoredGraftEntry;
+  coverageStartId: string | null;
+  coverageEndId: string | null;
+  rounds: number;
+  hasHumanTurn: boolean;
+  usage?: { tokens: number | null; contextWindow: number };
+  budgetMs: number;
+}
+
+export interface WorkerSpliceJob {
+  provider: string;
+  model: string;
+  thinking: string;
+  tailRounds: number;
+  currentTokens: number | null;
+  shrinkageRatio: number;
+  maxTailTokens: number;
+  maxLineageDepth: number;
+  maxRecoveredTokens: number;
+  rememberScript?: string;
+  rememberTimeoutMs: number;
+}
+
+export interface WorkerJob {
+  version: 1;
+  mode: "record" | "shutdown_splice";
+  parentPid: number;
+  cwd: string;
+  sessionFile: string | undefined;
+  sessionDir: string;
+  sessionId: string;
+  sessionName?: string;
+  /** Pi's own package dir: lets the worker resolve Pi peer deps the extension may not install. */
+  piPackageDir?: string;
+  extract: WorkerExtractJob;
+  splice?: WorkerSpliceJob;
+}
+
+export function jobsDir(): string {
+  return join(getAgentDir(), "graft-jobs");
+}
+
+export function locksDir(): string {
+  return join(jobsDir(), "locks");
+}
+
+export function workerScriptPath(): string {
+  return fileURLToPath(new URL("./worker.ts", import.meta.url));
+}
+
+function safePackageDir(): string | undefined {
+  try {
+    return getPackageDir();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Node flags for running `.ts` directly (Bun needs none). */
+export function workerExecArgv(): string[] {
+  return (process.versions as Record<string, string | undefined>).bun
+    ? []
+    : ["--experimental-strip-types", "--no-warnings"];
+}
+
+/**
+ * Writes the job (0600, in a 0700 dir) and spawns a detached, unref()'d
+ * worker on the running runtime. Never blocks; returns the child pid.
+ */
+export function spawnDetachedWorker(job: WorkerJob): number | undefined {
+  const dir = jobsDir();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const jobPath = join(dir, `${Date.now()}-${randomUUID()}.json`);
+  const payload: WorkerJob = { ...job, piPackageDir: job.piPackageDir ?? safePackageDir() };
+  writeFileSync(jobPath, JSON.stringify(payload), { encoding: "utf8", mode: 0o600 });
+
+  const child = spawn(process.execPath, [...workerExecArgv(), workerScriptPath(), jobPath], {
+    cwd: job.cwd,
+    detached: true,
+    stdio: "ignore",
+    env: { ...process.env, [WORKER_ENV]: "1" },
+  });
+  child.on("error", () => {
+    // Spawn failure: the job file stays private (0600) and is reaped by age.
+  });
+  child.unref();
+  return child.pid;
+}

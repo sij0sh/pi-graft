@@ -66,3 +66,17 @@ invariants:
     code_paths:
       - "src/extract.ts"
       - "src/index.ts"
+
+  - id: INV-GRAFT-007
+    status: active
+    severity: critical
+    enforcement: advisory
+    verification: unit
+    statement: "Detached workers never append to an open Pi session file: background records go to <session>.graft.ndjson (absorbed by the live parent); shutdown appends inline only after the parent PID has exited."
+    rationale: "An out-of-process append to an open .jsonl is unknown to the live SessionManager, whose next entry still parents the old leaf, stranding the record on a dead sibling branch."
+    code_paths:
+      - "src/sidecar.ts"
+      - "src/spawn.ts"
+      - "src/worker.ts"
+      - "src/worker-job.ts"
+      - "src/index.ts"

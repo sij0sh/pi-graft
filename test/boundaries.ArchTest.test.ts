@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 const ROOT = resolve(import.meta.dirname, "..");
 
 describe("architecture boundaries", () => {
-  // @inv INV-GRAFT-002 @inv INV-GRAFT-005 @inv INV-GRAFT-006
+  // @inv INV-GRAFT-002 @inv INV-GRAFT-005 @inv INV-GRAFT-006 @inv INV-GRAFT-007
   it("enforces module boundary rules across src/, test/, and evals/", () => {
     const out = execFileSync(process.execPath, [resolve(ROOT, "scripts/check-boundaries.mjs")], {
       cwd: ROOT,
@@ -25,5 +25,6 @@ describe("architecture boundaries", () => {
     assert(invariants.includes("INV-GRAFT-004"), "missing INV-GRAFT-004 in .harness/invariants.yaml");
     assert(invariants.includes("INV-GRAFT-005"), "missing INV-GRAFT-005 in .harness/invariants.yaml");
     assert(invariants.includes("INV-GRAFT-006"), "missing INV-GRAFT-006 in .harness/invariants.yaml");
+    assert(invariants.includes("INV-GRAFT-007"), "missing INV-GRAFT-007 in .harness/invariants.yaml");
   });
 });
