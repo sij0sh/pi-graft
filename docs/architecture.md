@@ -1,6 +1,6 @@
 # Architecture Overview
 
-- **Status:** current (0.2.6)
+- **Status:** current (0.2.7)
 - **Last updated:** 2026-12-07
 
 `pi-graft` gives Pi Layer-3 session continuity through a single pipeline, **extract → record → compile → switch** ([ADR 0005](adr/0005-unified-extract-record-compile-pipeline.md)).

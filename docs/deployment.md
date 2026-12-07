@@ -31,7 +31,7 @@ Before tagging a public release, verify against a live credentialed Pi session (
    ```bash
    mise exec -- npm run eval:live
    ```
-2. Complete the **Live-Pi runbook** in [README.md](../README.md#live-pi-runbook) on Pi `>=1.7.0` to confirm `sendUserMessage("/splice --auto")` with `expandPromptTemplates: true` routes to the registered `splice` command rather than echoing command prose to the model.
+2. Complete the **Live-Pi runbook** in [reference.md](reference.md#live-pi-runbook) on Pi `>=1.7.0` to confirm `sendUserMessage("/splice --auto")` with `expandPromptTemplates: true` routes to the registered `splice` command rather than echoing command prose to the model.
 
 ## Release Steps
 

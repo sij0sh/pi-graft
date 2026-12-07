@@ -1,0 +1,207 @@
+# pi-graft — technical reference
+
+Overview: [README](../README.md).
+
+Layer-3 session continuity for Pi: cache-warm state extraction plus `retcon` fork-compaction.
+
+One pipeline, one extension: **extract → record → compile → switch**.
+
+1. **extract** — side call over the live session's unmodified provider prefix
+   (system prompt + tool declarations ride as transcript `system` messages in
+   Pi) + one appended prompt. Same model, thinking level and `sessionId`;
+   `disableContinuation: true`. Prefix cache covers all but the prompt.
+2. **record** — merged state appended as a `pi-graft.v1` `CustomEntry` on the
+   parent session (human-authority lock applies).
+3. **compile** — `retcon.compileSession` builds a synthetic fork from the
+   folded lineage + verbatim tail. Runs only after extraction finished.
+4. **switch** — Pi `switchSession` onto the fork.
+
+**Prior-slice recovery.** A checkpoint may carry `recover_hints` (paths,
+topics, queries) when work returns to an earlier slice (a span between
+compactions/forks across the `parentSession` lineage). The next fork then:
+- re-reads matching files **live** (never replays old tool results);
+- adds tool-free conclusions plus recorded decisions/dead ends from the top
+  1-2 matching slices to the Turn-4 primer as unverified hypotheses
+  (≤4k tokens). Never added to the verbatim tail.
+
+## Install
+
+Requires Node `>=22.19` and Pi coding agent `^1.7.0`.
+
+```bash
+npm install pi-graft
+# retcon is a file:../../retcon dependency during local development; keep ../../retcon in place (see docs/deployment.md for publishing)
+```
+
+```json
+{
+  "extensions": ["pi-graft"]
+}
+```
+
+`pi-graft/ledger` and `pi-graft/splice` subpaths were removed in 0.2.0; use
+`extract.enabled` / `splice.enabled` instead.
+
+### `remember` Fact-Plugin
+
+`remember_plugin.py` (stdlib only) mirrors `pi-graft.v1` entries into
+`graft_deltas` / `graft_items` tables plus `leads` and `checkpoint_hints`.
+
+Register via any one of:
+
+```bash
+export REMEMBER_PLUGINS='[{"name":"pi-graft","custom_types":["pi-graft.v1"],"command":["python3","~/.pi/agent/extensions/pi-graft/remember_plugin.py"],"tables":["graft_deltas","graft_items"]}]'
+```
+
+```bash
+remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v1"],"command":["python3","~/.pi/agent/extensions/pi-graft/remember_plugin.py"]}' query "SELECT * FROM graft_items LIMIT 5"
+```
+
+```json
+{
+  "plugins": [
+    {
+      "name": "pi-graft",
+      "custom_types": ["pi-graft.v1"],
+      "command": ["python3", "~/.pi/agent/extensions/pi-graft/remember_plugin.py"]
+    }
+  ]
+}
+```
+
+`schemas/pi-graft-entry.v1.json` is the wire SSOT for both TypeScript and Python.
+
+> **XDG note:** `remember` today reads plugins from `$REMEMBER_PLUGINS`,
+> `--plugin`, and `settings.json` inside the skill repo. Until the 8-line
+> `configured_plugins()` XDG lookup lands (`$XDG_CONFIG_HOME/remember/plugins.json`,
+> default `~/.config/remember/plugins.json`), registering here edits tracked
+> skill files. Prefer `$REMEMBER_PLUGINS` so enabling/removing `pi-graft` never
+> dirties `~/.agents/skills/remember`.
+
+## Config: `pi-graft.json`
+
+`~/.pi/agent/pi-graft.json` (global), then `.pi/pi-graft.json` (trusted
+project), then env. Missing file: defaults. Invalid value: throws (notified).
+
+```json
+{
+  "extract": {
+    "enabled": true,
+    "maxTokens": 2048,
+    "idleThresholdPercent": 10,
+    "midSessionThresholdPercent": 45,
+    "minNewRounds": 2,
+    "notifyOnExtract": false
+  },
+  "splice": {
+    "enabled": true,
+    "model": { "provider": "commandcode", "id": "deepseek/deepseek-v4.1-flash" },
+    "idleThresholdPercent": 20,
+    "midSessionThresholdPercent": 70,
+    "minRoundsSinceFork": 2,
+    "shrinkageRatio": 0.85,
+    "suppressedBypassTokens": 8000,
+    "idleTailRounds": 4,
+    "midSessionTailRounds": 4,
+    "maxTailTokens": 16000,
+    "maxLineageDepth": 16,
+    "maxRecoveredTokens": 4000,
+    "rememberTimeoutMs": 8000,
+    "defaultProvider": "commandcode",
+    "defaultModel": "deepseek/deepseek-v4.1-flash",
+    "compactTakeover": "ledger",
+    "compactMaxUncoveredRounds": 8
+  }
+}
+```
+
+- `extract` thresholds sit below `splice` ones: record-only checkpoints land
+  before a fork or overflow needs them.
+- Extraction always uses the **session** model/thinking (cache key). No
+  extraction model override.
+- `compactTakeover: "ledger"`: `session_before_compact` returns a ledger
+  summary with Pi's `firstKeptEntryId`. Ledger behind → one cache-warm
+  extraction first (not on overflow). Overflow uses the latest entry; none →
+  native. `"native"` leaves Pi's summarizer alone.
+- Splice (fork target) model: `splice.model` > session model (`/model`) > Pi
+  `defaultProvider`/`defaultModel` > builtin.
+- Env: `PI_GRAFT_EXTRACT_ENABLED`, `PI_GRAFT_SPLICE_ENABLED`.
+- Auth: Pi's own (`auth.json` / `/login`).
+
+### Deprecated (accepted, warned once)
+
+- `ledger` block → remapped onto `extract` (`enabled`, `maxTokens`,
+  `notifyOnAnnotate`→`notifyOnExtract`); `model`, `thinkingLevel`,
+  `tokenDeltaThreshold`, `roundDeltaThreshold`, `maxDistilledChars` ignored.
+- `splice.flushLedgerBeforeSplice`, `splice.ledgerFlushTimeoutMs`: ignored.
+- `PI_GRAFT_LEDGER_ENABLED` (+ `PI_REEL_*`/`PI_LEDGER_*`) → `extract.enabled`;
+  `*_LEDGER_PROVIDER`/`*_LEDGER_MODEL` ignored.
+- `pi-graft:flush` / `pi-reel:flush` / `pi-ledger:flush` events: gone.
+
+### pi-reel compatibility
+
+`pi-reel.v1` entries still read; `pi-reel.json` loaded when `pi-graft.json`
+absent; `/reel` aliases `/graft`.
+
+## Commands
+
+- `/graft` (alias `/reel`) — latest `pi-graft.v1`: goal, next step, counts,
+  uncovered rounds.
+- `/annotate [--force]` — record a checkpoint now; reports cache-hit %.
+- `/splice [focus]` (alias `/fork-compact`) — record → compile → switch now.
+- `/splice --dry [focus]` — compile + report, delete fork, no switch.
+- `/splice --auto` — internal dispatch target (<60s TTL); stray text swallowed.
+
+## Triggers
+
+| Event | Action |
+| --- | --- |
+| `agent_settled` | ≥ `splice.idleThresholdPercent` → splice; else ≥ `extract.idleThresholdPercent` + `minNewRounds` → record-only |
+| `turn_end` | ≥ `splice.midSessionThresholdPercent` → stop run, splice, resume; else ≥ `extract.midSessionThresholdPercent` → record-only once per 10% band |
+| `session_shutdown` | record (≤3s) + write-only fork for `pi --continue` |
+| `session_before_compact` | refresh (non-overflow) + ledger summary |
+| `context_with_system` | observe only: snapshot of the transcript as sent (prefix anchor) |
+
+Guards: no extraction while a tool call is unresolved, no headroom
+(`tokens + prompt + maxTokens ≥ window`), or nothing new. Forks get a
+`pi-graft.v1` seed at their last message, so post-fork records cover only new
+work.
+
+## Tail-overflow limitation
+
+`retcon` owns tail budgeting (`maxTailTokens`). Tail dropped to empty → warn
+once, fork without it. Split giant autonomous runs with user turns.
+
+## Checks
+
+```bash
+npm run check   # typecheck + arch boundaries + context + tests
+```
+
+`src/extract.ts` stays retcon-free (INV-GRAFT-006, `npm run arch`).
+
+`npm run arch` enforces INV-GRAFT-002 (evals isolation), INV-GRAFT-005
+(leaf purity), and INV-GRAFT-006 (extract retcon-free), exiting 1 on
+violation; it runs on demand (no CI) via `npm run arch` → `lint` → `check`.
+INV-GRAFT-003 (fail-open) and INV-GRAFT-004 (wire alignment) stay advisory
+via unit/contract tests.
+
+## Debugging cache parity
+
+- `PI_GRAFT_DEBUG=1`: one `[pi-graft] extract {usage, coldRisk}` line per
+  extraction on stderr (`pi -p` drops UI notices).
+- `PI_GRAFT_DEBUG_DIR=<dir>`: dump main + extraction provider payloads to
+  diff. The extraction body must start with the main body's `messages`.
+- DeepSeek (commandcode): caches in 512-token blocks. The first request past
+  a new assistant reply misses, for Pi's own turns too. See
+  `.agents/artifacts/cache-check.md`.
+
+## Live-Pi runbook
+
+1. `/annotate` after a few turns: notice shows `cache ≥90%`.
+2. `/splice --dry` at ~50% usage: tokens + model reported; no switch.
+3. `/compact`: `pi-graft: ledger compaction` notice.
+4. Mid-session (`splice.midSessionThresholdPercent: 1`): run stops, forks,
+   resumes; no literal `/splice --auto` reaches the model.
+5. Signed-boundary model (Claude/Gemini): no signature/alternation errors.
+6. Overflow with no entry → native compaction; with entry → ledger summary.
