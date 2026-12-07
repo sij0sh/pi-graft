@@ -33,7 +33,7 @@ FAIL. Multi-turn `--session-id` reuse and the live expectations below have
 
 ```sh
 npm run eval                 # run all scenarios (offline-safe; model-gated ones SKIP)
-npm run eval -- --filter ledger   # only scenarios whose name contains "ledger"
+npm run eval -- --filter extract  # only scenarios whose name contains "extract"
 npm run eval:live             # full runs with your logged-in model (may cost API calls)
 node evals/run.mjs --list     # list scenarios, no runs
 node evals/run.mjs --validate # validate scenarios + probe pi, no runs (no credits)
@@ -52,10 +52,10 @@ One JSON file per scenario: `evals/scenario-<name>.json`.
 
 ```json
 {
-  "name": "ledger-annotation",
+  "name": "extract-annotation",
   "description": "what this proves",
   "requiresModel": true,
-  "config": { "ledger": { "enabled": true }, "splice": { "enabled": false } },
+  "config": { "extract": { "enabled": true }, "splice": { "enabled": false } },
   "prompts": ["first turn", "second turn", "/annotate --force"],
   "expect": [
     { "kind": "exitCode", "value": 0 },
@@ -69,7 +69,7 @@ One JSON file per scenario: `evals/scenario-<name>.json`.
 - `requiresModel`: when `true` and no model is available, the scenario is
   recorded as SKIP (offline default). All three starters set this: asserting
   on real session artifacts needs the real agent loop.
-- `config`: deep-merged over `{ ledger: { enabled: true }, splice: { enabled: true } }`
+- `config`: deep-merged over `{ extract: { enabled: true }, splice: { enabled: true } }`
   and written as `<tmp-agent-dir>/pi-graft.json` before the run.
 - `prompts`: executed in order as separate `pi -p` invocations sharing one
   `--session-id`, so later prompts continue the same session.
@@ -98,7 +98,7 @@ pi version, model, git sha), `transcript.md`, and copies of the session
 | scenario | proves (live) |
 | --- | --- |
 | `graft-status-empty` | `/graft` on a fresh session reports pi-graft state and writes no `pi-graft.v1` entry |
-| `ledger-annotation` | two turns + `/annotate --force` appends a `pi-graft.v1` custom entry to the session file |
+| `extract-annotation` | two turns + `/annotate --force` records (cache-warm) a `pi-graft.v1` custom entry to the session file |
 | `splice-manual` | `/splice` after a seeded turn exits cleanly with the session intact (fork mention is a soft assertion) |
 
 All assert on **session-file artifacts** (`customType: "pi-graft.v1"` lines in

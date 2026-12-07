@@ -3,7 +3,7 @@
   "description": "Run /graft on a fresh session: reports empty state and writes no annotation.",
   "requiresModel": true,
   "config": {
-    "ledger": { "enabled": true },
+    "extract": { "enabled": true },
     "splice": { "enabled": true }
   },
   "prompts": ["/graft"],

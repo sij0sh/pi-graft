@@ -4,12 +4,12 @@
 CON-ARCH-001:
   category: operational
   owner: repo-maintainer
-  applies_to: [src/ledger/**]
-  rule: src/ledger must never import retcon or src/splice so pi-graft/ledger remains independently loadable
+  applies_to: [src/extract.ts]
+  rule: src/extract.ts must never import retcon, src/assemble.ts or src/compact.ts so extraction always runs on the unmodified live prefix
   verify: npm run arch
-  invariants: [INV-GRAFT-001]
+  invariants: [INV-GRAFT-006]
   permanent: true
-  justification: Independent ./ledger subpath export is a core package contract
+  justification: Cache-warm extraction loses every KV-cache hit if retcon rewrites history first
 
 CON-ARCH-002:
   category: operational

@@ -3,7 +3,7 @@
   "description": "Seed a short conversation, then run manual /splice: must exit cleanly without corrupting the session.",
   "requiresModel": true,
   "config": {
-    "ledger": { "enabled": true },
+    "extract": { "enabled": true },
     "splice": { "enabled": true }
   },
   "prompts": [

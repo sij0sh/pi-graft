@@ -9,11 +9,26 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { AUTO_PENDING_TTL_MS, createSpliceExtension, resolveSpliceModel } from "../src/splice/index.ts";
-import { checkPreconditions, nextSuppressionFloor, passesShrinkage } from "../src/splice/guards.ts";
-import { lastMessageEntryId } from "../src/shared/flush.ts";
-import { defaultConfig } from "../src/shared/config.ts";
-import { AUTO_DISPATCH_FALLBACK_NOTICE, canDispatchCommand } from "../src/splice/switch.ts";
+import { AUTO_PENDING_TTL_MS, createGraftExtension, resolveSpliceModel, type GraftDependencies } from "../src/index.ts";
+import { checkPreconditions, nextSuppressionFloor, passesShrinkage } from "../src/guards.ts";
+import { lastMessageEntryId } from "../src/lineage.ts";
+import { defaultConfig, type SpliceConfig } from "../src/config.ts";
+
+/** Splice-focused harness: extraction disabled, splice config injected. */
+function createSpliceExtension(
+  deps: Omit<GraftDependencies, "loadConfig"> & { loadConfig: () => Promise<SpliceConfig> },
+) {
+  const { loadConfig, ...rest } = deps;
+  return createGraftExtension({
+    ...rest,
+    loadConfig: async () => ({
+      ...defaultConfig(),
+      extract: { ...defaultConfig().extract, enabled: false },
+      splice: await loadConfig(),
+    }),
+  });
+}
+import { AUTO_DISPATCH_FALLBACK_NOTICE, canDispatchCommand } from "../src/switch.ts";
 
 function msg(id: string, role: string): SessionEntry {
   return {
@@ -111,12 +126,12 @@ describe("splice guards", () => {
 
 describe("splice wiring flags", () => {
   it("assemble passes refreshTailReads:true", () => {
-    const src = readFileSync(new URL("../src/splice/assemble.ts", import.meta.url), "utf8");
+    const src = readFileSync(new URL("../src/assemble.ts", import.meta.url), "utf8");
     assert.match(src, /refreshTailReads:\s*true/);
   });
 
   it("remember passes --include-pitfalls", () => {
-    const src = readFileSync(new URL("../src/splice/remember.ts", import.meta.url), "utf8");
+    const src = readFileSync(new URL("../src/remember.ts", import.meta.url), "utf8");
     assert.match(src, /--include-pitfalls/);
   });
 });
@@ -364,7 +379,7 @@ describe("splice extension", () => {
 
   it("input guard swallows a stray /splice --auto with a structured result", async () => {
     const host = fakeSpliceHost();
-    createSpliceExtension({ loadConfig: async () => defaultConfig().splice } as never)(host.pi);
+    createSpliceExtension({ loadConfig: async () => defaultConfig().splice })(host.pi);
     const [guard] = host.handlers.get("input") ?? [];
     assert.ok(guard);
     assert.deepEqual(await guard({ type: "input", text: "/splice --auto", source: "extension" }, host.ctx), { action: "handled" });
@@ -378,7 +393,7 @@ describe("splice extension", () => {
     let compiles = 0;
     let switched = 0;
     const ext = createSpliceExtension({
-      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1, flushLedgerBeforeSplice: false }),
+      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1 }),
       compile: (async () => {
         compiles += 1;
         return fakeResult();
@@ -409,7 +424,7 @@ describe("splice extension", () => {
     let clock = 1_000;
     const ext = createSpliceExtension({
       now: () => clock,
-      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1, flushLedgerBeforeSplice: false }),
+      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1 }),
       compile: (async () => {
         compiles += 1;
         return fakeResult();
@@ -446,7 +461,7 @@ describe("splice extension", () => {
       getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 80 }),
     } as unknown as ExtensionCommandContext;
     const ext = createSpliceExtension({
-      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1, flushLedgerBeforeSplice: false }),
+      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1 }),
       // No shrinkage -> fork discarded -> run must resume on the current session.
       compile: (async () => fakeResult(join(mkdtempSync(join(tmpdir(), "pg-")), "f.jsonl"), 99_000)) as never,
       switchToFork: (async () => true) as never,
@@ -474,7 +489,7 @@ describe("splice extension", () => {
     let switched = 0;
     let hint: string | undefined;
     const ext = createSpliceExtension({
-      loadConfig: async () => ({ ...defaultConfig().splice, flushLedgerBeforeSplice: false }),
+      loadConfig: async () => ({ ...defaultConfig().splice }),
       compile: (async (input: { userHint?: string }) => {
         hint = input.userHint;
         return fakeResult(fork, 42);
@@ -494,7 +509,7 @@ describe("splice extension", () => {
 
   it("registers a session_before_compact takeover", () => {
     const host = fakeSpliceHost();
-    createSpliceExtension({ loadConfig: async () => defaultConfig().splice } as never)(host.pi);
+    createSpliceExtension({ loadConfig: async () => defaultConfig().splice })(host.pi);
     assert.equal((host.handlers.get("session_before_compact") ?? []).length, 1);
   });
 });

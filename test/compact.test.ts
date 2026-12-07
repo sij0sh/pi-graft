@@ -4,18 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { buildLedgerCompaction, handleBeforeCompact } from "../src/splice/compact.ts";
-import { buildGoalBlock, renderLedgerSummary } from "../src/splice/render.ts";
-import { seedFork } from "../src/splice/assemble.ts";
-import { findDeltaWindow } from "../src/ledger/distill.ts";
-import { defaultConfig } from "../src/shared/config.ts";
+import { buildLedgerCompaction, handleBeforeCompact } from "../src/compact.ts";
+import { buildGoalBlock, renderLedgerSummary } from "../src/render.ts";
+import { seedFork } from "../src/assemble.ts";
+import { uncoveredWindow } from "../src/lineage.ts";
+import { defaultConfig } from "../src/config.ts";
 import {
   ENTRY_CUSTOM_TYPE,
   SEED_PRODUCER,
   findLatestEntry,
   reduceGraftEntries,
   type GraftEntryV1,
-} from "../src/shared/schema.ts";
+} from "../src/schema.ts";
 
 function msg(id: string, role: string, ts = "2026-12-03T10:00:00Z"): SessionEntry {
   return {
@@ -125,7 +125,7 @@ describe("session_before_compact ledger takeover", () => {
   it("ledger delta window tolerates a native CompactionEntry on the branch", () => {
     const compaction = { type: "compaction", id: "c1", parentId: null, timestamp: "2026-12-03T10:00:02Z", summary: "s", firstKeptEntryId: "a1", tokensBefore: 1 } as unknown as SessionEntry;
     const branch = [msg("u1", "user"), msg("a1", "assistant"), graft("g1", data()), compaction, msg("u2", "user")];
-    const win = findDeltaWindow(branch, findLatestEntry(branch));
+    const win = uncoveredWindow(branch, findLatestEntry(branch));
     assert.deepEqual(win.entries.map((e) => e.id), ["c1", "u2"]);
   });
 });
@@ -163,7 +163,7 @@ describe("fork seeding", () => {
     assert.equal(latest.data.has_human_turn, false);
     assert.equal(latest.data.rolling_state.goal, "ship feature");
     assert.equal(reopened.getSessionName(), "my session");
-    const win = findDeltaWindow(branch, latest);
+    const win = uncoveredWindow(branch, latest);
     assert.equal(win.entries.filter((e) => e.type === "message").length, 0);
   });
 

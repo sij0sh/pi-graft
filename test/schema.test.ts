@@ -12,7 +12,7 @@ import {
   type GraftDeltaFields,
   type GraftEntryV1,
   type ReducedGraft,
-} from "../src/shared/schema.ts";
+} from "../src/schema.ts";
 
 function baseEntry(overrides: Partial<GraftEntryV1> = {}): GraftEntryV1 {
   return {

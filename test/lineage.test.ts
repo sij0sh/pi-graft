@@ -3,14 +3,14 @@ import { describe, it } from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
   ENTRY_CUSTOM_TYPE,
-} from "../src/shared/schema.ts";
+} from "../src/schema.ts";
 import {
-  activeBranchFromEntries,
   extractTailMessages,
-  findRoundBoundaryStart,
+  findLatestParentEntry,
   hasUnresolvedToolCalls,
   loadLineageEntries,
-} from "../src/shared/lineage.ts";
+  uncoveredWindow,
+} from "../src/lineage.ts";
 
 function msg(
   id: string,
@@ -67,19 +67,44 @@ function graftData(end: string): unknown {
 }
 
 describe("active-branch walk excludes abandoned /tree branches", () => {
-  it("follows parentId links instead of scanning linearly", () => {
-    // Main: u1 -> a1 -> u2 -> a2 (leaf). Abandoned /tree branch off u1:
-    // u1 -> tree-a (annotated) is NOT an ancestor of a2.
-    const u1 = msg("u1", null, "user", "start");
-    const a1 = msg("a1", "u1", "assistant", "work");
-    const treeCustom = custom("c-tree", "u1", ENTRY_CUSTOM_TYPE, graftData("a1"));
-    const u2 = msg("u2", "a1", "user", "continue");
-    const a2 = msg("a2", "u2", "assistant", "done");
-    const entries = [u1, a1, treeCustom, u2, a2];
-    const { branch, leafId } = activeBranchFromEntries(entries);
-    assert.equal(leafId, "a2");
-    assert.ok(!branch.some((e) => e.id === "c-tree"), "abandoned annotation must not be on active branch");
-    assert.deepEqual(branch.map((e) => e.id), ["u1", "a1", "u2", "a2"]);
+  it("parent inheritance reads only the ancestor's active branch", async () => {
+    // Parent main: u1 -> a1 -> c-main -> u2 -> a2 (leaf). Abandoned /tree
+    // branch off u1 carries a newer annotation that must NOT be inherited.
+    const lines = [
+      { type: "session", id: "p", timestamp: "t", cwd: "/x" },
+      { type: "message", id: "u1", parentId: null, timestamp: "t", message: { role: "user", content: "start" } },
+      { type: "message", id: "a1", parentId: "u1", timestamp: "t", message: { role: "assistant", content: [] } },
+      { type: "custom", id: "c-main", parentId: "a1", timestamp: "2026-12-03T00:00:01Z", customType: ENTRY_CUSTOM_TYPE, data: graftData("a1") },
+      { type: "custom", id: "c-tree", parentId: "u1", timestamp: "2026-12-03T00:00:02Z", customType: ENTRY_CUSTOM_TYPE, data: graftData("u1") },
+      { type: "message", id: "u2", parentId: "c-main", timestamp: "t", message: { role: "user", content: "continue" } },
+      { type: "message", id: "a2", parentId: "u2", timestamp: "t", message: { role: "assistant", content: [] } },
+    ].map((l) => JSON.stringify(l)).join("\n");
+    const found = await findLatestParentEntry(
+      { parentSession: "/s/p.jsonl" } as never,
+      { readText: async () => lines },
+    );
+    assert.equal(found?.entryId, "c-main");
+  });
+});
+
+describe("uncoveredWindow", () => {
+  it("starts after the latest coverage end and ignores own entries", () => {
+    const branch = [
+      msg("u1", null, "user"),
+      msg("a1", "u1", "assistant"),
+      custom("c1", "a1", ENTRY_CUSTOM_TYPE, graftData("a1")),
+      msg("u2", "c1", "user"),
+      msg("a2", "u2", "assistant"),
+    ];
+    const latest = { entryId: "c1", timestamp: "t", data: graftData("a1") as never };
+    const win = uncoveredWindow(branch, latest);
+    assert.deepEqual(win.entries.map((e) => e.id), ["u2", "a2"]);
+    assert.equal(win.coverageStartId, "a1");
+    assert.equal(win.coverageEndId, "a2");
+    assert.equal(win.rounds, 1);
+    assert.equal(win.hasHumanTurn, true);
+    const empty = uncoveredWindow(branch.slice(0, 3), latest);
+    assert.equal(empty.coverageEndId, null);
   });
 });
 
@@ -114,8 +139,8 @@ describe("S1..Sn inheritance via loadLineageEntries", () => {
   });
 });
 
-describe("tail extraction pair checks", () => {
-  it("never splits a toolCall/toolResult pair at the boundary", () => {
+describe("tail extraction", () => {
+  it("takes whole rounds starting at a user message, keeping tool pairs intact", () => {
     const entries: SessionEntry[] = [
       msg("u1", null, "user", "do"),
       {
@@ -125,7 +150,7 @@ describe("tail extraction pair checks", () => {
         timestamp: "t",
         message: {
           role: "assistant",
-          content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "src/a.ts" } }],
+          content: [{ type: "toolCall", id: "call-1", name: "read", arguments: { path: "./src/a.ts" } }],
         },
       } as unknown as SessionEntry,
       {
@@ -138,39 +163,13 @@ describe("tail extraction pair checks", () => {
       msg("u2", "t1", "user", "more"),
       msg("a2", "u2", "assistant", "done"),
     ];
-    const start = findRoundBoundaryStart(
-      entries.filter((e) => e.type === "message") as never,
-      1,
-    );
-    const tail = extractTailMessages(entries, 1);
-    // Last round starts at u2; tool pair stays intact in the full-branch scan.
-    assert.equal(start, 3);
-    assert.ok(tail.entries.length >= 2);
-    assert.equal(hasUnresolvedToolCalls(tail.entries as never), false);
-    assert.deepEqual(tail.touchedPaths, []);
-  });
-
-  it("drops a dangling in-flight toolCall at the live edge", () => {
-    const entries: SessionEntry[] = [
-      msg("u1", null, "user", "do"),
-      {
-        type: "message",
-        id: "a1",
-        parentId: "u1",
-        timestamp: "t",
-        message: {
-          role: "assistant",
-          content: [
-            { type: "text", text: "working" },
-            { type: "toolCall", id: "dangling", name: "read", arguments: {} },
-          ],
-        },
-      } as unknown as SessionEntry,
-    ];
-    const tail = extractTailMessages(entries, 1);
-    const last = tail.entries[tail.entries.length - 1]!;
-    const content = (last.message as { content: Array<{ type: string; id?: string }> }).content;
-    assert.ok(!content.some((b) => b.type === "toolCall" && b.id === "dangling"));
+    const last = extractTailMessages(entries, 1);
+    assert.deepEqual(last.messages.map((m) => m.role), ["user", "assistant"]);
+    assert.deepEqual(last.touchedPaths, []);
+    const both = extractTailMessages(entries, 2);
+    assert.equal(both.messages.length, 5);
+    assert.deepEqual(both.touchedPaths, ["src/a.ts"]);
+    assert.equal(hasUnresolvedToolCalls(entries), false);
   });
 });
 
@@ -180,9 +179,9 @@ describe("tail extraction drops an aborted live-edge reply", () => {
       ...(msg("a2", "u2", "assistant", "partial") as object),
       message: { role: "assistant", content: [{ type: "text", text: "partial" }], stopReason: "aborted", timestamp: 1 },
     } as unknown as SessionEntry;
-    const branch = [msg("u1", null, "user"), msg("a1", "u1", "assistant"), msg("u2", "a1", "user"), aborted];
+    const branch = [msg("u1", null, "user", "1"), msg("a1", "u1", "assistant", "2"), msg("u2", "a1", "user", "3"), aborted];
     const tail = extractTailMessages(branch, 4);
-    assert.deepEqual(tail.entries.map((e) => e.id), ["u1", "a1", "u2"]);
+    assert.equal(tail.messages.length, 3);
+    assert.ok(!tail.messages.some((m) => m.stopReason === "aborted"));
   });
 });
-

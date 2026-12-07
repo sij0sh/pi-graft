@@ -16,7 +16,7 @@ pi-coding-agent-host:
 
 retcon-compiler:
   kind: host
-  purpose: Local fork-compaction compiler (retcon.compileSession) invoked by splice to assemble fresh Pi session forks
+  purpose: Local fork-compaction compiler (retcon.compileSession) invoked by the compile step to assemble fresh Pi session forks
   owner: repo-maintainer
   protocol: local-esm-package
   failure_mode: fail-closed
@@ -36,7 +36,7 @@ remember-checkpoint-cli:
 
 git-cli:
   kind: host
-  purpose: Local git executable invoked by ledger and splice to capture git HEAD and dirty file paths
+  purpose: Local git executable invoked by the record and compile steps to capture git HEAD and dirty file paths
   owner: repo-maintainer
   protocol: subprocess-stdio
   failure_mode: fail-open

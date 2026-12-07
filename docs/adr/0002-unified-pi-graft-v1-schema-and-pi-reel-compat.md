@@ -9,8 +9,8 @@ Following the merge and rename from `pi-reel` (`pi-ledger` + `pi-splice`) to `pi
 
 ## Decision
 
-- Define `schemas/pi-graft-entry.v1.json` as the wire single source of truth (`pi-graft.v1`) consumed by `src/shared/schema.ts` and `remember_plugin.py`.
-- Emit only `pi-graft.v1` custom entries going forward, while accepting legacy `pi-reel.v1` entries on read in `src/shared/schema.ts`, `src/shared/lineage.ts`, and `remember_plugin.py`.
+- Define `schemas/pi-graft-entry.v1.json` as the wire single source of truth (`pi-graft.v1`) consumed by `src/schema.ts` and `remember_plugin.py`.
+- Emit only `pi-graft.v1` custom entries going forward, while accepting legacy `pi-reel.v1` entries on read in `src/schema.ts`, `src/lineage.ts`, and `remember_plugin.py`.
 - Retain read-side fallbacks for `pi-reel.json` config files, `PI_REEL_*` / `PI_LEDGER_*` env vars, the `/reel` command alias, and `pi-reel:flush` / `pi-ledger:flush` events.
 
 ## Consequences

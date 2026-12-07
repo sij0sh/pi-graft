@@ -1,9 +1,9 @@
 {
-  "name": "ledger-annotation",
-  "description": "Two short conversational turns, then /annotate --force appends a pi-graft.v1 entry to the session file.",
+  "name": "extract-annotation",
+  "description": "Two short conversational turns, then /annotate --force records a cache-warm pi-graft.v1 entry to the session file.",
   "requiresModel": true,
   "config": {
-    "ledger": { "enabled": true },
+    "extract": { "enabled": true },
     "splice": { "enabled": false }
   },
   "prompts": [

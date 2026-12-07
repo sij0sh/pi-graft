@@ -1,6 +1,6 @@
 # Packaging and Publishing (`pi-graft`)
 
-`pi-graft` is distributed as an npm package and GitHub repository consumed directly as a Pi coding-agent extension (`pi.extensions: ["./src/index.ts"]` plus `./ledger`, `./splice`, and `./schema` subpath exports). No build/transpile step is required before publishing; Node `>=22.19` and Pi `^1.7.0` execute the TypeScript files directly.
+`pi-graft` is distributed as an npm package and GitHub repository consumed directly as a Pi coding-agent extension (`pi.extensions: ["./src/index.ts"]` plus the `./schema` subpath export). No build/transpile step is required before publishing; Node `>=22.19` and Pi `^1.7.0` execute the TypeScript files directly.
 
 ## Prerequisites
 
@@ -50,4 +50,4 @@ Before tagging a public release, verify against a live credentialed Pi session (
    git push origin main --follow-tags
    ```
 4. **Verify consumer install:**
-   In a clean directory with Pi installed, test `npm install pi-graft`, load `"pi-graft"`, `"pi-graft/ledger"`, and `"pi-graft/splice"` in Pi, and verify `README.md` install commands match current behavior.
+   In a clean directory with Pi installed, test `npm install pi-graft`, load `"pi-graft"` in Pi, and verify `README.md` install commands match current behavior.

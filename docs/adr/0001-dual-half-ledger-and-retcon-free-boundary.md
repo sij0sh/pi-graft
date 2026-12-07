@@ -1,6 +1,6 @@
 # 0001. Dual-Half Ledger/Splice Split and Retcon-Free Ledger Boundary
 
-- Status: accepted (retroactive)
+- Status: superseded by [0005](0005-unified-extract-record-compile-pipeline.md)
 - Date: 2026-12-07
 
 ## Context

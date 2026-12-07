@@ -1,15 +1,13 @@
 version: 1
 invariants:
   - id: INV-GRAFT-001
-    status: active
+    status: retired
     severity: critical
     enforcement: advisory
     verification: unit
     statement: "src/ledger must never import retcon or src/splice, and src/splice must never import src/ledger."
-    rationale: "Keeps ./ledger and ./splice independently loadable and restricts retcon coupling to splice."
-    code_paths:
-      - "src/ledger/**"
-      - "src/splice/**"
+    rationale: "Retired in 0.2.0 (ADR 0005): ledger and splice merged into one extract -> record -> compile -> switch pipeline."
+    code_paths: []
 
   - id: INV-GRAFT-002
     status: active
@@ -31,10 +29,7 @@ invariants:
     statement: "Lifecycle hooks, config loading, and remember checkpoint enrichment fail open without crashing Pi."
     rationale: "Extension failures or missing optional tools must never block or corrupt an active Pi session."
     code_paths:
-      - "src/index.ts"
-      - "src/ledger/**"
-      - "src/splice/**"
-      - "src/shared/**"
+      - "src/**"
 
   - id: INV-GRAFT-004
     status: active
@@ -45,7 +40,7 @@ invariants:
     rationale: "TypeScript extension and Python remember plugin share the same session entry schema."
     code_paths:
       - "schemas/**"
-      - "src/shared/schema.ts"
+      - "src/schema.ts"
       - "remember_plugin.py"
 
   - id: INV-GRAFT-005
@@ -53,7 +48,21 @@ invariants:
     severity: standard
     enforcement: advisory
     verification: unit
-    statement: "src/shared/ must never import src/ledger/, src/splice/, or retcon."
-    rationale: "Shared config, flush, lineage, and schema primitives remain a clean leaf layer."
+    statement: "Leaf modules src/schema.ts, src/config.ts, src/normalize.ts and src/git.ts must never import retcon or pipeline modules."
+    rationale: "Schema, config and probes stay a clean leaf layer shared by every pipeline step."
     code_paths:
-      - "src/shared/**"
+      - "src/schema.ts"
+      - "src/config.ts"
+      - "src/normalize.ts"
+      - "src/git.ts"
+
+  - id: INV-GRAFT-006
+    status: active
+    severity: critical
+    enforcement: advisory
+    verification: unit
+    statement: "src/extract.ts must never import retcon, src/assemble.ts or src/compact.ts; extraction always completes before compilation."
+    rationale: "Cache-warm extraction must run on the unmodified live prefix; any retcon rewrite (pruning, rebasing, synthetic turns) before it drops KV-cache hits to 0%."
+    code_paths:
+      - "src/extract.ts"
+      - "src/index.ts"

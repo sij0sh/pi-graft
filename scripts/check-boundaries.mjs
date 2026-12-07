@@ -14,25 +14,39 @@ const SKIP_DIRS = new Set(["node_modules", ".git", "results"]);
 
 const BOUNDARY_RULES = [
   {
-    id: "INV-GRAFT-001",
-    fromPrefix: "src/ledger/",
+    id: "INV-GRAFT-005",
+    fromPrefix: "src/schema.ts",
     forbidPkg: ["retcon"],
-    forbidPrefixes: ["src/splice/"],
-    message: "src/ledger must never import retcon or src/splice",
-  },
-  {
-    id: "INV-GRAFT-001",
-    fromPrefix: "src/splice/",
-    forbidPkg: [],
-    forbidPrefixes: ["src/ledger/"],
-    message: "src/splice must never import src/ledger",
+    forbidPrefixes: ["src/index.ts", "src/extract.ts", "src/assemble.ts", "src/compact.ts", "src/switch.ts", "src/guards.ts", "src/render.ts", "src/remember.ts", "src/lineage.ts"],
+    message: "leaf modules (schema, config, normalize, git) must not import retcon or pipeline modules",
   },
   {
     id: "INV-GRAFT-005",
-    fromPrefix: "src/shared/",
+    fromPrefix: "src/config.ts",
     forbidPkg: ["retcon"],
-    forbidPrefixes: ["src/ledger/", "src/splice/"],
-    message: "src/shared must remain independent of src/ledger, src/splice, and retcon",
+    forbidPrefixes: ["src/index.ts", "src/extract.ts", "src/assemble.ts", "src/compact.ts", "src/switch.ts", "src/guards.ts", "src/render.ts", "src/remember.ts", "src/lineage.ts"],
+    message: "leaf modules (schema, config, normalize, git) must not import retcon or pipeline modules",
+  },
+  {
+    id: "INV-GRAFT-005",
+    fromPrefix: "src/normalize.ts",
+    forbidPkg: ["retcon"],
+    forbidPrefixes: ["src/index.ts", "src/extract.ts", "src/assemble.ts", "src/compact.ts", "src/switch.ts", "src/guards.ts", "src/render.ts", "src/remember.ts", "src/lineage.ts"],
+    message: "leaf modules (schema, config, normalize, git) must not import retcon or pipeline modules",
+  },
+  {
+    id: "INV-GRAFT-005",
+    fromPrefix: "src/git.ts",
+    forbidPkg: ["retcon"],
+    forbidPrefixes: ["src/index.ts", "src/extract.ts", "src/assemble.ts", "src/compact.ts", "src/switch.ts", "src/guards.ts", "src/render.ts", "src/remember.ts", "src/lineage.ts"],
+    message: "leaf modules (schema, config, normalize, git) must not import retcon or pipeline modules",
+  },
+  {
+    id: "INV-GRAFT-006",
+    fromPrefix: "src/extract.ts",
+    forbidPkg: ["retcon"],
+    forbidPrefixes: ["src/assemble.ts", "src/compact.ts"],
+    message: "src/extract.ts must stay retcon-free: extraction runs on the unmodified live prefix, before compile",
   },
   {
     id: "INV-GRAFT-002",

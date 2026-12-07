@@ -9,19 +9,13 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { createLedgerExtension } from "../src/ledger/index.ts";
-import { createSpliceExtension } from "../src/splice/index.ts";
-import { defaultConfig } from "../src/shared/config.ts";
-import {
-  FLUSH_EVENT,
-  LEGACY_FLUSH_EVENTS,
-  lastMessageEntryId,
-  requestLedgerFlush,
-} from "../src/shared/flush.ts";
-import { ENTRY_CUSTOM_TYPE, isGraftEntryV1 } from "../src/shared/schema.ts";
+import { createGraftExtension, type GraftDependencies } from "../src/index.ts";
+import { defaultConfig } from "../src/config.ts";
+import { lastMessageEntryId } from "../src/lineage.ts";
+import { ENTRY_CUSTOM_TYPE, isGraftEntryV1 } from "../src/schema.ts";
 
 // ---------------------------------------------------------------------------
-// Shared fake Pi host: one event bus for BOTH reals (zero mocked handshakes).
+// Fake Pi host driving the REAL unified pipeline: extract -> record -> compile -> switch.
 // ---------------------------------------------------------------------------
 
 interface FakeHost {
@@ -108,6 +102,10 @@ function createFakeHost(): FakeHost {
     getHeader: () => null,
     getSessionFile: () => sessionFile,
     getSessionDir: () => sessionDir,
+    getSessionName: () => undefined,
+    buildSessionProjection: () => ({
+      messages: branch.filter((e) => e.type === "message").map((e) => (e as unknown as { message: unknown }).message),
+    }),
   };
 
   const ctx = {
@@ -142,9 +140,9 @@ function pushTurn(host: FakeHost, userId: string, userText: string, asstId: stri
   host.branch.push(textMsg(asstId, userId, "assistant", asstText));
 }
 
-function annotatorCompletion() {
+function annotatorCompletion(calls: string[] = []) {
   return {
-    complete: async () =>
+    complete: async () => (calls.push("extract"),
       ({
         role: "assistant",
         content: [
@@ -169,24 +167,23 @@ function annotatorCompletion() {
             }),
           },
         ],
-      }) as unknown,
+        stopReason: "stop",
+        usage: { input: 10, output: 10, cacheRead: 990, cacheWrite: 0 },
+      }) as unknown),
   };
 }
 
-function graftConfig(overrides: { ledgerEnabled?: boolean; spliceEnabled?: boolean } = {}) {
+function graftConfig(overrides: { extractEnabled?: boolean; spliceEnabled?: boolean } = {}) {
   const base = defaultConfig();
   return {
     ...base,
-    ledger: { ...base.ledger, enabled: overrides.ledgerEnabled ?? true },
-    splice: {
-      ...base.splice,
-      enabled: overrides.spliceEnabled ?? true,
-      minRoundsSinceFork: 1,
-      ledgerFlushTimeoutMs: 5000,
-      flushLedgerBeforeSplice: true,
-    },
+    extract: { ...base.extract, enabled: overrides.extractEnabled ?? true },
+    splice: { ...base.splice, enabled: overrides.spliceEnabled ?? true, minRoundsSinceFork: 1 },
   };
 }
+
+type Compile = NonNullable<GraftDependencies["compile"]>;
+type SwitchFork = NonNullable<GraftDependencies["switchToFork"]>;
 
 async function invokeSplice(host: FakeHost, args = ""): Promise<void> {
   const entry =
@@ -197,31 +194,25 @@ async function invokeSplice(host: FakeHost, args = ""): Promise<void> {
   await entry(args, host.cmdCtx);
 }
 
-describe("REAL ledger + REAL splice on one fake bus", () => {
-  it("flush handshake sync, ledger-before-compile, no message-leaf self-abort, fork + switch", async () => {
+describe("unified pipeline: extract -> record -> compile -> switch", () => {
+  it("records before compiling, compile sees the entry, no message-leaf self-abort, fork + switch", async () => {
     const host = createFakeHost();
     const compileCalls: Array<{ atAppends: number; branchLen: number }> = [];
     const switchCalls: string[] = [];
     let forkPath = "";
 
-    const ledgerExt = createLedgerExtension({
+    const ext = createGraftExtension({
       loadConfig: async () => graftConfig(),
-      createCompletion: annotatorCompletion,
-      gitRunner: async (args: string[]) => {
-        if (args[0] === "rev-parse") return "deadbeef1234567\n";
-        return "";
-      },
-    } as unknown as Parameters<typeof createLedgerExtension>[0]);
-
-    const spliceExt = createSpliceExtension({
-      loadConfig: async () => graftConfig(),
+      createCompletion: () => annotatorCompletion(host.order) as never,
+      gitRunner: async (args: string[]) => (args[0] === "rev-parse" ? "deadbeef1234567\n" : ""),
       compile: (async (input: unknown) => {
+        host.order.push("compile");
         compileCalls.push({ atAppends: host.appended.length, branchLen: host.branch.length });
         const live = (input as { branch?: SessionEntry[] } | undefined)?.branch ?? host.branch.slice();
         const graftEntries = live.filter(
           (e) => e.type === "custom" && (e as unknown as { customType: string }).customType === ENTRY_CUSTOM_TYPE,
         );
-        assert.ok(graftEntries.length >= 1, "compile must see the freshly flushed pi-graft.v1 entry");
+        assert.ok(graftEntries.length >= 1, "compile must see the freshly recorded pi-graft.v1 entry");
         const latest = graftEntries[graftEntries.length - 1]!;
         const payload = (latest as unknown as { data: unknown }).data;
         assert.equal(isGraftEntryV1(payload), true);
@@ -252,28 +243,15 @@ describe("REAL ledger + REAL splice on one fake bus", () => {
           gitRepo: false,
           tailAppended: 0,
           thinkingStripped: false,
+          tailGuard: { engaged: false, droppedToEmpty: false },
         };
-      }) as unknown as NonNullable<Parameters<typeof createSpliceExtension>[0]>["compile"],
+      }) as unknown as Compile,
       switchToFork: (async (_ctx: unknown, fork: string) => {
         switchCalls.push(fork);
         return true;
-      }) as unknown as NonNullable<Parameters<typeof createSpliceExtension>[0]>["switchToFork"],
-    } as unknown as Parameters<typeof createSpliceExtension>[0]);
-
-    ledgerExt(host.pi);
-    spliceExt(host.pi);
-
-    // Canonical flush handshake is synchronous.
-    const syncReq = { handled: false, done: () => {} };
-    (host.pi.events as { emit: (c: string, d: unknown) => void }).emit(FLUSH_EVENT, syncReq);
-    assert.equal((syncReq as { handled: boolean }).handled, true, "canonical pi-graft:flush handled sync");
-
-    // Legacy aliases still handled for mixed installs: each legacy event drives a handled flush.
-    for (const legacyEvent of LEGACY_FLUSH_EVENTS) {
-      const legacyReq = { handled: false, done: () => {} };
-      (host.pi.events as { emit: (c: string, d: unknown) => void }).emit(legacyEvent, legacyReq);
-      assert.equal((legacyReq as { handled: boolean }).handled, true, `legacy ${legacyEvent} alias handled`);
-    }
+      }) as unknown as SwitchFork,
+    });
+    ext(host.pi);
 
     // Two turns including a user correction.
     pushTurn(host, "u1", "Add validation to the API", "a1", "Added basic validation.");
@@ -286,13 +264,13 @@ describe("REAL ledger + REAL splice on one fake bus", () => {
 
     await invokeSplice(host, "harden api");
 
-    // Ledger appended pi-graft.v1 before compile ran.
-    assert.equal(host.appended.length, 1, "exactly one ledger append expected");
+    // extract -> record strictly before compile.
+    assert.deepEqual(host.order, ["extract", "append", "compile"]);
+    assert.equal(host.appended.length, 1, "exactly one record expected");
     assert.equal(host.appended[0]!.customType, ENTRY_CUSTOM_TYPE);
     assert.equal(isGraftEntryV1(host.appended[0]!.data), true);
     const payload = host.appended[0]!.data as { invariants: Array<{ statement: string; authority: string }> };
     assert.ok(payload.invariants.some((i) => /never mutate req\.body/i.test(i.statement)), "fresh invariant from correction");
-    assert.equal(host.order[0], "append", "append recorded before compile");
     assert.equal(compileCalls.length, 1);
     assert.equal(compileCalls[0]!.atAppends, 1, "compile saw the ledger append");
 
@@ -319,36 +297,41 @@ describe("REAL ledger + REAL splice on one fake bus", () => {
     // Prefix is a compacted goal block, not a verbatim copy of the tail.
     assert.doesNotMatch(firstUser.message.content.map((b) => b.text).join("\n"), /Added basic validation\./);
 
-    // requestLedgerFlush resolves (not unhandled) when ledger is on.
-    const status = await requestLedgerFlush(host.pi as ExtensionAPI, leafAfter ?? "x", 2000);
-    assert.ok(["appended", "up_to_date", "skipped"].includes(status), `flush status ok, got ${status}`);
   });
 
-  it("disabled ledger yields unhandled (0ms bail)", async () => {
+  it("disabled extraction still splices without calling a model", async () => {
     const host = createFakeHost();
-    const ledgerExt = createLedgerExtension({
-      loadConfig: async () => graftConfig({ ledgerEnabled: false }),
-      createCompletion: annotatorCompletion,
-      gitRunner: async () => "",
-    } as unknown as Parameters<typeof createLedgerExtension>[0]);
-    ledgerExt(host.pi);
-    for (const h of host.handlers.get("session_start") ?? []) await h({}, host.ctx);
-    await new Promise((r) => setTimeout(r, 10));
-    const status = await requestLedgerFlush(host.pi as ExtensionAPI, "leaf-1", 500);
-    assert.equal(status, "unhandled");
+    const calls: string[] = [];
+    let compiles = 0;
+    createGraftExtension({
+      loadConfig: async () => graftConfig({ extractEnabled: false }),
+      createCompletion: () => annotatorCompletion(calls) as never,
+      compile: (async () => {
+        compiles += 1;
+        const fork = join(host.sessionDir, "f2.jsonl");
+        writeFileSync(fork, "", "utf8");
+        return { fork, approxTokens: 1, messageCount: 0, files: [], gitRepo: false, tailAppended: 0, thinkingStripped: false, tailGuard: { engaged: false, droppedToEmpty: false } };
+      }) as unknown as Compile,
+      switchToFork: (async () => true) as unknown as SwitchFork,
+    })(host.pi);
+    pushTurn(host, "u1", "hi", "a1", "yo");
+    await invokeSplice(host);
+    assert.equal(calls.length, 0);
+    assert.equal(host.appended.length, 0);
+    assert.equal(compiles, 1);
   });
 
   it("disabled splice no-ops (no compile, no switch)", async () => {
     const host = createFakeHost();
     let compiles = 0;
-    const spliceExt = createSpliceExtension({
-      loadConfig: async () => graftConfig({ spliceEnabled: false }),
+    const spliceExt = createGraftExtension({
+      loadConfig: async () => graftConfig({ spliceEnabled: false, extractEnabled: false }),
       compile: (async () => {
         compiles += 1;
         return { fork: "/tmp/never.jsonl", approxTokens: 1, messageCount: 0, files: [], gitRepo: false, tailAppended: 0, thinkingStripped: false };
-      }) as unknown as NonNullable<Parameters<typeof createSpliceExtension>[0]>["compile"],
-      switchToFork: (async () => true) as unknown as NonNullable<Parameters<typeof createSpliceExtension>[0]>["switchToFork"],
-    } as unknown as Parameters<typeof createSpliceExtension>[0]);
+      }) as unknown as Compile,
+      switchToFork: (async () => true) as unknown as SwitchFork,
+    });
     spliceExt(host.pi);
     pushTurn(host, "u1", "hi", "a1", "yo");
     const entry = host.commands.get("splice") ?? host.commands.get("fork-compact");
@@ -359,7 +342,7 @@ describe("REAL ledger + REAL splice on one fake bus", () => {
     assert.equal(compiles, 0);
   });
 
-  it("manifest exposes dual entrypoints, schema, and retcon dep", async () => {
+  it("manifest exposes one entrypoint, the schema, and the retcon dep", async () => {
     const raw = readFileSync(new URL("../package.json", import.meta.url), "utf8");
     const pkg = JSON.parse(raw) as {
       name: string;
@@ -370,8 +353,7 @@ describe("REAL ledger + REAL splice on one fake bus", () => {
     assert.equal(pkg.name, "pi-graft");
     assert.deepEqual(pkg.pi?.extensions, ["./src/index.ts"]);
     assert.equal(pkg.exports?.["."], "./src/index.ts");
-    assert.equal(pkg.exports?.["./ledger"], "./src/ledger/index.ts");
-    assert.equal(pkg.exports?.["./splice"], "./src/splice/index.ts");
+    assert.deepEqual(Object.keys(pkg.exports ?? {}).sort(), [".", "./schema"]);
     assert.ok(pkg.exports?.["./schema"]?.endsWith(".json"));
     assert.ok(pkg.dependencies?.retcon?.startsWith("file:"), "retcon file dep required");
   });

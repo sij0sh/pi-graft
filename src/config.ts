@@ -7,11 +7,7 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 
-export const DEFAULT_TOKEN_DELTA_THRESHOLD = 12_000;
-export const DEFAULT_ROUND_DELTA_THRESHOLD = 6;
-export const DEFAULT_MAX_DISTILLED_CHARS = 32_000;
 export const DEFAULT_MAX_TOKENS = 2_048;
-export const DEFAULT_THINKING_LEVEL: ModelThinkingLevel = "low";
 
 export const THINKING_LEVELS = [
   "off",
@@ -23,33 +19,37 @@ export const THINKING_LEVELS = [
   "max",
 ] as const satisfies readonly ModelThinkingLevel[];
 
-const THINKING_LEVEL_SET = new Set<string>(THINKING_LEVELS);
 
 export interface ModelPair {
   provider: string;
   id: string;
 }
 
-export interface LedgerConfig {
+/**
+ * Cache-warm state extraction (record step). Always runs on the live
+ * session model + thinking level: anything else forfeits the KV prefix.
+ */
+export interface ExtractConfig {
   enabled: boolean;
-  model?: ModelPair;
-  thinkingLevel: ModelThinkingLevel;
+  /** Output budget for the extraction reply. */
   maxTokens: number;
-  tokenDeltaThreshold: number;
-  roundDeltaThreshold: number;
-  maxDistilledChars: number;
-  notifyOnAnnotate: boolean;
+  /** Record-only checkpoint on idle settle at/above this context percent. */
+  idleThresholdPercent: number;
+  /** Record-only checkpoint mid-session at/above this context percent (once per band). */
+  midSessionThresholdPercent: number;
+  /** Completed rounds since the last record before an automatic record-only run. */
+  minNewRounds: number;
+  notifyOnExtract: boolean;
 }
 
-export function defaultLedgerConfig(): LedgerConfig {
+export function defaultExtractConfig(): ExtractConfig {
   return {
     enabled: true,
-    thinkingLevel: DEFAULT_THINKING_LEVEL,
     maxTokens: DEFAULT_MAX_TOKENS,
-    tokenDeltaThreshold: DEFAULT_TOKEN_DELTA_THRESHOLD,
-    roundDeltaThreshold: DEFAULT_ROUND_DELTA_THRESHOLD,
-    maxDistilledChars: DEFAULT_MAX_DISTILLED_CHARS,
-    notifyOnAnnotate: false,
+    idleThresholdPercent: 10,
+    midSessionThresholdPercent: 45,
+    minNewRounds: 2,
+    notifyOnExtract: false,
   };
 }
 
@@ -73,10 +73,6 @@ export interface SpliceConfig {
   maxTailTokens: number;
   /** Cap on parentSession ancestry walk (S1..Sn). */
   maxLineageDepth: number;
-  /** Pre-fork pi-graft flush budget in ms (skipped on shutdown). */
-  ledgerFlushTimeoutMs: number;
-  /** Emit a best-effort pi-graft flush before compiling (except shutdown). */
-  flushLedgerBeforeSplice: boolean;
   /** Optional path to a `remember` script for static graph impact + verified pitfalls. */
   rememberScript?: string;
   /** Bounded `remember checkpoint` budget in ms; failures fall open. */
@@ -87,7 +83,7 @@ export interface SpliceConfig {
   model?: ModelPair;
   /** Fallback session dir when the manager exposes no session file (tests). */
   fallbackSessionDir?: string;
-  /** `session_before_compact` takeover: "ledger" = zero-LLM ledger summary; "native" = Pi default. */
+  /** `session_before_compact` takeover: "ledger" = ledger summary (fresh cache-warm extract when stale); "native" = Pi default. */
   compactTakeover: "ledger" | "native";
   /** Uncovered completed rounds past the last ledger entry before threshold/manual takeover defers to native. */
   compactMaxUncoveredRounds: number;
@@ -105,8 +101,6 @@ export function defaultSpliceConfig(): SpliceConfig {
     midSessionTailRounds: 4,
     maxTailTokens: 16_000,
     maxLineageDepth: 16,
-    ledgerFlushTimeoutMs: 8_000,
-    flushLedgerBeforeSplice: true,
     rememberScript: undefined,
     rememberTimeoutMs: 8_000,
     defaultProvider: "commandcode",
@@ -118,12 +112,14 @@ export function defaultSpliceConfig(): SpliceConfig {
 }
 
 export interface GraftConfig {
-  ledger: LedgerConfig;
+  extract: ExtractConfig;
   splice: SpliceConfig;
+  /** Legacy settings accepted but ignored/remapped (surface once). */
+  deprecations: string[];
 }
 
 export function defaultConfig(): GraftConfig {
-  return { ledger: defaultLedgerConfig(), splice: defaultSpliceConfig() };
+  return { extract: defaultExtractConfig(), splice: defaultSpliceConfig(), deprecations: [] };
 }
 
 function parsePositiveInt(value: unknown, label: string): number {
@@ -160,61 +156,88 @@ function parseModelPair(value: unknown, label: string): ModelPair | undefined {
   return { provider, id };
 }
 
-function mergeLedgerConfig(
-  base: LedgerConfig,
+function parseBool(value: unknown, label: string): boolean {
+  if (typeof value !== "boolean") throw new Error(`${label} must be a boolean`);
+  return value;
+}
+
+function mergeExtractConfig(
+  base: ExtractConfig,
   raw: Record<string, unknown>,
   sourceLabel: string,
-): LedgerConfig {
-  const next: LedgerConfig = { ...base };
+): ExtractConfig {
+  const next: ExtractConfig = { ...base };
   const allowed = new Set([
     "enabled",
-    "model",
-    "thinkingLevel",
     "maxTokens",
-    "tokenDeltaThreshold",
-    "roundDeltaThreshold",
-    "maxDistilledChars",
-    "notifyOnAnnotate",
+    "idleThresholdPercent",
+    "midSessionThresholdPercent",
+    "minNewRounds",
+    "notifyOnExtract",
   ]);
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) throw new Error(`${sourceLabel}: unknown setting "${key}"`);
   }
-  if (raw.enabled !== undefined) {
-    if (typeof raw.enabled !== "boolean") throw new Error(`${sourceLabel}.enabled must be a boolean`);
-    next.enabled = raw.enabled;
-  }
-  if (raw.model !== undefined) next.model = parseModelPair(raw.model, `${sourceLabel}.model`);
-  if (raw.thinkingLevel !== undefined) {
-    if (typeof raw.thinkingLevel !== "string" || !THINKING_LEVEL_SET.has(raw.thinkingLevel)) {
-      throw new Error(`${sourceLabel}.thinkingLevel must be one of: ${THINKING_LEVELS.join(", ")}`);
-    }
-    next.thinkingLevel = raw.thinkingLevel as ModelThinkingLevel;
-  }
+  if (raw.enabled !== undefined) next.enabled = parseBool(raw.enabled, `${sourceLabel}.enabled`);
   if (raw.maxTokens !== undefined) next.maxTokens = parsePositiveInt(raw.maxTokens, `${sourceLabel}.maxTokens`);
-  if (raw.tokenDeltaThreshold !== undefined) {
-    next.tokenDeltaThreshold = parsePositiveInt(raw.tokenDeltaThreshold, `${sourceLabel}.tokenDeltaThreshold`);
+  if (raw.idleThresholdPercent !== undefined) {
+    next.idleThresholdPercent = parsePercent(raw.idleThresholdPercent, `${sourceLabel}.idleThresholdPercent`);
   }
-  if (raw.roundDeltaThreshold !== undefined) {
-    next.roundDeltaThreshold = parsePositiveInt(raw.roundDeltaThreshold, `${sourceLabel}.roundDeltaThreshold`);
+  if (raw.midSessionThresholdPercent !== undefined) {
+    next.midSessionThresholdPercent = parsePercent(
+      raw.midSessionThresholdPercent,
+      `${sourceLabel}.midSessionThresholdPercent`,
+    );
   }
-  if (raw.maxDistilledChars !== undefined) {
-    next.maxDistilledChars = parsePositiveInt(raw.maxDistilledChars, `${sourceLabel}.maxDistilledChars`);
-  }
-  if (raw.notifyOnAnnotate !== undefined) {
-    if (typeof raw.notifyOnAnnotate !== "boolean") {
-      throw new Error(`${sourceLabel}.notifyOnAnnotate must be a boolean`);
-    }
-    next.notifyOnAnnotate = raw.notifyOnAnnotate;
+  if (raw.minNewRounds !== undefined) next.minNewRounds = parsePositiveInt(raw.minNewRounds, `${sourceLabel}.minNewRounds`);
+  if (raw.notifyOnExtract !== undefined) {
+    next.notifyOnExtract = parseBool(raw.notifyOnExtract, `${sourceLabel}.notifyOnExtract`);
   }
   return next;
 }
 
-function mergeSpliceConfig(
-  base: SpliceConfig,
+/** Ledger-era settings: `enabled`/`maxTokens`/`notifyOnAnnotate` remap onto `extract`; the rest are ignored. */
+const LEGACY_LEDGER_IGNORED = new Set([
+  "model",
+  "thinkingLevel",
+  "tokenDeltaThreshold",
+  "roundDeltaThreshold",
+  "maxDistilledChars",
+]);
+
+function mergeLegacyLedgerConfig(
+  base: ExtractConfig,
   raw: Record<string, unknown>,
   sourceLabel: string,
+  deprecations: string[],
+): ExtractConfig {
+  const mapped: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === "enabled" || key === "maxTokens") mapped[key] = value;
+    else if (key === "notifyOnAnnotate") mapped.notifyOnExtract = value;
+    else if (LEGACY_LEDGER_IGNORED.has(key)) {
+      deprecations.push(`${sourceLabel}.${key} is ignored (extraction runs cache-warm on the session model)`);
+    } else throw new Error(`${sourceLabel}: unknown setting "${key}"`);
+  }
+  deprecations.push(`${sourceLabel} is deprecated; use "extract"`);
+  return mergeExtractConfig(base, mapped, sourceLabel);
+}
+
+const LEGACY_SPLICE_IGNORED = new Set(["ledgerFlushTimeoutMs", "flushLedgerBeforeSplice"]);
+
+function mergeSpliceConfig(
+  base: SpliceConfig,
+  rawIn: Record<string, unknown>,
+  sourceLabel: string,
+  deprecations: string[] = [],
 ): SpliceConfig {
   const next: SpliceConfig = { ...base };
+  const raw: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rawIn)) {
+    if (LEGACY_SPLICE_IGNORED.has(key)) {
+      deprecations.push(`${sourceLabel}.${key} is ignored (extraction is awaited directly before compile)`);
+    } else raw[key] = value;
+  }
   const allowed = new Set([
     "enabled",
     "idleThresholdPercent",
@@ -226,8 +249,6 @@ function mergeSpliceConfig(
     "midSessionTailRounds",
     "maxTailTokens",
     "maxLineageDepth",
-    "ledgerFlushTimeoutMs",
-    "flushLedgerBeforeSplice",
     "rememberScript",
     "rememberTimeoutMs",
     "model",
@@ -277,18 +298,6 @@ function mergeSpliceConfig(
   if (raw.maxLineageDepth !== undefined) {
     next.maxLineageDepth = parsePositiveInt(raw.maxLineageDepth, `${sourceLabel}.maxLineageDepth`);
   }
-  if (raw.ledgerFlushTimeoutMs !== undefined) {
-    next.ledgerFlushTimeoutMs = parsePositiveInt(
-      raw.ledgerFlushTimeoutMs,
-      `${sourceLabel}.ledgerFlushTimeoutMs`,
-    );
-  }
-  if (raw.flushLedgerBeforeSplice !== undefined) {
-    if (typeof raw.flushLedgerBeforeSplice !== "boolean") {
-      throw new Error(`${sourceLabel}.flushLedgerBeforeSplice must be a boolean`);
-    }
-    next.flushLedgerBeforeSplice = raw.flushLedgerBeforeSplice;
-  }
   if (raw.rememberScript !== undefined) {
     if (typeof raw.rememberScript !== "string") {
       throw new Error(`${sourceLabel}.rememberScript must be a string`);
@@ -332,18 +341,25 @@ function mergeSpliceConfig(
   return next;
 }
 
-function applyLedgerEnvOverrides(config: LedgerConfig, env: NodeJS.ProcessEnv = process.env): LedgerConfig {
-  const next: LedgerConfig = { ...config };
-  const enabledEnv = env.PI_GRAFT_LEDGER_ENABLED?.trim().toLowerCase()
+function applyExtractEnvOverrides(
+  config: ExtractConfig,
+  deprecations: string[],
+  env: NodeJS.ProcessEnv = process.env,
+): ExtractConfig {
+  const next: ExtractConfig = { ...config };
+  const enabledEnv = env.PI_GRAFT_EXTRACT_ENABLED?.trim().toLowerCase()
+    ?? env.PI_GRAFT_LEDGER_ENABLED?.trim().toLowerCase()
     ?? env.PI_REEL_LEDGER_ENABLED?.trim().toLowerCase()
     ?? env.PI_LEDGER_ENABLED?.trim().toLowerCase();
   if (enabledEnv === "0" || enabledEnv === "false") next.enabled = false;
   else if (enabledEnv === "1" || enabledEnv === "true") next.enabled = true;
-  const provider = env.PI_GRAFT_LEDGER_PROVIDER?.trim()
-    ?? env.PI_REEL_LEDGER_PROVIDER?.trim() ?? env.PI_LEDGER_PROVIDER?.trim();
-  const id = env.PI_GRAFT_LEDGER_MODEL?.trim()
-    ?? env.PI_REEL_LEDGER_MODEL?.trim() ?? env.PI_LEDGER_MODEL?.trim();
-  if (provider && id) next.model = { provider, id };
+  for (const name of [
+    "PI_GRAFT_LEDGER_PROVIDER", "PI_GRAFT_LEDGER_MODEL",
+    "PI_REEL_LEDGER_PROVIDER", "PI_REEL_LEDGER_MODEL",
+    "PI_LEDGER_PROVIDER", "PI_LEDGER_MODEL",
+  ]) {
+    if (env[name]?.trim()) deprecations.push(`${name} is ignored (extraction runs on the session model)`);
+  }
   return next;
 }
 
@@ -381,20 +397,26 @@ function applyConfigRaw(
   sourcePath: string,
 ): GraftConfig {
   if (!raw) return config;
+  const deprecations = [...config.deprecations];
   let next = config;
   if (raw.ledger !== undefined) {
     if (!isRecord(raw.ledger)) throw new Error(`${sourcePath}.ledger must be an object`);
-    next = { ...next, ledger: mergeLedgerConfig(next.ledger, raw.ledger, `${sourcePath}.ledger`) };
+    next = { ...next, extract: mergeLegacyLedgerConfig(next.extract, raw.ledger, `${sourcePath}.ledger`, deprecations) };
+  }
+  if (raw.extract !== undefined) {
+    if (!isRecord(raw.extract)) throw new Error(`${sourcePath}.extract must be an object`);
+    next = { ...next, extract: mergeExtractConfig(next.extract, raw.extract, `${sourcePath}.extract`) };
   }
   if (raw.splice !== undefined) {
     if (!isRecord(raw.splice)) throw new Error(`${sourcePath}.splice must be an object`);
-    next = { ...next, splice: mergeSpliceConfig(next.splice, raw.splice, `${sourcePath}.splice`) };
+    next = { ...next, splice: mergeSpliceConfig(next.splice, raw.splice, `${sourcePath}.splice`, deprecations) };
   }
-  return next;
+  return { ...next, deprecations };
 }
 
 /**
- * Loads unified `~/.pi/agent/pi-graft.json` (`{ ledger: {...}, splice: {...} }`),
+ * Loads unified `~/.pi/agent/pi-graft.json` (`{ extract: {...}, splice: {...} }`;
+ * legacy `ledger` is remapped onto `extract`),
  * then `.pi/pi-graft.json` when the project is trusted, then env overrides.
  * Each location falls back to the legacy `pi-reel.json` filename when the
  * primary file is absent (primary wins when present).
@@ -430,8 +452,10 @@ export async function loadConfig(
     config = applyConfigRaw(config, project.raw, project.sourcePath);
   }
 
+  const deprecations = [...config.deprecations];
   return {
-    ledger: applyLedgerEnvOverrides(config.ledger),
+    extract: applyExtractEnvOverrides(config.extract, deprecations),
     splice: applySpliceEnvOverrides(config.splice),
+    deprecations,
   };
 }

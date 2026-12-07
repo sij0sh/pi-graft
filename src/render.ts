@@ -1,4 +1,4 @@
-import type { ReducedGraft, RollingState } from "../shared/schema.ts";
+import type { ReducedGraft, RollingState } from "./schema.ts";
 
 /**
  * Retcon-free text renderers shared by the fork compiler (Turn 1 goal

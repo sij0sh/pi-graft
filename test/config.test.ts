@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
-import { defaultConfig, loadConfig } from "../src/shared/config.ts";
+import { defaultConfig, loadConfig } from "../src/config.ts";
 
 function trustedProject(
   raw: unknown,
@@ -36,14 +36,10 @@ describe("splice.model config", () => {
     assert.equal(config.splice.model, undefined);
   });
 
-  it("partial splice.model throws, same style as ledger.model", async () => {
+  it("partial splice.model throws", async () => {
     await assert.rejects(
       loadConfig(trustedProject({ splice: { model: { provider: "A" } } })),
       /splice\.model must specify both provider and id/,
-    );
-    await assert.rejects(
-      loadConfig(trustedProject({ ledger: { model: { id: "x" } } })),
-      /ledger\.model must specify both provider and id/,
     );
   });
 
@@ -69,5 +65,38 @@ describe("splice.model config", () => {
     );
     const config = await loadConfig(ctx);
     assert.deepEqual(config.splice.model, { provider: "A", id: "a" });
+  });
+});
+
+describe("extract config", () => {
+  it("defaults: enabled, record-only thresholds below the splice thresholds", () => {
+    const c = defaultConfig();
+    assert.equal(c.extract.enabled, true);
+    assert.ok(c.extract.idleThresholdPercent < c.splice.idleThresholdPercent);
+    assert.ok(c.extract.midSessionThresholdPercent < c.splice.midSessionThresholdPercent);
+    assert.deepEqual(c.deprecations, []);
+  });
+
+  it("extract block parses and validates", async () => {
+    const c = await loadConfig(trustedProject({ extract: { idleThresholdPercent: 15, minNewRounds: 3 } }));
+    assert.equal(c.extract.idleThresholdPercent, 15);
+    assert.equal(c.extract.minNewRounds, 3);
+    await assert.rejects(loadConfig(trustedProject({ extract: { bogus: 1 } })), /unknown setting "bogus"/);
+  });
+
+  it("legacy ledger block remaps enabled/maxTokens/notifyOnAnnotate and flags ignored keys", async () => {
+    const c = await loadConfig(
+      trustedProject({ ledger: { enabled: false, maxTokens: 999, notifyOnAnnotate: true, model: { provider: "A", id: "a" } } }),
+    );
+    assert.equal(c.extract.enabled, false);
+    assert.equal(c.extract.maxTokens, 999);
+    assert.equal(c.extract.notifyOnExtract, true);
+    assert.ok(c.deprecations.some((d) => /ledger\.model is ignored/.test(d)));
+  });
+
+  it("legacy splice flush keys are accepted but ignored", async () => {
+    const c = await loadConfig(trustedProject({ splice: { flushLedgerBeforeSplice: false, ledgerFlushTimeoutMs: 5 } }));
+    assert.ok(c.deprecations.some((d) => /flushLedgerBeforeSplice is ignored/.test(d)));
+    assert.ok(!("flushLedgerBeforeSplice" in c.splice));
   });
 });

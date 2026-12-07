@@ -24,7 +24,7 @@
  *   --help              This text.
  *
  * A positional [filter] runs only scenarios whose name contains it.
- * `npm run eval -- --filter ledger` forwards extra args the same way.
+ * `npm run eval -- --filter extract` forwards extra args the same way.
  */
 
 import { spawnSync } from "node:child_process";
@@ -289,7 +289,7 @@ function runScenario(s, opts, flight) {
   mkdirSync(sessionDir, { recursive: true });
   mkdirSync(workDir, { recursive: true });
 
-  const seed = deepMerge({ ledger: { enabled: true }, splice: { enabled: true } }, s.config ?? {});
+  const seed = deepMerge({ extract: { enabled: true }, splice: { enabled: true } }, s.config ?? {});
   writeFileSync(join(agentDir, "pi-graft.json"), `${JSON.stringify(seed, null, 2)}\n`);
 
   // --live only: seed real credentials read-only into the sandbox agent dir.

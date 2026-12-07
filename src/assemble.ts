@@ -13,8 +13,9 @@ import {
 import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
   extractTailMessages,
+  lastMessageEntryId,
   loadLineageEntries,
-} from "../shared/lineage.ts";
+} from "./lineage.ts";
 import {
   ENTRY_CUSTOM_TYPE,
   ENTRY_SCHEMA_VERSION,
@@ -23,11 +24,10 @@ import {
   selectForFork,
   type GraftEntryV1,
   type ReducedGraft,
-} from "../shared/schema.ts";
-import { lastMessageEntryId } from "../shared/flush.ts";
+} from "./schema.ts";
 import { buildGoalBlock, type ForkItem } from "./render.ts";
-import { sanitizeForContext } from "../shared/normalize.ts";
-import { listDirtyFiles } from "../shared/git.ts";
+import { sanitizeForContext } from "./normalize.ts";
+import { listDirtyFiles } from "./git.ts";
 import { queryRememberCheckpoint } from "./remember.ts";
 
 /**
@@ -158,10 +158,9 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
   const reduced = reduceGraftEntries(lineage);
 
   const extractedTail = extractTailMessages(input.branch, input.tailRounds);
-  // retcon owns single-round overflow trimming (prepareTail maxTailTokens);
-  // pi-graft passes the extracted tail through verbatim.
-  const tailEntries = extractedTail.entries;
-  const tailMessages = tailEntries.map((e) => e.message as unknown as Msg);
+  // retcon owns pair integrity and single-round overflow trimming
+  // (prepareTail inside compileSession); pi-graft passes the tail through.
+  const tailMessages: Msg[] = extractedTail.messages;
 
   const repo = gitState(input.cwd);
   const dirtyPaths = repo.repo ? listDirtyFiles(input.cwd) : [];
@@ -281,7 +280,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
       thinkingStripped: dialect.kind !== "plaintext_inject",
       tailGuard: {
         engaged: (compiled.tailReport?.trimmed ?? 0) > 0,
-        droppedToEmpty: tailEntries.length > 0 && compiled.tailMessages === 0,
+        droppedToEmpty: tailMessages.length > 0 && compiled.tailMessages === 0,
       },
     };
   } finally {

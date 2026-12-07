@@ -3,14 +3,16 @@ import type {
   SessionBeforeCompactEvent,
   SessionBeforeCompactResult,
 } from "@earendil-works/pi-coding-agent";
-import type { SpliceConfig } from "../shared/config.ts";
-import { loadLineageEntries } from "../shared/lineage.ts";
-import { reduceGraftEntries, type ReducedGraft } from "../shared/schema.ts";
+import type { SpliceConfig } from "./config.ts";
+import { loadLineageEntries } from "./lineage.ts";
+import { reduceGraftEntries, type ReducedGraft } from "./schema.ts";
 import { renderLedgerSummary } from "./render.ts";
 
 /**
  * `session_before_compact` takeover: replaces Pi's LLM summarizer with a
- * deterministic, zero-LLM summary rendered from the `pi-graft.v1` ledger.
+ * deterministic summary rendered from the `pi-graft.v1` ledger. When the
+ * ledger is behind (and this is not an overflow), one cache-warm extraction
+ * refreshes it first; overflow never makes an LLM call.
  * Pi keeps its own cut point (`firstKeptEntryId`), so the recent verbatim
  * span survives exactly as with native compaction. Returns `undefined` to
  * defer to native compaction when the ledger has nothing useful.
@@ -85,13 +87,24 @@ export async function handleBeforeCompact(
   event: SessionBeforeCompactEvent,
   ctx: ExtensionContext,
   loadConfig: () => Promise<SpliceConfig>,
+  /** Cache-warm ledger refresh (record step); resolves once any entry is appended. */
+  refresh?: (signal: AbortSignal | undefined) => Promise<unknown>,
 ): Promise<SessionBeforeCompactResult | undefined> {
   try {
     if (event.signal?.aborted) return undefined;
     const config = await loadConfig();
-    if (!config.enabled || event.signal?.aborted) return undefined;
+    if (!config.enabled || config.compactTakeover !== "ledger" || event.signal?.aborted) return undefined;
     const sessionFile = ctx.sessionManager.getSessionFile?.();
-    const result = buildLedgerCompaction(event, sessionFile, config);
+    let current = event;
+    if (refresh && event.reason !== "overflow") {
+      const before = loadLineageEntries(sessionFile, event.branchEntries, { maxLineageDepth: config.maxLineageDepth });
+      if (before.uncoveredRounds > 0) {
+        await refresh(event.signal);
+        if (event.signal?.aborted) return undefined;
+        current = { ...event, branchEntries: ctx.sessionManager.getBranch() };
+      }
+    }
+    const result = buildLedgerCompaction(current, sessionFile, config);
     if (result && !event.signal?.aborted) {
       try {
         ctx.ui.notify(`pi-graft: ledger compaction (${event.reason})`, "info");
