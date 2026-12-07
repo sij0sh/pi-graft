@@ -53,6 +53,17 @@ export interface RollingState {
   next_step: string;
 }
 
+/**
+ * Live model's request for earlier context it wants back on the next fork
+ * (user pivoted back to an older subsystem). Momentary: latest record wins,
+ * never accumulated, never carried in a fork seed.
+ */
+export interface RecoverHints {
+  paths: string[];
+  topics: string[];
+  queries: string[];
+}
+
 export interface GraftEntryV1 {
   schema_version: typeof ENTRY_SCHEMA_VERSION;
   // Code-owned envelope (never LLM-generated)
@@ -70,6 +81,7 @@ export interface GraftEntryV1 {
   dead_ends: LedgerDeadEnd[];
   key_files: LedgerKeyFile[];
   rolling_state: RollingState;
+  recover_hints?: RecoverHints;
 }
 
 /** LLM-owned delta fields parsed from the 1-shot annotator output. */
@@ -81,6 +93,7 @@ export interface GraftDeltaFields {
   dead_ends: Array<LedgerDeadEnd | { approach: string; reason: string; paths?: string[] }>;
   key_files: LedgerKeyFile[];
   rolling_state: RollingState;
+  recover_hints?: RecoverHints;
 }
 
 export interface StoredGraftEntry {
@@ -97,9 +110,12 @@ export interface ReducedGraft {
   dead_ends: LedgerDeadEnd[];
   key_files: LedgerKeyFile[];
   rolling_state: RollingState;
+  recover_hints?: RecoverHints;
 }
 
 const MAX_TOPICS = 8;
+const MAX_RECOVER_PATHS = 12;
+const MAX_RECOVER_QUERIES = 4;
 const MAX_DECISIONS = 24;
 const MAX_PITFALLS = 16;
 const MAX_INVARIANTS = 16;
@@ -223,7 +239,27 @@ export function isGraftEntryV1(value: unknown): value is GraftEntryV1 {
   if (!isStringArray(rs.open_issues)) return false;
   if (typeof rs.next_step !== "string") return false;
 
+  if (value.recover_hints !== undefined) {
+    const h = value.recover_hints;
+    if (!isRecord(h) || !isStringArray(h.paths) || !isStringArray(h.topics) || !isStringArray(h.queries)) return false;
+  }
+
   return true;
+}
+
+/** Normalizes optional `recover_hints`; `undefined` when absent or empty. */
+export function cleanRecoverHints(value: unknown): RecoverHints | undefined {
+  if (!isRecord(value)) return undefined;
+  const hints: RecoverHints = {
+    paths: cleanPaths(value.paths).slice(0, MAX_RECOVER_PATHS),
+    topics: cleanStringList(
+      Array.isArray(value.topics) ? value.topics.map((t) => (typeof t === "string" ? t.toLowerCase() : t)) : value.topics,
+      MAX_TOPICS,
+      64,
+    ),
+    queries: cleanStringList(value.queries, MAX_RECOVER_QUERIES, 240),
+  };
+  return hints.paths.length + hints.topics.length + hints.queries.length > 0 ? hints : undefined;
 }
 
 /** Finds the newest structurally valid `pi-graft.v1` entry on a branch (legacy `pi-reel.v1` accepted). */
@@ -402,7 +438,8 @@ export function parseGraftDeltaOutput(rawText: string): GraftDeltaFields {
     next_step: cleanText(rs.next_step, MAX_TEXT_CHARS),
   };
 
-  return { topics, decisions, pitfalls, invariants, dead_ends, key_files, rolling_state };
+  const recover_hints = cleanRecoverHints(raw.recover_hints);
+  return { topics, decisions, pitfalls, invariants, dead_ends, key_files, rolling_state, ...(recover_hints ? { recover_hints } : {}) };
 }
 
 function normalizeDeltaInvariants(
@@ -470,6 +507,7 @@ export function mergeGraftFields(
       dead_ends: normalizeDeltaDeadEnds(delta.dead_ends).slice(-MAX_DEAD_ENDS),
       key_files: delta.key_files.slice(-MAX_KEY_FILES),
       rolling_state: delta.rolling_state,
+      ...(delta.recover_hints ? { recover_hints: delta.recover_hints } : {}),
     };
   }
 
@@ -576,6 +614,7 @@ export function mergeGraftFields(
     dead_ends: dead_ends.slice(-MAX_DEAD_ENDS),
     key_files,
     rolling_state,
+    ...(delta.recover_hints ? { recover_hints: delta.recover_hints } : {}),
   };
 }
 
@@ -622,6 +661,7 @@ export function reduceGraftEntries(entries: readonly GraftEntryV1[]): ReducedGra
       dead_ends: entry.dead_ends,
       key_files: entry.key_files,
       rolling_state: entry.rolling_state,
+      ...(entry.recover_hints ? { recover_hints: entry.recover_hints } : {}),
     }, entry.has_human_turn);
   }
   return acc ?? {

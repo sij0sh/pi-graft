@@ -7,6 +7,7 @@ import {
   findLatestEntry,
   isGraftEntryV1,
   mergeGraftFields,
+  parseGraftDeltaOutput,
   reduceGraftEntries,
   selectForFork,
   type GraftDeltaFields,
@@ -230,3 +231,37 @@ describe("selectForFork latest-status reactivation", () => {
   });
 });
 
+
+describe("recover_hints", () => {
+  const rs = { goal: "g", completed: [], in_progress: [], open_issues: [], next_step: "n" };
+
+  it("parses, normalizes and omits empty hints", () => {
+    const parsed = parseGraftDeltaOutput(JSON.stringify({
+      rolling_state: rs,
+      recover_hints: { paths: ["./src/a.ts", "src/a.ts"], topics: ["Billing"], queries: ["why did we drop the cache?"] },
+    }));
+    assert.deepEqual(parsed.recover_hints, { paths: ["src/a.ts"], topics: ["billing"], queries: ["why did we drop the cache?"] });
+    const empty = parseGraftDeltaOutput(JSON.stringify({ rolling_state: rs, recover_hints: { paths: [], topics: [], queries: [] } }));
+    assert.equal("recover_hints" in empty, false);
+  });
+
+  it("validates as optional and the JSON schema declares it optional", () => {
+    assert.equal(isGraftEntryV1(baseEntry({ recover_hints: { paths: ["a"], topics: [], queries: [] } })), true);
+    assert.equal(isGraftEntryV1({ ...baseEntry(), recover_hints: { paths: "a" } }), false);
+    const schema = JSON.parse(readFileSync(new URL("../schemas/pi-graft-entry.v1.json", import.meta.url), "utf8")) as {
+      required: string[];
+      properties: Record<string, unknown>;
+    };
+    assert.ok(schema.properties.recover_hints);
+    assert.equal(schema.required.includes("recover_hints"), false);
+  });
+
+  it("latest record wins; hints are never accumulated", () => {
+    const hinted = baseEntry({ coverage_end_id: "a1", recover_hints: { paths: ["src/old.ts"], topics: [], queries: [] } });
+    const later = baseEntry({ coverage_end_id: "a2" });
+    assert.deepEqual(reduceGraftEntries([hinted]).recover_hints?.paths, ["src/old.ts"]);
+    assert.equal(reduceGraftEntries([hinted, later]).recover_hints, undefined);
+    const merged = mergeGraftFields(reduceGraftEntries([hinted]), delta({ recover_hints: { paths: ["src/b.ts"], topics: [], queries: [] } }), true);
+    assert.deepEqual(merged.recover_hints?.paths, ["src/b.ts"]);
+  });
+});

@@ -62,7 +62,8 @@ Pause the task. Do NOT call any tools. Record the session state for the conversa
     "in_progress": ["uncommitted, temporary, or partial work on disk right now"],
     "open_issues": ["unresolved bugs or unverified requirements"],
     "next_step": "immediate next action"
-  }
+  },
+  "recover_hints": { "paths": ["repo-relative/file.ts"], "topics": ["older-subsystem"], "queries": ["what earlier context to bring back"] }
 }
 
 Rules:
@@ -71,7 +72,8 @@ Rules:
 3. Always emit the full current rolling_state and current topics.
 4. Do NOT record transient typos or generic tool errors as pitfalls; only non-obvious root causes or constraints.
 5. Keep every string concise and factual. Never invent file paths, commands, or outcomes not present above.
-6. Output raw JSON only.`;
+6. "recover_hints" is OPTIONAL: include it only when the current work returns to something handled much earlier in this session that is no longer visible in detail above (files, subsystems, earlier conclusions). Omit it otherwise.
+7. Output raw JSON only.`;
 
 export function buildExtractionPrompt(previous: ReducedGraft | undefined, window: Pick<UncoveredWindow, "rounds">): string {
   const prior = previous

@@ -117,6 +117,17 @@
         "open_issues": { "type": "array", "maxItems": 16, "items": { "type": "string", "maxLength": 240 } },
         "next_step": { "type": "string", "maxLength": 500 }
       }
+    },
+    "recover_hints": {
+      "description": "Optional, momentary: earlier context the live model wants back on the next fork. Latest record wins; never in fork seeds.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["paths", "topics", "queries"],
+      "properties": {
+        "paths": { "type": "array", "maxItems": 12, "items": { "type": "string", "minLength": 1 } },
+        "topics": { "type": "array", "maxItems": 8, "items": { "type": "string", "minLength": 1, "maxLength": 64 } },
+        "queries": { "type": "array", "maxItems": 4, "items": { "type": "string", "minLength": 1, "maxLength": 240 } }
+      }
     }
   }
 }

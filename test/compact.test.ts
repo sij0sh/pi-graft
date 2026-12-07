@@ -152,7 +152,8 @@ describe("fork seeding", () => {
     sm.appendMessage({ role: "user", content: [{ type: "text", text: "synthetic turn 1" }], timestamp: 1 } as never);
     sm.appendMessage({ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2, stopReason: "stop" } as never);
     const file = sm.getSessionFile()!;
-    const reduced = reduceGraftEntries([data()]);
+    const reduced = reduceGraftEntries([data({ recover_hints: { paths: ["src/old.ts"], topics: [], queries: [] } })]);
+    assert.ok(reduced.recover_hints);
     seedFork(file, dir, reduced, { gitHead: "abc", dirtyFiles: ["src/a.ts"], sessionName: "my session" });
 
     const reopened = SessionManager.open(file, dir);
@@ -163,6 +164,7 @@ describe("fork seeding", () => {
     assert.equal(latest.data.has_human_turn, false);
     assert.equal(latest.data.rolling_state.goal, "ship feature");
     assert.equal(reopened.getSessionName(), "my session");
+    assert.equal(latest.data.recover_hints, undefined, "hints are consumed by the fork, never seeded");
     const win = uncoveredWindow(branch, latest);
     assert.equal(win.entries.filter((e) => e.type === "message").length, 0);
   });

@@ -88,6 +88,8 @@ def _lineage_depth(session: str | None, parent_map: dict[str, str]) -> int:
 
 
 def _valid_payload(payload: Any) -> bool:
+    # Optional `recover_hints` (schema v1, pi-graft >= 0.2.1) is momentary fork
+    # input, not durable knowledge: accepted, intentionally not indexed.
     return (
         isinstance(payload, dict)
         and payload.get("schema_version") == 1
