@@ -1,0 +1,56 @@
+{
+  "kind": "brownfield",
+  "maturity": "mvp",
+  "updated": "2026-12-07",
+  "decisions": {
+    "distribution_and_retcon": "Distributed as an npm package and GitHub repository for external Pi users; local development links retcon via file:../../retcon, which must be resolved to a published retcon semver range before npm publish.",
+    "ci_checks": "No GitHub Actions or remote CI workflows for now; checks run locally via mise and npm scripts.",
+    "locked_invariants": "Preserve direct TypeScript execution (no dist build step), dual independent ./ledger and ./splice entrypoints with retcon-free src/ledger, pi-reel legacy compatibility, fail-open hooks, and evals/ isolation from src/ and test/.",
+    "evals_and_llm_costs": "Keep evals/ tracked with only evals/results/ git-ignored; default npm run eval passes --offline so automated checks never spend live LLM credits without explicit --live.",
+    "runtime_pinning": "Pin Node 22.19.0 and Python 3.11.18 in mise.toml to match package.json engines and remember_plugin.py stdlib requirements.",
+    "credentials_and_auth": "Provider credentials live solely in Pi's ~/.pi/agent/auth.json (/login); .env files are git-ignored and .agents/credentials.yaml records metadata only."
+  },
+  "accepted": [
+    "runtime-versions",
+    "one-command-setup",
+    "secrets-excluded",
+    "lockfiles",
+    "tests-lint",
+    "guardrails",
+    "architecture-boundaries",
+    "deployment-doc",
+    "credentials-managed",
+    "architecture-doc",
+    "adrs",
+    "external-context",
+    "decisions-record",
+    "db-migrations",
+    "logging-health",
+    "declarative-infra",
+    "migration-ratchet"
+  ],
+  "declined": [],
+  "deferred": [
+    "ci-checks",
+    "dependency-updates",
+    "topology-bounded"
+  ],
+  "levels": {
+    "runtime-versions": "configured",
+    "lockfiles": "configured",
+    "one-command-setup": "configured",
+    "tests-lint": "enforced",
+    "guardrails": "enforced",
+    "architecture-doc": "configured",
+    "architecture-boundaries": "enforced",
+    "adrs": "configured",
+    "secrets-excluded": "configured",
+    "credentials-managed": "configured",
+    "deployment-doc": "configured",
+    "external-context": "enforced",
+    "db-migrations": "n/a",
+    "logging-health": "n/a",
+    "declarative-infra": "n/a",
+    "migration-ratchet": "n/a"
+  }
+}
