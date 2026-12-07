@@ -178,6 +178,12 @@ npm run check   # typecheck + arch boundaries + context + tests
 
 `src/extract.ts` stays retcon-free (INV-GRAFT-006, `npm run arch`).
 
+`npm run arch` enforces INV-GRAFT-002 (evals isolation), INV-GRAFT-005
+(leaf purity), and INV-GRAFT-006 (extract retcon-free), exiting 1 on
+violation; it runs on demand (no CI) via `npm run arch` → `lint` → `check`.
+INV-GRAFT-003 (fail-open) and INV-GRAFT-004 (wire alignment) stay advisory
+via unit/contract tests.
+
 ## Debugging cache parity
 
 - `PI_GRAFT_DEBUG=1`: one `[pi-graft] extract {usage, coldRisk}` line per

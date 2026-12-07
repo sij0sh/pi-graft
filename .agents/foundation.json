@@ -8,7 +8,8 @@
     "locked_invariants": "Preserve direct TypeScript execution (no dist build step), a single extension entrypoint whose cache-warm extraction (src/extract.ts) stays retcon-free and runs before compile, pi-reel legacy compatibility, fail-open hooks, and evals/ isolation from src/ and test/.",
     "evals_and_llm_costs": "Keep evals/ tracked with only evals/results/ git-ignored; default npm run eval passes --offline so automated checks never spend live LLM credits without explicit --live.",
     "runtime_pinning": "Pin Node 22.19.0 and Python 3.11.18 in mise.toml to match package.json engines and remember_plugin.py stdlib requirements.",
-    "credentials_and_auth": "Provider credentials live solely in Pi's ~/.pi/agent/auth.json (/login); .env files are git-ignored and .agents/credentials.yaml records metadata only."
+    "credentials_and_auth": "Provider credentials live solely in Pi's ~/.pi/agent/auth.json (/login); .env files are git-ignored and .agents/credentials.yaml records metadata only.",
+    "conventions_review": "ArchTest PascalCase test naming is deliberate (ecosystem convention); scripts/*.ts dev harnesses sit outside typecheck and the boundary scan by design; legacy PI_REEL_*/PI_LEDGER_* env ladder, the /splice command name and SpliceConfig naming are retained for pi-reel compatibility; no-build direct TypeScript execution stays locked."
   },
   "accepted": [
     "runtime-versions",

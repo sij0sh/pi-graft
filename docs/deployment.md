@@ -19,7 +19,7 @@ mise exec -- npm run eval
 
 `npm run check` runs:
 1. `npm run typecheck` (`tsc --noEmit`)
-2. `npm run lint` (`python3 -m py_compile remember_plugin.py` + `npm run arch` boundary enforcement)
+2. `npm run lint` (`python3 -m py_compile remember_plugin.py` + `npm run arch` boundary enforcement for INV-GRAFT-002/005/006)
 3. `npm run validate` (closed-schema external context, constraints, and env-var closure check)
 4. `npm test` (`node --experimental-strip-types --no-warnings --test test/*.test.ts`)
 
@@ -31,7 +31,7 @@ Before tagging a public release, verify against a live credentialed Pi session (
    ```bash
    mise exec -- npm run eval:live
    ```
-2. Complete the **Live-Pi auto-dispatch runbook** in [README.md](../README.md#live-pi-auto-dispatch-runbook) on Pi `>=1.7.0` to confirm `sendUserMessage("/splice --auto")` with `expandPromptTemplates: true` routes to the registered `splice` command rather than echoing command prose to the model.
+2. Complete the **Live-Pi runbook** in [README.md](../README.md#live-pi-runbook) on Pi `>=1.7.0` to confirm `sendUserMessage("/splice --auto")` with `expandPromptTemplates: true` routes to the registered `splice` command rather than echoing command prose to the model.
 
 ## Release Steps
 

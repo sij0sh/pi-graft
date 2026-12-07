@@ -1,5 +1,5 @@
 /**
- * Canonical text sanitization helpers (shared by ledger + splice).
+ * Canonical text sanitization helpers (shared by the extract -> record -> compile -> switch pipeline).
  * Secret redaction plus cwd normalization for any session text
  * re-entering model context.
  */
