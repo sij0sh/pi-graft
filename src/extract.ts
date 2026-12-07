@@ -88,25 +88,36 @@ export function buildExtractionPrompt(previous: ReducedGraft | undefined, window
 const CORRECTION_PROMPT =
   "That was not a valid checkpoint. Do NOT call tools. Reply with the single raw JSON object only, exactly matching the shape above.";
 
-function sameMessage(a: { role?: unknown; timestamp?: unknown }, b: { role?: unknown; timestamp?: unknown }): boolean {
-  return a.role === b.role && a.timestamp === b.timestamp;
+type MessageKey = { role?: unknown; timestamp?: unknown; toolCallId?: unknown };
+
+function sameMessage(a: MessageKey, b: MessageKey): boolean {
+  if (a.role !== b.role) return false;
+  // Parallel tool results can share a millisecond: the call id is the identity.
+  if (a.role === "toolResult" && (a.toolCallId !== undefined || b.toolCallId !== undefined)) {
+    return a.toolCallId === b.toolCallId;
+  }
+  return a.timestamp !== undefined && a.timestamp === b.timestamp;
 }
 
 /**
  * Prefers the last wire snapshot (`context_with_system`, i.e. after other
  * extensions' context transforms) as the cached prefix, extended with the
- * projection's messages that arrived after it. Falls back to the projection
- * alone (flagged `coldRisk`) when the snapshot cannot be anchored.
+ * projection's messages that arrived after it. Anchors on the newest
+ * snapshot message the projection still holds, so a trailing synthetic
+ * message (another extension's reminder) only costs itself, not the prefix.
+ * Falls back to the projection alone (flagged `coldRisk`) when nothing anchors.
  */
 export function reconcileWireMessages(
   snapshot: AgentMessages | undefined,
   projection: AgentMessages,
 ): { messages: AgentMessages; coldRisk: boolean } {
   if (!snapshot || snapshot.length === 0) return { messages: projection, coldRisk: false };
-  const last = snapshot[snapshot.length - 1] as { role?: unknown; timestamp?: unknown };
-  for (let i = projection.length - 1; i >= 0; i -= 1) {
-    if (sameMessage(projection[i] as never, last)) {
-      return { messages: [...snapshot, ...projection.slice(i + 1)], coldRisk: false };
+  for (let j = snapshot.length - 1; j >= 0; j -= 1) {
+    const anchor = snapshot[j] as MessageKey;
+    for (let i = projection.length - 1; i >= 0; i -= 1) {
+      if (sameMessage(projection[i] as never, anchor)) {
+        return { messages: [...snapshot.slice(0, j + 1), ...projection.slice(i + 1)], coldRisk: false };
+      }
     }
   }
   return { messages: projection, coldRisk: true };
@@ -131,7 +142,7 @@ function userMessage(text: string): Message {
 /** Assistant reply re-sent on retry: text only (a toolCall without its result would be rejected). */
 function retryEcho(reply: AssistantMessage): Message {
   const text = assistantText(reply) || "(no JSON produced)";
-  return { ...reply, content: [{ type: "text", text }], stopReason: "stop" } as Message;
+  return { ...reply, content: [{ type: "text", text }], stopReason: "stop", rawStopReason: "stop" } as Message;
 }
 
 export interface ExtractUsage {

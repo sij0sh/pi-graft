@@ -560,7 +560,6 @@ export function mergeGraftFields(
       continue;
     }
     const copy: LedgerPitfall = { statement: inv.statement, paths: [...inv.paths] };
-    seenPitfalls.get(inv.statement);
     seenPitfalls.set(inv.statement, copy);
     pitfalls.push(copy);
   }
@@ -617,10 +616,6 @@ export function mergeGraftFields(
     ...(delta.recover_hints ? { recover_hints: delta.recover_hints } : {}),
   };
 }
-
-/** Back-compat alias for the ledger name used across ported modules. */
-export const mergeAnnotationFields = mergeGraftFields;
-export type LlmAnnotationFields = GraftDeltaFields;
 
 /** `producer_model` of the watermark snapshot splice seeds into each fork. */
 export const SEED_PRODUCER = "pi-graft/splice-seed";

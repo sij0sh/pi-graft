@@ -1,7 +1,18 @@
 import { existsSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
-import { dropPairs, listSessionSlices, pairs, rounds, type Msg, type PiSlice, type PiSessionFs } from "retcon";
-import { isEntryCustomType, isGraftEntryV1, type GraftEntryV1, type RecoverHints } from "./schema.ts";
+import {
+  dropPairs,
+  listSessionSlices,
+  pairs,
+  rounds,
+  slicesOfBranch,
+  type Msg,
+  type PiBranch,
+  type PiSlice,
+  type PiSessionFs,
+} from "retcon";
+import { sanitizeForContext } from "./normalize.ts";
+import { isEntryCustomType, isGraftEntryV1, isSeedEntry, type GraftEntryV1, type RecoverHints } from "./schema.ts";
 
 /**
  * Prior-slice recovery (compact-to-compact). When the live model signals
@@ -39,12 +50,20 @@ export interface RecoverOptions {
   maxSlices?: number;
   maxFiles?: number;
   fs?: PiSessionFs;
+  /** Already-loaded lineage (oldest first); skips re-reading S1..Sn from disk. */
+  lineage?: readonly PiBranch[];
+  /** Decisions the live lineage already settles (superseded/rejected, or already in Turn 1). */
+  skipDecisions?: { ids: ReadonlySet<string>; statements: ReadonlySet<string> };
+  /** Dead-end approaches already in Turn 1. */
+  skipDeadEnds?: ReadonlySet<string>;
   /** Injected for tests; defaults to `existsSync` under cwd. */
   fileExists?: (absPath: string) => boolean;
 }
 
 const MAX_LINE_CHARS = 280;
 const MIN_TERM = 4;
+/** Path stems are specific enough at 3 chars (`src/api.ts` → "api"). */
+const MIN_PATH_STEM = 3;
 
 function clip(text: string, max = MAX_LINE_CHARS): string {
   const t = text.replace(/\s+/g, " ").trim();
@@ -68,6 +87,24 @@ function graftEntriesOf(slice: PiSlice): GraftEntryV1[] {
   return out;
 }
 
+/**
+ * Messages a slice actually produced. A fork slice starts with retcon's
+ * synthetic prefix (goal block, live re-reads, closing anchor) plus the
+ * spliced tail: everything up to the seed watermark's `coverage_end_id`.
+ */
+function liveMessages(slice: PiSlice): Msg[] {
+  let start = 0;
+  const seed = graftEntriesOf(slice).find(isSeedEntry);
+  if (seed) {
+    const i = slice.entries.findIndex((e) => e.id === seed.coverage_end_id);
+    if (i >= 0) start = i + 1;
+  }
+  return slice.entries
+    .slice(start)
+    .filter((e) => e.type === "message" && e.message)
+    .map((e) => e.message as Msg);
+}
+
 function norm(p: string): string {
   return p.trim().replace(/^\.\//, "");
 }
@@ -78,8 +115,10 @@ function terms(hints: RecoverHints): string[] {
     for (const w of q.toLowerCase().split(/[^a-z0-9_]+/)) if (w.length >= MIN_TERM) out.add(w);
   }
   for (const p of hints.paths) {
-    const stem = basename(p).replace(/\.[a-z0-9]+$/i, "").toLowerCase();
-    if (stem.length >= MIN_TERM) out.add(stem);
+    const base = basename(norm(p)).toLowerCase();
+    if (base) out.add(base);
+    const stem = base.replace(/\.[a-z0-9]+$/i, "");
+    if (stem.length >= MIN_PATH_STEM) out.add(stem);
   }
   return [...out];
 }
@@ -108,7 +147,7 @@ export function scoreSlice(slice: PiSlice, hints: RecoverHints, ts: readonly str
   }
   const pathHits = hints.paths.filter((p) => paths.has(norm(p))).length;
   const topicHits = hints.topics.filter((t) => topics.has(t.toLowerCase())).length;
-  const text = slice.messages
+  const text = liveMessages(slice)
     .filter((m) => m.role === "user" || m.role === "assistant")
     .map(textOf)
     .join("\n");
@@ -133,7 +172,12 @@ export function recoverFromPriorSlices(opts: RecoverOptions): RecoveredContext |
   if (!hints || !opts.sessionFile) return undefined;
   let all: PiSlice[];
   try {
-    all = listSessionSlices(opts.sessionFile, { maxDepth: opts.maxLineageDepth ?? 16, ...(opts.fs ?? {}) });
+    if (opts.lineage) {
+      all = [];
+      for (const b of opts.lineage) all.push(...slicesOfBranch(b, all.length));
+    } else {
+      all = listSessionSlices(opts.sessionFile, { maxDepth: opts.maxLineageDepth ?? 16, ...(opts.fs ?? {}) });
+    }
   } catch {
     return undefined;
   }
@@ -160,7 +204,15 @@ export function recoverFromPriorSlices(opts: RecoverOptions): RecoveredContext |
   };
   const known = new Set(top.flatMap((s) => [...s.paths]));
   for (const p of hints.paths) if (known.has(norm(p))) addFile(p);
+  const before = files.length;
   for (const e of top[0]!.entries) for (const k of e.key_files) if (k.role === "target") addFile(k.path);
+  if (files.length === before) {
+    // Unannotated slice (e.g. ended in native compaction): fall back to the
+    // paths its tool calls touched, term matches (full path / basename) first.
+    const touched = top[0]!.slice.files_touched;
+    const matches = (p: string) => termHits(norm(p), ts) > 0;
+    for (const p of [...touched.filter(matches), ...touched.filter((p) => !matches(p))]) addFile(p);
+  }
   const maxFiles = opts.maxFiles ?? 6;
 
   // Tier 2: structured items recorded in those slices, then conclusions.
@@ -176,18 +228,23 @@ export function recoverFromPriorSlices(opts: RecoverOptions): RecoveredContext |
   const dead_ends: string[] = [];
   const hypotheses: string[] = [];
   const seen = new Set<string>();
+  const clean = (text: string): string => sanitizeForContext(text, opts.cwd);
+  const settled = (d: { id: string; statement: string }): boolean =>
+    Boolean(opts.skipDecisions?.ids.has(d.id) || opts.skipDecisions?.statements.has(d.statement));
   for (const s of top) {
     const latest = s.entries.at(-1);
     if (!latest) continue;
     for (const d of latest.decisions) {
-      const line = clip(`${d.statement} (earlier, slice ${s.slice.index + 1})`);
-      if (d.status === "active" && !seen.has(d.statement) && fits(line)) {
+      if (d.status !== "active" || seen.has(d.statement) || settled(d)) continue;
+      const line = clip(clean(`${d.statement} (earlier, slice ${s.slice.index + 1})`));
+      if (fits(line)) {
         seen.add(d.statement);
         decisions.push(line);
       }
     }
     for (const x of latest.dead_ends) {
-      const line = clip(`${x.approach}: ${x.reason}`);
+      if (opts.skipDeadEnds?.has(x.approach)) continue;
+      const line = clip(clean(`${x.approach}: ${x.reason}`));
       if (!seen.has(line) && fits(line)) {
         seen.add(line);
         dead_ends.push(line);
@@ -195,12 +252,12 @@ export function recoverFromPriorSlices(opts: RecoverOptions): RecoveredContext |
     }
   }
   for (const s of top) {
-    const ranked = exchanges(s.slice.messages)
+    const ranked = exchanges(liveMessages(s.slice))
       .map((x) => ({ ...x, hits: termHits(`${x.ask}\n${x.answer}`, ts) }))
       .filter((x) => x.hits > 0)
       .sort((a, b) => b.hits - a.hits);
     for (const x of ranked) {
-      const line = clip(`Earlier (slice ${s.slice.index + 1}), asked "${clip(x.ask, 100)}" → concluded: ${x.answer}`);
+      const line = clip(`Earlier (slice ${s.slice.index + 1}), asked "${clip(clean(x.ask), 100)}" → concluded: ${clean(x.answer)}`);
       if (!fits(line)) break;
       hypotheses.push(line);
     }

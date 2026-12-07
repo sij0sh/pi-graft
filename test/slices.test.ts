@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { compileSplicedFork } from "../src/assemble.ts";
-import { ENTRY_CUSTOM_TYPE, type GraftEntryV1, type RecoverHints } from "../src/schema.ts";
+import { ENTRY_CUSTOM_TYPE, SEED_PRODUCER, type GraftEntryV1, type RecoverHints } from "../src/schema.ts";
 import { recoverFromPriorSlices } from "../src/slices.ts";
 
 let t = 0;
@@ -140,10 +140,148 @@ describe("prior-slice recovery", () => {
     assert.ok(all.includes("FRESH"), "billing.ts read live from disk");
     assert.ok(!all.includes("STALE"), "slice-1 toolResult never replayed");
     assert.ok(!msgs.some((m) => m.role === "toolResult" && m.toolCallId === "c1"));
-    assert.match(all, /Use integer cents for all billing math/);
-    assert.match(all, /Ruled out/);
+    // Still-active D1 / known dead end are in Turn 1 already: never duplicated in the primer.
+    assert.equal(all.split("Use integer cents for all billing math").length - 1, 1);
+    assert.equal(all.split("toFixed(2) formatting").length - 1, 1);
+    assert.doesNotMatch(all, /Ruled out/);
     const seed = lines.filter((l) => l.type === "custom" && l.customType === ENTRY_CUSTOM_TYPE).at(-1);
     assert.ok(seed);
     assert.equal(seed.data.recover_hints, undefined);
+  });
+
+  it("skips decisions the lineage superseded or Turn 1 already carries", () => {
+    const fx = pivotFixture();
+    const rec = recoverFromPriorSlices({
+      sessionFile: fx.sessionFile,
+      cwd: fx.repo,
+      hints: HINTS,
+      skipDecisions: { ids: new Set(["D1"]), statements: new Set() },
+      skipDeadEnds: new Set(["toFixed(2) formatting"]),
+    });
+    assert.ok(rec);
+    assert.equal(rec.decisions.length, 0);
+    assert.equal(rec.dead_ends.length, 0);
+  });
+
+  it("compiled fork never resurrects a decision superseded in a later slice", async () => {
+    const fx = pivotFixture();
+    const hinted = graft("g3", "a3", "a3", {
+      recover_hints: HINTS,
+      decisions: [
+        { id: "D1", statement: "Use integer cents for all billing math", status: "superseded", paths: [] },
+        { id: "D2", statement: "Use a Decimal library for billing", status: "active", supersedes: "D1", paths: [] },
+      ],
+    });
+    const out = await compileSplicedFork({
+      cwd: fx.repo, sessionFile: fx.sessionFile, sessionDir: fx.sessionDir,
+      branch: [...fx.live, hinted as unknown as SessionEntry],
+      provider: "anthropic", model: "claude-sonnet-4-5", thinking: "low", tailRounds: 1,
+    });
+    const all = readFileSync(out.fork, "utf8");
+    assert.doesNotMatch(all, /integer cents for all billing math \(earlier/);
+    assert.match(all, /Decimal library/);
+  });
+
+  it("decisions without recovered conclusions go to Turn 1 (no hypothesis-less primer)", async () => {
+    const fx = pivotFixture();
+    const hinted = graft("g3", "a3", "a3", {
+      recover_hints: HINTS,
+      decisions: [{ id: "D9", statement: "unrelated", status: "active", paths: [] }],
+      dead_ends: [],
+    });
+    // Drop the slice-1 decision from the live lineage view so recovery must supply it.
+    const live = fx.live.map((e) => {
+      const x = e as unknown as E;
+      return x.id === "g1" ? ({ ...x, data: { ...(x.data as object), decisions: [] } } as unknown as SessionEntry) : e;
+    });
+    // Disk still has D1 in slice 1 (recovery reads it); budget too small for a conclusion.
+    const out = await compileSplicedFork({
+      cwd: fx.repo, sessionFile: fx.sessionFile, sessionDir: fx.sessionDir,
+      branch: [...live, hinted as unknown as SessionEntry],
+      provider: "anthropic", model: "claude-sonnet-4-5", thinking: "low", tailRounds: 1,
+      maxRecoveredTokens: 30,
+    });
+    const msgs = readFileSync(out.fork, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.type === "message");
+    const turn1 = JSON.stringify(msgs[0].message);
+    assert.match(turn1, /integer cents for all billing math \(earlier, slice 1\)/);
+    assert.doesNotMatch(JSON.stringify(msgs), /Hypotheses/);
+  });
+
+  it("path-only hints recover via short stems / basenames; sanitizes recovered text", () => {
+    const fx = pivotFixture();
+    const rec = recoverFromPriorSlices({
+      sessionFile: fx.sessionFile,
+      cwd: fx.repo,
+      hints: { paths: ["src/billing.ts"], topics: [], queries: [] },
+    });
+    assert.ok(rec?.hypotheses.length, "basename/stem terms still match exchanges");
+    const secret = recoverFromPriorSlices({
+      sessionFile: fx.sessionFile,
+      cwd: fx.repo,
+      hints: { paths: [], topics: [], queries: ["toCents rounding"] },
+      lineage: [{
+        file: fx.sessionFile, header: null, parentSession: null, leafId: "z",
+        entries: [
+          user("x1", null, `toCents rounding in ${fx.repo}/src/billing.ts with API_KEY=abc123`) as never,
+          say("x2", "x1", "toCents fixed; token=sk-abcdefghijklmnopqrstuv") as never,
+          compaction("x3", "x2") as never,
+          user("x4", "x3", "next") as never,
+        ],
+      }],
+    });
+    assert.ok(secret?.hypotheses.length);
+    const h = secret.hypotheses.join("\n");
+    assert.doesNotMatch(h, /abc123|sk-abc/);
+    assert.ok(!h.includes(fx.repo), "cwd normalized");
+  });
+
+  it("unannotated slice falls back to its touched files", () => {
+    const fx = pivotFixture();
+    const rec = recoverFromPriorSlices({
+      sessionFile: fx.sessionFile,
+      cwd: fx.repo,
+      hints: { paths: [], topics: [], queries: ["toCents rounding"] },
+      lineage: [{
+        file: fx.sessionFile, header: null, parentSession: null, leafId: "z",
+        entries: [
+          user("y1", null, "toCents rounding bug") as never,
+          call("y2", "y1", "cy", "src/billing.ts") as never,
+          result("y3", "y2", "cy", "x") as never,
+          say("y4", "y3", "toCents done") as never,
+          compaction("y5", "y4") as never,
+          user("y6", "y5", "next") as never,
+        ],
+      }],
+    });
+    assert.deepEqual(rec?.files, ["src/billing.ts"]);
+  });
+
+  it("fork slices skip retcon's synthetic prefix + spliced tail (seed watermark)", () => {
+    const fx = pivotFixture();
+    const seedData = {
+      schema_version: 1, coverage_start_id: null, coverage_end_id: "s2", has_human_turn: false, git_head: null,
+      dirty_files: [], producer_model: SEED_PRODUCER, topics: [], decisions: [], pitfalls: [], invariants: [],
+      dead_ends: [], key_files: [], rolling_state: { goal: "toCents goal", completed: [], in_progress: [], open_issues: [], next_step: "" },
+    };
+    const rec = recoverFromPriorSlices({
+      sessionFile: fx.sessionFile,
+      cwd: fx.repo,
+      hints: { paths: [], topics: [], queries: ["toCents rounding"] },
+      lineage: [{
+        file: fx.sessionFile, header: null, parentSession: null, leafId: "z",
+        entries: [
+          user("s1", null, "toCents rounding goal block") as never,
+          say("s2", "s1", "Context refreshed from session lineage. toCents") as never,
+          { type: "custom", id: "sd", parentId: "s2", timestamp: ts(), customType: ENTRY_CUSTOM_TYPE, data: seedData } as never,
+          user("s3", "sd", "toCents rounding real ask") as never,
+          say("s4", "s3", "toCents real answer") as never,
+          compaction("s5", "s4") as never,
+          user("s6", "s5", "next") as never,
+        ],
+      }],
+    });
+    const h = rec?.hypotheses.join("\n") ?? "";
+    assert.match(h, /real answer/);
+    assert.doesNotMatch(h, /Context refreshed/);
   });
 });

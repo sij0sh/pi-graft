@@ -189,6 +189,18 @@ describe("wire snapshot reconciliation", () => {
     assert.equal(out.coldRisk, false);
     assert.deepEqual(out.messages, [SYSTEM, transformed, b, c]);
   });
+  it("anchors past a trailing synthetic snapshot message (keeps the cached prefix)", () => {
+    const reminder = { role: "user", content: "<reminder>", timestamp: 50 };
+    const out = reconcileWireMessages([SYSTEM, a, b, reminder] as never, [SYSTEM, a, b, c] as never);
+    assert.equal(out.coldRisk, false);
+    assert.deepEqual(out.messages, [SYSTEM, a, b, c]);
+  });
+  it("matches tool results by toolCallId, not same-millisecond timestamps", () => {
+    const r1 = { role: "toolResult", toolCallId: "t1", content: [], timestamp: 7 };
+    const r2 = { role: "toolResult", toolCallId: "t2", content: [], timestamp: 7 };
+    const out = reconcileWireMessages([a, r1] as never, [a, r1, r2] as never);
+    assert.deepEqual(out.messages, [a, r1, r2]);
+  });
   it("falls back to the projection with a cold-risk flag when unanchored", () => {
     const out = reconcileWireMessages([{ role: "user", content: "x", timestamp: 99 }] as never, [a, b] as never);
     assert.equal(out.coldRisk, true);
@@ -202,7 +214,7 @@ describe("wire snapshot reconciliation", () => {
 
 // ---------------------------------------------------------------- extension wiring
 
-function fakeHost(opts: { completion?: CompletionInterface; enabled?: boolean } = {}) {
+function fakeHost(opts: { completion?: CompletionInterface; enabled?: boolean; usage?: { percent: number } } = {}) {
   const handlers = new Map<string, Array<(event: unknown, ctx: ExtensionContext) => unknown>>();
   const commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<unknown>>();
   const branch: SessionEntry[] = [];
@@ -245,12 +257,16 @@ function fakeHost(opts: { completion?: CompletionInterface; enabled?: boolean } 
         messages: [SYSTEM, ...branch.filter((e) => e.type === "message").map((e) => (e as never as { message: unknown }).message)],
       }),
     },
-    getContextUsage: () => ({ tokens: 1_000, contextWindow: 200_000, percent: 0.5 }),
+    getContextUsage: () => ({ tokens: 1_000, contextWindow: 200_000, percent: opts.usage?.percent ?? 0.5 }),
     ui: { notify: (m: string) => notices.push(m) },
   } as unknown as ExtensionContext;
   const config = defaultConfig();
   createGraftExtension({
-    loadConfig: async () => ({ ...config, extract: { ...config.extract, enabled: opts.enabled ?? true } }),
+    loadConfig: async () => ({
+      ...config,
+      extract: { ...config.extract, enabled: opts.enabled ?? true },
+      splice: { ...config.splice, enabled: false },
+    }),
     createCompletion: () => opts.completion ?? recordingCompletion([reply(JSON.stringify(DELTA))]).completion,
     gitRunner,
   })(pi);
@@ -308,6 +324,49 @@ describe("/annotate + /graft", () => {
     } as unknown as SessionEntry);
     await host.commands.get("annotate")!("", host.ctx);
     assert.equal(calls.length, 0);
+  });
+});
+
+describe("mid-session band bookkeeping", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+  const twoRounds = (host: ReturnType<typeof fakeHost>, n: number) => {
+    const p = host.branch.at(-1)?.id ?? null;
+    host.branch.push(msg(`u${n}`, p, "user", "x"), msg(`a${n}`, `u${n}`, "assistant", "y"));
+    host.branch.push(msg(`u${n}b`, `a${n}`, "user", "x"), msg(`a${n}b`, `u${n}b`, "assistant", "y"));
+  };
+  const turnEnd = async (host: ReturnType<typeof fakeHost>) => {
+    for (const h of host.handlers.get("turn_end") ?? []) await h({}, host.ctx);
+    await settle();
+  };
+
+  it("a manual record satisfies the current band; compaction resets bands", async () => {
+    const replies = Array.from({ length: 4 }, () => reply(JSON.stringify(DELTA)));
+    const { completion, calls } = recordingCompletion(replies);
+    const usage = { percent: 55 };
+    const host = fakeHost({ completion, usage });
+    twoRounds(host, 1);
+    await host.commands.get("annotate")!("", host.ctx);
+    assert.equal(calls.length, 1);
+    twoRounds(host, 2);
+    await turnEnd(host);
+    assert.equal(calls.length, 1, "band 50 already recorded by /annotate");
+    for (const h of host.handlers.get("session_compact") ?? []) await h({}, host.ctx);
+    await turnEnd(host);
+    assert.equal(calls.length, 2, "post-compaction span records again");
+  });
+
+  it("mid-session records need minNewRounds uncovered rounds", async () => {
+    const { completion, calls } = recordingCompletion([reply(JSON.stringify(DELTA)), reply(JSON.stringify(DELTA))]);
+    const usage = { percent: 55 };
+    const host = fakeHost({ completion, usage });
+    twoRounds(host, 1);
+    await turnEnd(host);
+    assert.equal(calls.length, 1);
+    usage.percent = 65;
+    const p = host.branch.at(-1)!.id;
+    host.branch.push(msg("u9", p, "user", "x"), msg("a9", "u9", "assistant", "y"));
+    await turnEnd(host);
+    assert.equal(calls.length, 1, "one new round < minNewRounds");
   });
 });
 

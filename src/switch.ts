@@ -56,10 +56,8 @@ export interface DispatchOptions {
  */
 export async function dispatchAutoSplice(
   pi: ExtensionAPI,
-  trigger: "idle" | "mid_session",
   sendOptions: DispatchOptions = {},
 ): Promise<DispatchResult> {
-  void trigger;
   const notify = (): void => {
     try {
       sendOptions.notify?.();

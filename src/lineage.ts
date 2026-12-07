@@ -8,6 +8,7 @@ import {
   tailRounds,
   toolCallPaths,
   type Msg,
+  type PiBranch,
   type PiEntry,
   type PiSessionFs,
 } from "retcon";
@@ -67,6 +68,8 @@ export interface LineageEntries {
   entries: StoredLineageEntry[];
   lastCoverageEndId: string | null;
   uncoveredRounds: number;
+  /** Parsed active branches S1..Sn as read from disk (reuse instead of re-parsing). */
+  branches: PiBranch[];
 }
 
 /**
@@ -96,6 +99,7 @@ export function loadLineageEntries(
     entries,
     lastCoverageEndId,
     uncoveredRounds: countCompletedRounds(uncovered),
+    branches: lineage,
   };
 }
 

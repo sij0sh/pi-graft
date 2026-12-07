@@ -1,6 +1,6 @@
 # Architecture Overview
 
-- **Status:** current (0.2.5)
+- **Status:** current (0.2.6)
 - **Last updated:** 2026-12-07
 
 `pi-graft` gives Pi Layer-3 session continuity through a single pipeline, **extract → record → compile → switch** ([ADR 0005](adr/0005-unified-extract-record-compile-pipeline.md)).
@@ -10,7 +10,9 @@
 ```mermaid
 flowchart TD
     PI["Pi Host (ExtensionAPI + SessionManager + auth.json)"]
-    IDX["src/index.ts (hooks, commands, triggers)"]
+    IDX["src/index.ts (hooks, record step, triggers)"]
+    CMD["src/commands.ts (/splice, /annotate, /graft)"]
+    SPL["src/splice.ts (splice orchestration)"]
     EXT["src/extract.ts (cache-warm extraction)"]
     ASM["src/assemble.ts (lineage fold + retcon.compileSession + seed)"]
     CMP["src/compact.ts (session_before_compact takeover)"]
@@ -33,6 +35,10 @@ flowchart TD
     RETCON["retcon (compiler + Pi session walkers)"]
 
     PI --> IDX
+    IDX --> CMD
+    IDX --> SPL
+    SPL --> GRD
+    SPL --> SWT
     IDX --> EXT
     IDX --> ASM
     IDX --> CMP
@@ -67,6 +73,7 @@ These are enforced by `npm run arch` ([scripts/check-boundaries.mjs](../scripts/
 - **Record:** `mergeGraftFields` (human-authority lock), staleness re-check, then `pi.appendEntry("pi-graft.v1")`.
 - **Compile:** reads the branch again so it includes the new entry, then `compileSplicedFork`: lineage fold → `CuratedCheckpoint` → `retcon.compileSession({tail, refreshTailReads})` → `seedFork` watermark.
 - **Switch:** mid-session it uses `abort` → `waitForIdle` → `switchSession` → resume. Automatic triggers dispatch `/splice --auto` to get a command context.
-- **Compaction takeover:** refresh (unless overflow) → `renderLedgerSummary` with Pi's `firstKeptEntryId`. An empty or stale ledger defers to native compaction.
+- **Compaction takeover:** refresh (unless overflow) → `renderLedgerSummary` with Pi's `firstKeptEntryId`. An empty or stale ledger defers to native compaction. `session_compact` resets usage-derived thresholds (mid-session bands, suppression floor).
+- **Prior-slice recovery:** `recover_hints` → `slices.ts` scores earlier slices (reusing the already-loaded lineage), skips retcon's synthetic fork prefix, filters decisions the lineage superseded or Turn 1 already carries, sanitizes recovered text. No recovered conclusions → recovered decisions/dead ends go to Turn 1 (retcon requires `primer.hypotheses` or `diagnosis`).
 - **Lineage:** retcon's `loadPiLineage` / `activeBranch` walk `parentId` chains across `parentSession` files, so abandoned `/tree` branches never leak in.
 - **External integrations:** see [.agents/system-context.yaml](../.agents/system-context.yaml) and [.agents/constraints.yaml](../.agents/constraints.yaml).

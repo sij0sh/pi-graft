@@ -1,37 +1,32 @@
-import { dirname, join } from "node:path";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import type {
-  ExtensionAPI,
-  ExtensionCommandContext,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { compileSplicedFork } from "./assemble.ts";
+import {
+  AUTO_DISPATCH_ARG,
+  cacheRatio,
+  registerCommands,
+  type RecordOutcome,
+  type RecordReason,
+} from "./commands.ts";
 import { handleBeforeCompact } from "./compact.ts";
-import { loadConfig as defaultLoadConfig, type GraftConfig, type ModelPair, type SpliceConfig } from "./config.ts";
+import { loadConfig as defaultLoadConfig, type GraftConfig, type ModelPair } from "./config.ts";
 import {
   createRegistryCompletion,
   extractState,
   type CompletionInterface,
   type ExtractResult,
-  type ExtractUsage,
 } from "./extract.ts";
 import type { GitRunner } from "./git.ts";
-import { checkPreconditions, nextSuppressionFloor, passesShrinkage, type TriggerKind } from "./guards.ts";
 import {
   findLatestParentEntry,
   hasUnresolvedToolCalls,
-  lastMessageEntryId,
   uncoveredWindow,
   type LineageFileReader,
 } from "./lineage.ts";
-import { findLatestEntry, ENTRY_CUSTOM_TYPE, type GraftEntryV1, type StoredGraftEntry } from "./schema.ts";
-import {
-  AUTO_DISPATCH_FALLBACK_NOTICE,
-  canSwitchDirectly,
-  dispatchAutoSplice,
-  isContextStale,
-  switchToFork,
-} from "./switch.ts";
+import { findLatestEntry, ENTRY_CUSTOM_TYPE, type StoredGraftEntry } from "./schema.ts";
+import { createSpliceRunner, defaultGetPiDefaults, safe, type SpliceState } from "./splice.ts";
+import { isContextStale, switchToFork } from "./switch.ts";
 
 /**
  * pi-graft: one pipeline — extract → record → compile → switch.
@@ -57,56 +52,6 @@ export interface GraftDependencies {
   now?: () => number;
 }
 
-function defaultGetPiDefaults(pi: ExtensionAPI): ModelPair | undefined {
-  const settings = pi.getSettings();
-  const provider = settings.defaultProvider?.trim();
-  const id = settings.defaultModel?.trim();
-  return provider && id ? { provider, id } : undefined;
-}
-
-/**
- * Fork-compaction (retcon target) model, highest wins: `splice.model` >
- * session `ctx.model` > Pi settings defaults > builtin default.
- */
-export function resolveSpliceModel(
-  ctx: Pick<ExtensionContext, "model">,
-  config: Pick<SpliceConfig, "model" | "defaultProvider" | "defaultModel">,
-  piDefaults: ModelPair | undefined,
-): { provider: string; model: string } {
-  if (config.model?.provider && config.model.id) {
-    return { provider: config.model.provider, model: config.model.id };
-  }
-  if (ctx.model?.provider && ctx.model.id) {
-    return { provider: ctx.model.provider, model: ctx.model.id };
-  }
-  if (piDefaults?.provider && piDefaults.id) {
-    return { provider: piDefaults.provider, model: piDefaults.id };
-  }
-  return { provider: config.defaultProvider, model: config.defaultModel };
-}
-
-const NO_SHRINKAGE_NOTICE = "pi-graft: fork skipped (net shrinkage < 15%); continuing on current session";
-const AUTO_DISPATCH_ARG = "--auto";
-const DRY_ARG = "--dry";
-const RESUME_PROMPT = "Continue with the task.";
-/** A queued `/splice --auto` older than this never fires. */
-export const AUTO_PENDING_TTL_MS = 60_000;
-/** Shutdown extraction budget: quitting must stay snappy. */
-export const SHUTDOWN_EXTRACT_CAP_MS = 3_000;
-const DISABLED_NOTICE = "pi-graft splice is disabled in pi-graft.json";
-
-export type RecordReason = "manual" | "splice" | "compact" | "idle" | "mid_session" | "shutdown";
-
-export type RecordOutcome =
-  | { status: "appended"; entry: GraftEntryV1; usage?: ExtractUsage; coldRisk?: boolean }
-  | { status: "skipped"; reason: string; error?: string };
-
-function cacheRatio(usage: ExtractUsage | undefined): string {
-  if (!usage) return "cache n/a";
-  const total = usage.input + usage.cacheRead + usage.cacheWrite;
-  return total > 0 ? `cache ${Math.round((usage.cacheRead / total) * 100)}%` : "cache n/a";
-}
-
 /** Opt-in payload dumps for cache-parity debugging (`PI_GRAFT_DEBUG_DIR`). */
 function debugDump(kind: string, payload: unknown): void {
   const dir = process.env.PI_GRAFT_DEBUG_DIR;
@@ -119,12 +64,14 @@ function debugDump(kind: string, payload: unknown): void {
   }
 }
 
-function safe<T>(fn: () => T): T | undefined {
-  try {
-    return fn();
-  } catch {
-    return undefined;
-  }
+/** Floor of the 10-point usage band `percent` falls in. */
+function midBand(percent: number): number {
+  return Math.floor(percent / 10) * 10;
+}
+
+function abortedPromise(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
 }
 
 export function createGraftExtension(deps: GraftDependencies = {}) {
@@ -150,13 +97,23 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     /** Highest mid-session band (percent floor) already recorded. */
     let recordedMidBand = 0;
 
-    let spliceInFlight = false;
-    let newRoundsSinceFork = 0;
-    let suppressedUntilTokens: number | undefined;
-    let failedAtLeafId: string | undefined;
-    let shrinkageNotified = false;
-    let pendingAutoSplice: { trigger: "idle" | "mid_session"; messageId: string; at: number } | undefined;
-    let autoDispatchNotified = false;
+    const splice: SpliceState = {
+      spliceInFlight: false,
+      newRoundsSinceFork: 0,
+      suppressedUntilTokens: undefined,
+      failedAtLeafId: undefined,
+      shrinkageNotified: false,
+      pendingAutoSplice: undefined,
+      autoDispatchNotified: false,
+    };
+
+    /** Usage-derived thresholds: stale once the context shrinks (fork or compaction). */
+    const resetThresholds = (): void => {
+      recordedMidBand = 0;
+      wireSnapshot = undefined;
+      splice.suppressedUntilTokens = undefined;
+      splice.shrinkageNotified = false;
+    };
 
     const resetSession = (): void => {
       generation += 1;
@@ -164,14 +121,11 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       extractAbort = null;
       extractInFlight = null;
       lastFailedLeafId = null;
-      recordedMidBand = 0;
-      wireSnapshot = undefined;
-      spliceInFlight = false;
-      newRoundsSinceFork = 0;
-      suppressedUntilTokens = undefined;
-      failedAtLeafId = undefined;
-      shrinkageNotified = false;
-      pendingAutoSplice = undefined;
+      resetThresholds();
+      splice.spliceInFlight = false;
+      splice.newRoundsSinceFork = 0;
+      splice.failedAtLeafId = undefined;
+      splice.pendingAutoSplice = undefined;
     };
 
     const getConfig = (ctx: ExtensionContext): Promise<GraftConfig> => {
@@ -226,9 +180,17 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       }
       if (!config.extract.enabled) return { status: "skipped", reason: "disabled" };
 
-      if (extractInFlight) {
+      // The budget covers waiting on an in-flight extraction plus this one.
+      const budget = opts.budgetMs ? AbortSignal.timeout(opts.budgetMs) : undefined;
+      while (extractInFlight) {
         if (!manual) return { status: "skipped", reason: "in_flight" };
-        await extractInFlight.catch(() => undefined);
+        const pending = extractInFlight;
+        // Budgeted (shutdown): this record supersedes the background one.
+        if (budget) extractAbort?.abort();
+        const settled = pending.catch(() => undefined);
+        await (budget ? Promise.race([settled, abortedPromise(budget)]) : settled);
+        if (budget?.aborted) return { status: "skipped", reason: "budget_exceeded" };
+        if (extractInFlight === pending) break;
       }
       if (safe(() => isContextStale(ctx)) !== false) return { status: "skipped", reason: "stale_context" };
 
@@ -253,7 +215,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       extractAbort = abort;
       const signals = [abort.signal];
       if (opts.signal) signals.push(opts.signal);
-      if (opts.budgetMs) signals.push(AbortSignal.timeout(opts.budgetMs));
+      if (budget) signals.push(budget);
 
       const task = (async (): Promise<RecordOutcome> => {
         let result: ExtractResult;
@@ -299,6 +261,10 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
         }
         pi.appendEntry(ENTRY_CUSTOM_TYPE, result.entry);
         lastFailedLeafId = null;
+        // Any record satisfies the current mid-session band (no redundant
+        // extraction one turn after an idle or /annotate record).
+        const percent = safe(() => ctx.getContextUsage())?.percent;
+        if (typeof percent === "number") recordedMidBand = Math.max(recordedMidBand, midBand(percent));
         if (config.extract.notifyOnExtract && !manual) {
           notify(ctx, `pi-graft: recorded (${reason}; ${cacheRatio(result.usage)})`, "info");
         }
@@ -319,203 +285,17 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
 
     // ---------------------------------------------------------------- splice (compile + switch)
 
-    const runSplice = async (
-      ctx: ExtensionContext,
-      trigger: TriggerKind,
-      opts: { userHint?: string; cmdCtx?: ExtensionCommandContext; dry?: boolean; resumeAfter?: boolean } = {},
-    ): Promise<boolean> => {
-      if (spliceInFlight) return false;
-      if (safe(() => isContextStale(ctx)) !== false) return false;
-      const snap = safe(() => ({ branch: ctx.sessionManager.getBranch(), leaf: ctx.sessionManager.getLeafId() }));
-      if (!snap?.leaf || snap.branch.length === 0) return false;
-      const initialLeafId = snap.leaf;
-      const initialMessageId = lastMessageEntryId(snap.branch);
-      if (!initialMessageId) return false;
-
-      let config: SpliceConfig;
-      try {
-        config = (await getConfig(ctx)).splice;
-      } catch {
-        return false;
-      }
-      if (!config.enabled) {
-        if (trigger === "manual") notify(ctx, DISABLED_NOTICE, "warning");
-        return false;
-      }
-      if (safe(() => isContextStale(ctx)) !== false) return false;
-      const usage = safe(() => ctx.getContextUsage());
-      const decision = checkPreconditions(
-        trigger,
-        {
-          percent: usage?.percent ?? null,
-          tokens: usage?.tokens ?? null,
-          newRoundsSinceFork,
-          suppressedUntilTokens,
-          leafId: initialLeafId,
-          failedAtLeafId,
-        },
-        {
-          idleThresholdPercent: config.idleThresholdPercent,
-          midSessionThresholdPercent: config.midSessionThresholdPercent,
-          minRoundsSinceFork: config.minRoundsSinceFork,
-          shrinkageRatio: config.shrinkageRatio,
-          suppressedBypassTokens: config.suppressedBypassTokens,
-        },
-      );
-      if (!decision.fire) return false;
-
-      const switchCtx = opts.cmdCtx ?? (canSwitchDirectly(ctx) ? ctx : undefined);
-      if (!switchCtx && trigger !== "shutdown") {
-        // Automatic triggers run on ExtensionContext (no switchSession):
-        // dispatch `/splice --auto` to get a real command context.
-        if (trigger === "idle" || trigger === "mid_session") {
-          if (pendingAutoSplice?.messageId === initialMessageId) return false;
-          pendingAutoSplice = { trigger, messageId: initialMessageId, at: now() };
-          const result = await dispatchAutoSplice(pi, trigger, {
-            notify: () => {
-              if (autoDispatchNotified) return;
-              autoDispatchNotified = true;
-              notify(ctx, AUTO_DISPATCH_FALLBACK_NOTICE, "warning");
-            },
-          });
-          if (result === "unsupported") {
-            pendingAutoSplice = undefined;
-            return false;
-          }
-          return true;
-        }
-        return false;
-      }
-
-      const currentTokens = usage?.tokens ?? null;
-      const paths = safe(() => {
-        const file = ctx.sessionManager.getSessionFile?.();
-        return { file, dir: file ? dirname(file) : (config.fallbackSessionDir ?? ctx.sessionManager.getSessionDir()) };
-      });
-      if (!paths) return false;
-
-      spliceInFlight = true;
-      try {
-        // 1. extract → record, on the untouched live prefix, BEFORE compiling.
-        await runRecord(ctx, trigger === "shutdown" ? "shutdown" : "splice", {
-          ...(trigger === "shutdown" ? { budgetMs: SHUTDOWN_EXTRACT_CAP_MS } : {}),
-        });
-        if (isContextStale(ctx)) return false;
-
-        // 2. compile from the branch as it stands now (with the fresh entry).
-        const freshBranch = ctx.sessionManager.getBranch();
-        const anchorMessageId = lastMessageEntryId(freshBranch);
-        if (!anchorMessageId) return false;
-        const spliceModel = resolveSpliceModel(ctx, config, getPiDefaults(pi));
-        const result = await compile({
-          cwd: ctx.cwd,
-          sessionFile: paths.file,
-          sessionDir: paths.dir,
-          branch: freshBranch.slice(),
-          provider: spliceModel.provider,
-          model: spliceModel.model,
-          thinking: ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "low",
-          tailRounds: trigger === "mid_session" ? config.midSessionTailRounds : config.idleTailRounds,
-          userHint: opts.userHint,
-          rememberScript: config.rememberScript,
-          rememberTimeoutMs: config.rememberTimeoutMs,
-          maxTailTokens: config.maxTailTokens,
-          maxLineageDepth: config.maxLineageDepth,
-          sessionName: safe(() => ctx.sessionManager.getSessionName?.()),
-        });
-
-        if (opts.dry) {
-          rmSync(result.fork, { force: true });
-          const before = currentTokens !== null ? `${currentTokens}` : "?";
-          const tg = result.tailGuard.engaged ? ", tail trimmed" : "";
-          notify(
-            ctx,
-            `pi-splice --dry: ${before} -> ~${result.approxTokens} tok, ${result.messageCount} msgs, ` +
-              `${result.files.length} files, tail ${result.tailAppended} msgs${tg} (${spliceModel.provider}/${spliceModel.model})`,
-            "info",
-          );
-          return true;
-        }
-        if (result.tailGuard?.droppedToEmpty) {
-          notify(ctx, "pi-graft: tail overflow — forked without verbatim tail to preserve shrinkage", "warning");
-        }
-        if (trigger !== "manual" && currentTokens !== null) {
-          if (!passesShrinkage(currentTokens, result.approxTokens, config.shrinkageRatio)) {
-            rmSync(result.fork, { force: true });
-            suppressedUntilTokens = nextSuppressionFloor(currentTokens, config.suppressedBypassTokens);
-            if (!shrinkageNotified) {
-              shrinkageNotified = true;
-              notify(ctx, NO_SHRINKAGE_NOTICE, "warning");
-            }
-            return false;
-          }
-        }
-        // Shutdown: leave the fork on disk for the next `pi --continue`.
-        if (trigger === "shutdown") return true;
-        if (!switchCtx) return false;
-
-        // 3. switch, unless the conversation moved while compiling.
-        if (isContextStale(ctx) || lastMessageEntryId(ctx.sessionManager.getBranch()) !== anchorMessageId) {
-          rmSync(result.fork, { force: true });
-          return false;
-        }
-        const switched = await switchFork(switchCtx, result.fork, {
-          ...(opts.resumeAfter ? { resumePrompt: RESUME_PROMPT } : {}),
-        });
-        if (!switched) {
-          failedAtLeafId = initialLeafId;
-          rmSync(result.fork, { force: true });
-          return false;
-        }
-        const before = currentTokens !== null ? `${currentTokens}` : "?";
-        const recovered = result.recoveredSlices?.length ? `, recovered ${result.recoveredSlices.length} prior slice(s)` : "";
-        notify(ctx, `pi-splice: forked (${trigger}) ${before} -> ~${result.approxTokens} tok${recovered}`, "info");
-        return true;
-      } catch (error) {
-        // Fail-closed: leave the current session untouched for native compaction.
-        failedAtLeafId = initialLeafId;
-        if (trigger === "manual") {
-          notify(ctx, `pi-splice failed: ${error instanceof Error ? error.message : String(error)}`, "error");
-        }
-        return false;
-      } finally {
-        spliceInFlight = false;
-      }
-    };
-
-    /**
-     * Dispatched `--auto` splice on a real command context. Mid-session: stop
-     * the run at this turn boundary, then resume on the fork (or here).
-     */
-    const runAutoSplice = async (cmdCtx: ExtensionCommandContext, trigger: "idle" | "mid_session"): Promise<void> => {
-      try {
-        if (isContextStale(cmdCtx)) return;
-        if (hasUnresolvedToolCalls(cmdCtx.sessionManager.getBranch())) return;
-      } catch {
-        return;
-      }
-      let stopped = false;
-      if (trigger === "mid_session") {
-        try {
-          if (!cmdCtx.isIdle()) {
-            cmdCtx.abort();
-            stopped = true;
-            await cmdCtx.waitForIdle();
-          }
-          if (isContextStale(cmdCtx) || hasUnresolvedToolCalls(cmdCtx.sessionManager.getBranch())) return;
-        } catch {
-          return;
-        }
-      }
-      const forked = await runSplice(cmdCtx, trigger, { cmdCtx, resumeAfter: stopped });
-      if (!forked && stopped) {
-        try {
-          if (!isContextStale(cmdCtx)) await pi.sendUserMessage(RESUME_PROMPT);
-        } catch {
-          // best-effort resume
-        }
-      }
-    };
+    const { runSplice, runAutoSplice } = createSpliceRunner({
+      pi,
+      state: splice,
+      getSpliceConfig: async (ctx) => (await getConfig(ctx)).splice,
+      runRecord: (ctx, reason, opts) => runRecord(ctx, reason, opts),
+      notify,
+      compile,
+      switchFork,
+      getPiDefaults,
+      now,
+    });
 
     // ---------------------------------------------------------------- automatic triggers
 
@@ -528,14 +308,9 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       if (percent === null) return;
       const threshold = kind === "idle" ? ex.idleThresholdPercent : ex.midSessionThresholdPercent;
       if (percent < threshold) return;
-      if (kind === "mid_session") {
-        // Once per 10-point band above the threshold.
-        const band = Math.floor(percent / 10) * 10;
-        if (band <= recordedMidBand) return;
-        const out = await runRecord(ctx, kind);
-        if (out.status === "appended") recordedMidBand = band;
-        return;
-      }
+      // Mid-session: once per 10-point band above the threshold
+      // (runRecord advances `recordedMidBand` on every append).
+      if (kind === "mid_session" && midBand(percent) <= recordedMidBand) return;
       const branch = safe(() => ctx.sessionManager.getBranch());
       if (!branch) return;
       if (uncoveredWindow(branch, findLatestEntry(branch)).rounds < ex.minNewRounds) return;
@@ -572,6 +347,12 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       resetSession();
     });
 
+    // Compaction shrinks the context: bands and suppression floors measured
+    // against the pre-compaction span no longer apply.
+    pi.on("session_compact", () => {
+      resetThresholds();
+    });
+
     if (process.env.PI_GRAFT_DEBUG_DIR) {
       pi.on("before_provider_request", (event) => {
         debugDump("main", event?.payload);
@@ -599,7 +380,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     });
 
     pi.on("turn_end", (_event, ctx) => {
-      newRoundsSinceFork += 1;
+      splice.newRoundsSinceFork += 1;
       onAutoEvent(ctx, "mid_session");
     });
 
@@ -615,7 +396,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     });
 
     pi.on("session_before_compact", async (event, ctx) => {
-      if (spliceInFlight) return undefined;
+      if (splice.spliceInFlight) return undefined;
       return handleBeforeCompact(
         event,
         ctx,
@@ -626,95 +407,26 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
 
     // ---------------------------------------------------------------- commands
 
-    const spliceCommand = {
-      description: "Record state, compile a fresh retcon fork from session lineage, and switch to it",
-      handler: async (args: string, cmdCtx: ExtensionCommandContext) => {
-        const trimmed = args.trim();
-        if (trimmed === AUTO_DISPATCH_ARG) {
-          const pending = pendingAutoSplice;
-          pendingAutoSplice = undefined;
-          if (!pending || now() - pending.at > AUTO_PENDING_TTL_MS) return;
-          await runAutoSplice(cmdCtx, pending.trigger);
-          return;
-        }
-        pendingAutoSplice = undefined;
-        const dry = trimmed === DRY_ARG || trimmed.startsWith(`${DRY_ARG} `);
-        const hint = dry ? trimmed.slice(DRY_ARG.length).trim() : trimmed;
-        await runSplice(cmdCtx, "manual", { userHint: hint || undefined, cmdCtx, dry });
+    registerCommands(pi, {
+      runRecord: (ctx, reason, opts) => runRecord(ctx, reason, opts),
+      runManualSplice: (cmdCtx, opts) => runSplice(cmdCtx, "manual", { ...opts, cmdCtx }),
+      runAutoSplice,
+      takePendingAutoSplice: () => {
+        const pending = splice.pendingAutoSplice;
+        splice.pendingAutoSplice = undefined;
+        return pending;
       },
-    };
-    pi.registerCommand("splice", spliceCommand);
-    pi.registerCommand("fork-compact", spliceCommand);
-
-    pi.registerCommand("annotate", {
-      description: "Record a cache-warm pi-graft.v1 state checkpoint now (--force re-runs when up to date)",
-      handler: async (args, cmdCtx) => {
-        const force = args.split(/\s+/).includes("--force");
-        const out = await runRecord(cmdCtx, "manual", { force });
-        if (out.status === "appended") {
-          const e = out.entry;
-          const active = e.decisions.filter((d) => d.status === "active").length;
-          notify(
-            cmdCtx,
-            `pi-graft: recorded (${e.topics.join(", ") || "no topics"}; ${active} active decisions; ` +
-              `goal: ${e.rolling_state.goal || "n/a"}; ${cacheRatio(out.usage)})`,
-            "info",
-          );
-        } else if (out.reason === "up_to_date") {
-          notify(cmdCtx, "pi-graft: already up to date (use /annotate --force to re-run)", "info");
-        } else if (out.reason === "empty_session") {
-          notify(cmdCtx, "pi-graft: nothing to record yet", "info");
-        } else if (out.reason === "disabled") {
-          notify(cmdCtx, "pi-graft extraction is disabled in pi-graft.json", "warning");
-        } else if (out.reason === "no_headroom") {
-          notify(cmdCtx, "pi-graft: no context headroom for a cache-warm checkpoint", "warning");
-        } else if (out.reason === "no_model") {
-          notify(cmdCtx, "pi-graft: no session model available", "warning");
-        } else if (out.reason === "tool_in_flight") {
-          notify(cmdCtx, "pi-graft: a tool call is still running; try again after it finishes", "info");
-        }
-      },
-    });
-
-    const graftStatusHandler = async (_args: string, cmdCtx: ExtensionContext): Promise<void> => {
-      if (safe(() => isContextStale(cmdCtx)) !== false) return;
-      const branch = safe(() => cmdCtx.sessionManager.getBranch());
-      if (!branch) return;
-      const latestOnBranch = findLatestEntry(branch);
-      const latest = latestOnBranch ?? (await inheritedEntry(cmdCtx));
-      const window = uncoveredWindow(branch, latestOnBranch);
-      if (!latest) {
-        notify(cmdCtx, `pi-graft: no records on this branch yet (uncovered: ${window.rounds} rounds)`, "info");
-        return;
-      }
-      const d = latest.data;
-      const active = d.decisions.filter((x) => x.status === "active").length;
-      const sourceTag = latestOnBranch ? "" : " [inherited from parent]";
-      notify(
-        cmdCtx,
-        [
-          `pi-graft (${d.producer_model}, leaf ${d.coverage_end_id.slice(0, 8)})${sourceTag}:`,
-          `  goal: ${d.rolling_state.goal || "(none)"}`,
-          `  next: ${d.rolling_state.next_step || "(none)"}`,
-          `  topics: ${d.topics.join(", ") || "(none)"}`,
-          `  decisions: ${active} active / ${d.decisions.length} total | pitfalls: ${d.pitfalls.length} | invariants: ${d.invariants.length} | dead_ends: ${d.dead_ends.length}`,
-          `  git: ${d.git_head ? d.git_head.slice(0, 8) : "n/a"} (${d.dirty_files.length} dirty) | uncovered: ${window.rounds} rounds`,
-        ].join("\n"),
-        "info",
-      );
-    };
-    pi.registerCommand("graft", {
-      description: "Show the latest pi-graft.v1 state and uncovered rounds on this branch",
-      handler: graftStatusHandler,
-    });
-    pi.registerCommand("reel", {
-      description: "Legacy alias for /graft",
-      handler: graftStatusHandler,
+      inheritedEntry,
+      notify,
+      now,
     });
   };
 }
 
 export default createGraftExtension();
+
+export { AUTO_PENDING_TTL_MS, type RecordOutcome, type RecordReason } from "./commands.ts";
+export { resolveSpliceModel, SHUTDOWN_EXTRACT_CAP_MS } from "./splice.ts";
 
 export {
   ENTRY_CUSTOM_TYPE,

@@ -195,7 +195,6 @@ describe("splice model resolution", () => {
         ...defaultConfig().splice,
         model: { provider: "A", id: "a" },
         minRoundsSinceFork: 1,
-        flushLedgerBeforeSplice: false,
       }),
       getPiDefaults: () => ({ provider: "P", id: "p" }),
       compile: (async (input: { provider: string; model: string }) => {
@@ -222,7 +221,6 @@ describe("splice model resolution", () => {
       loadConfig: async () => ({
         ...defaultConfig().splice,
         minRoundsSinceFork: 1,
-        flushLedgerBeforeSplice: false,
       }),
       compile: (async (input: { provider: string; model: string }) => {
         seen = { provider: input.provider, model: input.model };
@@ -253,7 +251,6 @@ describe("splice extension", () => {
       loadConfig: async () => ({
         ...defaultConfig().splice,
         minRoundsSinceFork: 1,
-        flushLedgerBeforeSplice: false,
       }),
       compile: (async (input: { branch: SessionEntry[] }) => {
         seenBranchLen = input.branch.length;

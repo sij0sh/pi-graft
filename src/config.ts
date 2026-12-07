@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
   CONFIG_DIR_NAME,
   getAgentDir,
@@ -8,16 +7,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 export const DEFAULT_MAX_TOKENS = 2_048;
-
-export const THINKING_LEVELS = [
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-] as const satisfies readonly ModelThinkingLevel[];
 
 
 export interface ModelPair {
@@ -73,6 +62,8 @@ export interface SpliceConfig {
   maxTailTokens: number;
   /** Cap on parentSession ancestry walk (S1..Sn). */
   maxLineageDepth: number;
+  /** Token budget for prior-slice recovery lines (`recover_hints`). */
+  maxRecoveredTokens: number;
   /** Optional path to a `remember` script for static graph impact + verified pitfalls. */
   rememberScript?: string;
   /** Bounded `remember checkpoint` budget in ms; failures fall open. */
@@ -101,6 +92,7 @@ export function defaultSpliceConfig(): SpliceConfig {
     midSessionTailRounds: 4,
     maxTailTokens: 16_000,
     maxLineageDepth: 16,
+    maxRecoveredTokens: 4_000,
     rememberScript: undefined,
     rememberTimeoutMs: 8_000,
     defaultProvider: "commandcode",
@@ -249,6 +241,7 @@ function mergeSpliceConfig(
     "midSessionTailRounds",
     "maxTailTokens",
     "maxLineageDepth",
+    "maxRecoveredTokens",
     "rememberScript",
     "rememberTimeoutMs",
     "model",
@@ -297,6 +290,9 @@ function mergeSpliceConfig(
   }
   if (raw.maxLineageDepth !== undefined) {
     next.maxLineageDepth = parsePositiveInt(raw.maxLineageDepth, `${sourceLabel}.maxLineageDepth`);
+  }
+  if (raw.maxRecoveredTokens !== undefined) {
+    next.maxRecoveredTokens = parsePositiveInt(raw.maxRecoveredTokens, `${sourceLabel}.maxRecoveredTokens`);
   }
   if (raw.rememberScript !== undefined) {
     if (typeof raw.rememberScript !== "string") {

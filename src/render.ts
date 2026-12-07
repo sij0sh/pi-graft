@@ -23,7 +23,6 @@ export function buildGoalBlock(
   goal: string,
   rolling: RollingView | null,
   active: ForkItem[],
-  reactivated: ForkItem[],
   userHint?: string,
 ): string {
   const parts: string[] = [goal];
@@ -42,7 +41,7 @@ export function buildGoalBlock(
   if (decisions.length > 0) {
     parts.push(`Settled decisions:\n${bullets(decisions.map((d) => d.text))}`);
   }
-  const deadEnds = [...active, ...reactivated].filter((i) => i.kind === "dead_end");
+  const deadEnds = active.filter((i) => i.kind === "dead_end");
   if (deadEnds.length > 0) {
     parts.push(
       `Abandoned approaches (do not repeat):\n${bullets(deadEnds.map((x) => `${x.text}${x.reason ? ` (${x.reason})` : ""}`))}`,

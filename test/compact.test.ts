@@ -132,7 +132,7 @@ describe("session_before_compact ledger takeover", () => {
 
 describe("render", () => {
   it("goal block carries open issues and completed work", () => {
-    const text = buildGoalBlock("g", { in_progress: [], next_step: "n", open_issues: ["oi"], completed: ["done1"] }, [], []);
+    const text = buildGoalBlock("g", { in_progress: [], next_step: "n", open_issues: ["oi"], completed: ["done1"] }, []);
     assert.match(text, /Open issues \(unresolved\):\n- oi/);
     assert.match(text, /Already done:\n- done1/);
   });

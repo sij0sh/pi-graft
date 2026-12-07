@@ -141,6 +141,31 @@ describe("remember_plugin.py round-trip", () => {
     assert.equal(row?.authority, "assistant");
   });
 
+  it("skips pi-graft/splice-seed watermarks (no duplicate deltas, provenance kept)", () => {
+    if (!hasPython()) {
+      console.log("SKIP remember-plugin test: python3 not available");
+      return;
+    }
+    const real = graftPayload("a1", "Original rule", "human", ["src/api.ts"]);
+    const seed = { ...real, coverage_end_id: "f1", has_human_turn: false, producer_model: "pi-graft/splice-seed" };
+    const { status, stdout, stderr } = runPlugin({
+      schema_version: 1,
+      repo: "/repo",
+      parent_sessions: { s2: "s1" },
+      entries: [
+        { recording_id: "r1", session: "s1", entry_id: "c1", timestamp: "2026-12-03T00:00:01Z", order: 1, custom_type: "pi-graft.v1", payload: real, cite: "cite-1", ref: "ref-1" },
+        { recording_id: "r1", session: "s2", entry_id: "seed", timestamp: "2026-12-03T00:00:02Z", order: 2, custom_type: "pi-graft.v1", payload: seed, cite: "cite-seed", ref: "ref-seed" },
+      ],
+    });
+    assert.equal(status, 0, `plugin failed: ${stderr}`);
+    const tables = (JSON.parse(stdout) as { tables: { graft_deltas: { rows: unknown[] }; graft_items: { rows: Array<Record<string, unknown>> } } }).tables;
+    assert.equal(tables.graft_deltas.rows.length, 1);
+    const row = tables.graft_items.rows.find((r) => r.text === "Original rule");
+    assert.equal(row?.kind, "invariant");
+    assert.equal(row?.session, "s1");
+    assert.equal(row?.cite, "cite-1");
+  });
+
   it("rejects wrong protocol versions", () => {
     if (!hasPython()) {
       console.log("SKIP remember-plugin test: python3 not available");

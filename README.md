@@ -67,7 +67,6 @@ remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v1"],"command":[
 }
 ```
 
-Full descriptor with the `tables` column map lives in `src/index.ts` docs and
 `schemas/pi-graft-entry.v1.json` is the wire SSOT for both TypeScript and Python.
 
 > **XDG note:** `remember` today reads plugins from `$REMEMBER_PLUGINS`,
@@ -104,6 +103,7 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "midSessionTailRounds": 4,
     "maxTailTokens": 16000,
     "maxLineageDepth": 16,
+    "maxRecoveredTokens": 4000,
     "rememberTimeoutMs": 8000,
     "defaultProvider": "commandcode",
     "defaultModel": "deepseek/deepseek-v4.1-flash",

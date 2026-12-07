@@ -4,7 +4,7 @@ import type {
   SessionBeforeCompactResult,
 } from "@earendil-works/pi-coding-agent";
 import type { SpliceConfig } from "./config.ts";
-import { loadLineageEntries } from "./lineage.ts";
+import { loadLineageEntries, type LineageEntries } from "./lineage.ts";
 import { reduceGraftEntries, type ReducedGraft } from "./schema.ts";
 import { renderLedgerSummary } from "./render.ts";
 
@@ -46,11 +46,15 @@ export function buildLedgerCompaction(
   event: Pick<SessionBeforeCompactEvent, "preparation" | "branchEntries" | "customInstructions" | "reason">,
   sessionFile: string | undefined,
   config: Pick<SpliceConfig, "compactTakeover" | "compactMaxUncoveredRounds" | "maxLineageDepth">,
+  /** Lineage already loaded for `event.branchEntries` (skips a second S1..Sn parse). */
+  preloaded?: LineageEntries,
 ): SessionBeforeCompactResult | undefined {
   if (config.compactTakeover !== "ledger") return undefined;
-  const loaded = loadLineageEntries(sessionFile, event.branchEntries, {
-    maxLineageDepth: config.maxLineageDepth,
-  });
+  const loaded =
+    preloaded ??
+    loadLineageEntries(sessionFile, event.branchEntries, {
+      maxLineageDepth: config.maxLineageDepth,
+    });
   if (loaded.entries.length === 0) return undefined;
   const reduced = reduceGraftEntries(loaded.entries.map((e) => e.data));
   if (isEmptyReduced(reduced)) return undefined;
@@ -96,15 +100,18 @@ export async function handleBeforeCompact(
     if (!config.enabled || config.compactTakeover !== "ledger" || event.signal?.aborted) return undefined;
     const sessionFile = ctx.sessionManager.getSessionFile?.();
     let current = event;
+    let preloaded: LineageEntries | undefined;
     if (refresh && event.reason !== "overflow") {
       const before = loadLineageEntries(sessionFile, event.branchEntries, { maxLineageDepth: config.maxLineageDepth });
       if (before.uncoveredRounds > 0) {
         await refresh(event.signal);
         if (event.signal?.aborted) return undefined;
         current = { ...event, branchEntries: ctx.sessionManager.getBranch() };
+      } else {
+        preloaded = before;
       }
     }
-    const result = buildLedgerCompaction(current, sessionFile, config);
+    const result = buildLedgerCompaction(current, sessionFile, config, preloaded);
     if (result && !event.signal?.aborted) {
       try {
         ctx.ui.notify(`pi-graft: ledger compaction (${event.reason})`, "info");

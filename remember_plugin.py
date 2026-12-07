@@ -87,11 +87,18 @@ def _lineage_depth(session: str | None, parent_map: dict[str, str]) -> int:
     return depth
 
 
+# Fork watermark: a full-state copy of the parent ledger, not a new delta.
+SEED_PRODUCER = "pi-graft/splice-seed"
+
+
 def _valid_payload(payload: Any) -> bool:
     # Optional `recover_hints` (schema v1, pi-graft >= 0.2.1) is momentary fork
     # input, not durable knowledge: accepted, intentionally not indexed.
+    # Splice seeds are skipped: re-ingesting them duplicates deltas and
+    # overwrites every carried item's provenance with the synthetic seed.
     return (
         isinstance(payload, dict)
+        and payload.get("producer_model") != SEED_PRODUCER
         and payload.get("schema_version") == 1
         and isinstance(payload.get("coverage_end_id"), str)
         and bool(payload.get("coverage_end_id"))

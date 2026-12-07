@@ -130,6 +130,32 @@ function firstUserGoal(branch: readonly SessionEntry[], cwd: string): string {
 
 export { buildGoalBlock } from "./render.ts";
 
+/**
+ * Decisions prior-slice recovery must not resurrect: every id/statement whose
+ * latest status across the whole lineage is not active (or that an active
+ * decision supersedes), plus decisions Turn 1 already carries.
+ */
+function settledDecisions(
+  lineage: readonly GraftEntryV1[],
+  inTurn1: readonly { id: string; statement: string }[],
+): { ids: Set<string>; statements: Set<string> } {
+  const byId = new Map<string, string>();
+  const byStatement = new Map<string, string>();
+  const superseded = new Set<string>();
+  for (const entry of lineage) {
+    for (const d of entry.decisions) {
+      byId.set(d.id, d.status);
+      byStatement.set(d.statement, d.status);
+      if (d.supersedes) superseded.add(d.supersedes);
+    }
+  }
+  const ids = new Set(superseded);
+  for (const [id, status] of byId) if (status !== "active") ids.add(id);
+  const statements = new Set(inTurn1.map((d) => d.statement));
+  for (const [statement, status] of byStatement) if (status !== "active") statements.add(statement);
+  return { ids, statements };
+}
+
 function forkFileName(): string {
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
   return `${ts}_${randomUUID()}.jsonl`;
@@ -176,16 +202,13 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     ...keyPaths,
   ]);
   const forked = selectForFork(lineage, [...workingPaths]);
-  const toItems = (): { active: ForkItem[]; reactivated: ForkItem[] } => {
-    const active: ForkItem[] = [
-      ...forked.decisions.filter((d) => d.status === "active").map((d) => ({ kind: "decision", text: `${d.id}: ${d.statement}` })),
-      ...forked.pitfalls.map((p) => ({ kind: "pitfall", text: p.statement })),
-      ...forked.invariants.map((v) => ({ kind: "invariant", text: v.statement })),
-      ...forked.dead_ends.map((x) => ({ kind: "dead_end", text: x.approach, reason: x.reason })),
-    ];
-    return { active, reactivated: [] };
-  };
-  const { active, reactivated } = toItems();
+  const activeDecisions = forked.decisions.filter((d) => d.status === "active");
+  // Turn 1 renders only decisions and dead ends; pitfalls/invariants travel
+  // as verified_pitfalls / verified_invariants.
+  const active: ForkItem[] = [
+    ...activeDecisions.map((d) => ({ kind: "decision", text: `${d.id}: ${d.statement}` })),
+    ...forked.dead_ends.map((x) => ({ kind: "dead_end", text: x.approach, reason: x.reason })),
+  ];
 
   const rawGoal =
     (reduced.rolling_state?.goal.trim() ? reduced.rolling_state.goal : "") ||
@@ -204,13 +227,18 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     : undefined;
 
   // Prior-slice recovery, only when the live model asked for it.
-  const recovered = recoverFromPriorSlices({
-    sessionFile: input.sessionFile,
-    cwd: input.cwd,
-    hints: reduced.recover_hints,
-    maxLineageDepth: input.maxLineageDepth ?? 16,
-    maxRecoveredTokens: input.maxRecoveredTokens,
-  });
+  const recovered = reduced.recover_hints
+    ? recoverFromPriorSlices({
+        sessionFile: input.sessionFile,
+        cwd: input.cwd,
+        hints: reduced.recover_hints,
+        maxLineageDepth: input.maxLineageDepth ?? 16,
+        maxRecoveredTokens: input.maxRecoveredTokens,
+        lineage: loaded.branches,
+        skipDecisions: settledDecisions(lineage, activeDecisions),
+        skipDeadEnds: new Set(forked.dead_ends.map((x) => x.approach)),
+      })
+    : undefined;
 
   const files = Array.from(
     new Set([
@@ -229,16 +257,24 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     ...(rem?.verifiedPitfalls ?? []),
   ].slice(0, 6);
 
+  // retcon rejects a primer with neither diagnosis nor hypotheses: without
+  // recovered conclusions, recovered decisions/dead ends go to Turn 1.
   const primer =
-    recovered && (recovered.hypotheses.length || recovered.decisions.length || recovered.dead_ends.length)
+    recovered && recovered.hypotheses.length > 0
       ? {
           diagnosis: [],
-          ...(recovered.hypotheses.length ? { hypotheses: recovered.hypotheses } : {}),
+          hypotheses: recovered.hypotheses,
           ...(recovered.decisions.length ? { decisions: recovered.decisions } : {}),
           ...(recovered.dead_ends.length ? { dead_ends: recovered.dead_ends } : {}),
           edit_plan: [],
         }
       : undefined;
+  if (recovered && !primer) {
+    active.push(
+      ...recovered.decisions.map((text) => ({ kind: "decision", text })),
+      ...recovered.dead_ends.map((text) => ({ kind: "dead_end", text })),
+    );
+  }
 
   const dialect = resolveDialect({ provider: input.provider, model: input.model, thinking });
   const checkpoint: CuratedCheckpoint = {
@@ -247,7 +283,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
       ? { repo: { root: input.cwd, head: repo.head, branch: repo.branch, dirty: repo.dirty } }
       : {}),
     task: {
-      goal: buildGoalBlock(rawGoal, reduced.rolling_state, active, reactivated, input.userHint),
+      goal: buildGoalBlock(rawGoal, reduced.rolling_state, active, input.userHint),
     },
     recommended_thinking: thinking,
     files,

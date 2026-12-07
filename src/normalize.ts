@@ -4,31 +4,6 @@
  * re-entering model context.
  */
 
-export const CHARS_PER_TOKEN = 4;
-
-export function estimateTextTokens(text: string): number {
-  if (!text) return 0;
-  return Math.ceil(text.length / CHARS_PER_TOKEN);
-}
-
-const SECRET_KEY =
-  /(?:api[_-]?key|access[_-]?token|auth(?:orization)?|client[_-]?secret|credential|password|passwd|secret|token)/i;
-
-/** Redacts a structured value whose key names a secret (tool arguments, metadata). */
-export function redactSecretValue(value: unknown, key = ""): unknown {
-  if (SECRET_KEY.test(key)) return "[REDACTED]";
-  if (typeof value === "string") return sanitizeForContext(value, "");
-  if (Array.isArray(value)) return value.map((item) => redactSecretValue(item, key));
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([childKey, child]) => [childKey, redactSecretValue(child, childKey)]),
-    );
-  }
-  return value;
-}
-
 /**
  * Canonical sanitization for any session text re-entering model context:
  * secret redaction plus cwd normalization.
