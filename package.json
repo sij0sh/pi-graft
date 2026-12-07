@@ -28,8 +28,11 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "arch": "node scripts/check-boundaries.mjs",
+    "lint": "python3 -m py_compile remember_plugin.py && npm run arch",
+    "validate": "node scripts/check-context.mjs .agents/system-context.yaml .agents/constraints.yaml",
     "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
-    "check": "npm run typecheck && npm test",
+    "check": "npm run typecheck && npm run lint && npm run validate && npm test",
     "eval": "node evals/run.mjs",
     "eval:live": "node evals/run.mjs --live"
   },
@@ -38,7 +41,7 @@
     "@earendil-works/pi-coding-agent": "*"
   },
   "dependencies": {
-    "retcon": "file:../retcon"
+    "retcon": "file:../../retcon"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "^1.7.0",
