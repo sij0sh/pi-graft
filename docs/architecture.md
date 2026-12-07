@@ -1,6 +1,6 @@
 # Architecture Overview
 
-- **Status:** current (0.2.0)
+- **Status:** current (0.2.5)
 - **Last updated:** 2026-12-07
 
 `pi-graft` gives Pi Layer-3 session continuity through a single pipeline, **extract → record → compile → switch** ([ADR 0005](adr/0005-unified-extract-record-compile-pipeline.md)).
@@ -19,6 +19,7 @@ flowchart TD
     RND["src/render.ts (goal block + ledger summary)"]
     REM["src/remember.ts (bounded remember checkpoint)"]
     LIN["src/lineage.ts (adapter over retcon session walkers)"]
+    SLC["src/slices.ts (retcon slice importer)"]
 
     subgraph LEAF["leaf modules"]
         CFG["src/config.ts"]
@@ -44,6 +45,8 @@ flowchart TD
     CMP --> LIN
     LIN --> RETCON
     ASM --> RETCON
+    ASM --> SLC
+    SLC --> RETCON
     EXT --> LEAF
     IDX --> LEAF
     SCH -. mirrors .- SCHEMA
