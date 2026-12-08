@@ -10,7 +10,7 @@ import type {
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { AUTO_PENDING_TTL_MS, createGraftExtension, resolveSpliceModel, type GraftDependencies } from "../src/index.ts";
-import { checkPreconditions, nextSuppressionFloor, passesShrinkage } from "../src/guards.ts";
+import { checkPreconditions, nextSuppressionFloor, passesAlignedShrinkage, passesShrinkage } from "../src/guards.ts";
 import { lastMessageEntryId } from "../src/lineage.ts";
 import { defaultConfig, type SpliceConfig } from "../src/config.ts";
 
@@ -111,6 +111,17 @@ describe("splice guards", () => {
     assert.equal(passesShrinkage(1000, 900, 0.85), false);
     assert.equal(passesShrinkage(1000, 800, 0.85), true);
     assert.equal(nextSuppressionFloor(1000, 8000), 9000);
+  });
+
+  it("aligned shrinkage compares on one clock (system overhead on both sides)", () => {
+    // Provider 120k = 100k span + 20k overhead; fork 90k approx is NOT a shrink at 0.85.
+    assert.equal(passesShrinkage(120_000, 90_000, 0.85), true, "raw gate is fooled");
+    assert.equal(passesAlignedShrinkage(120_000, 100_000, 90_000, 0.85), false);
+    assert.equal(passesAlignedShrinkage(120_000, 100_000, 40_000, 0.85), true);
+    // Unknown parent span falls back to the raw gate.
+    assert.equal(passesAlignedShrinkage(120_000, undefined, 90_000, 0.85), true);
+    // Overhead is clamped: poisoned provider usage cannot inflate the baseline unboundedly.
+    assert.equal(passesAlignedShrinkage(209_334, 20_000, 30_000, 0.85), false);
   });
 
   it("message-leaf guard ignores custom entries", () => {
@@ -476,6 +487,45 @@ describe("splice extension", () => {
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(aborted, 1);
     assert.deepEqual(resumes, ["Continue with the task."]);
+  });
+
+  it("agent_settled fired during --auto waitForIdle never triggers a second compile", async () => {
+    const host = fakeSpliceHost();
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    let idle = false;
+    let compiles = 0;
+    let dispatches = 0;
+    const cmdCtx = {
+      ...host.cmdCtx,
+      isIdle: () => idle,
+      abort: () => {},
+      // Pi fires agent_settled while the aborted run winds down.
+      waitForIdle: async () => {
+        idle = true;
+        for (const h of host.handlers.get("agent_settled") ?? []) await h({}, host.ctx);
+        await new Promise((r) => setTimeout(r, 10));
+      },
+      getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 80 }),
+    } as unknown as ExtensionCommandContext;
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1 }),
+      compile: (async () => {
+        compiles += 1;
+        return fakeResult();
+      }) as never,
+      switchToFork: (async () => true) as never,
+    } as never);
+    (host.pi as unknown as { sendUserMessage: unknown }).sendUserMessage = async (text: string) => {
+      if (!text.startsWith("/")) return;
+      dispatches += 1;
+      if (dispatches === 1) await host.commands.get("splice")!("--auto", cmdCtx);
+    };
+    ext(host.pi);
+    const ctx80 = { ...host.ctx, getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 80 }) } as unknown as ExtensionContext;
+    for (const h of host.handlers.get("turn_end") ?? []) await h({}, ctx80);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(compiles, 1);
+    assert.equal(dispatches, 1, "no duplicate /splice --auto dispatched from agent_settled");
   });
 
   it("/splice --dry compiles, reports, deletes the fork, and never switches", async () => {

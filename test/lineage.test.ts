@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
   ENTRY_CUSTOM_TYPE,
+  SEED_PRODUCER,
 } from "../src/schema.ts";
 import {
   extractTailMessages,
@@ -183,5 +184,20 @@ describe("tail extraction drops an aborted live-edge reply", () => {
     const tail = extractTailMessages(branch, 4);
     assert.equal(tail.messages.length, 3);
     assert.ok(!tail.messages.some((m) => m.stopReason === "aborted"));
+  });
+});
+
+describe("tail extraction skips the splice-seed synthetic prefix", () => {
+  it("starts after the seed watermark's coverage end", () => {
+    const seed = { ...(graftData("a0") as object), producer_model: SEED_PRODUCER };
+    const branch = [
+      msg("u0", null, "user", "synthetic turn 1"),
+      msg("a0", "u0", "assistant", "synthetic closing"),
+      custom("s0", "a0", ENTRY_CUSTOM_TYPE, seed),
+      msg("u1", "s0", "user", "real ask"),
+      msg("a1", "u1", "assistant", "real reply"),
+    ];
+    const tail = extractTailMessages(branch, 4);
+    assert.deepEqual(tail.messages.map((m) => (m.content as Array<{ text: string }>)[0]!.text), ["real ask", "real reply"]);
   });
 });

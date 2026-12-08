@@ -8,7 +8,7 @@ import type {
 import type { compileSplicedFork } from "./assemble.ts";
 import type { AutoTrigger, RecordOutcome, RecordReason } from "./commands.ts";
 import type { ModelPair, SpliceConfig } from "./config.ts";
-import { checkPreconditions, nextSuppressionFloor, passesShrinkage, type TriggerKind } from "./guards.ts";
+import { checkPreconditions, nextSuppressionFloor, passesAlignedShrinkage, type TriggerKind } from "./guards.ts";
 import { hasUnresolvedToolCalls, lastMessageEntryId } from "./lineage.ts";
 import type { WorkerSpliceJob } from "./spawn.ts";
 import {
@@ -69,6 +69,8 @@ export function resolveSpliceModel(
 
 export interface SpliceState {
   spliceInFlight: boolean;
+  /** Set for the whole `/splice --auto` run, incl. abort + waitForIdle, before spliceInFlight. */
+  autoSpliceActive: boolean;
   newRoundsSinceFork: number;
   suppressedUntilTokens: number | undefined;
   failedAtLeafId: string | undefined;
@@ -93,8 +95,8 @@ export function createSpliceRunner(env: SpliceEnv) {
   const { pi, state, getSpliceConfig, runRecord, notify, compile, switchFork, getPiDefaults, now } = env;
 
   /** Shared pre-compile gate: snapshot, config, preconditions. */
-  const gate = async (ctx: ExtensionContext, trigger: TriggerKind) => {
-    if (state.spliceInFlight) return undefined;
+  const gate = async (ctx: ExtensionContext, trigger: TriggerKind, fromAutoSplice = false) => {
+    if (state.spliceInFlight || (state.autoSpliceActive && !fromAutoSplice)) return undefined;
     if (safe(() => isContextStale(ctx)) !== false) return undefined;
     const snap = safe(() => ({ branch: ctx.sessionManager.getBranch(), leaf: ctx.sessionManager.getLeafId() }));
     if (!snap?.leaf || snap.branch.length === 0) return undefined;
@@ -163,9 +165,15 @@ export function createSpliceRunner(env: SpliceEnv) {
   const runSplice = async (
     ctx: ExtensionContext,
     trigger: TriggerKind,
-    opts: { userHint?: string; cmdCtx?: ExtensionCommandContext; dry?: boolean; resumeAfter?: boolean } = {},
+    opts: {
+      userHint?: string;
+      cmdCtx?: ExtensionCommandContext;
+      dry?: boolean;
+      resumeAfter?: boolean;
+      fromAutoSplice?: boolean;
+    } = {},
   ): Promise<boolean> => {
-    const g = await gate(ctx, trigger);
+    const g = await gate(ctx, trigger, opts.fromAutoSplice);
     if (!g) return false;
     const { config, usage, initialLeafId, initialMessageId } = g;
 
@@ -246,7 +254,7 @@ export function createSpliceRunner(env: SpliceEnv) {
         notify(ctx, "pi-graft: tail overflow — forked without verbatim tail to preserve shrinkage", "warning");
       }
       if (trigger !== "manual" && currentTokens !== null) {
-        if (!passesShrinkage(currentTokens, result.approxTokens, config.shrinkageRatio)) {
+        if (!passesAlignedShrinkage(currentTokens, result.parentApproxTokens, result.approxTokens, config.shrinkageRatio)) {
           rmSync(result.fork, { force: true });
           state.suppressedUntilTokens = nextSuppressionFloor(currentTokens, config.suppressedBypassTokens);
           if (!state.shrinkageNotified) {
@@ -294,32 +302,40 @@ export function createSpliceRunner(env: SpliceEnv) {
    * the run at this turn boundary, then resume on the fork (or here).
    */
   const runAutoSplice = async (cmdCtx: ExtensionCommandContext, trigger: AutoTrigger): Promise<void> => {
+    // Claim the splice BEFORE abort/waitForIdle: waitForIdle fires agent_settled,
+    // whose handler must not see an idle splice slot and compile the same leaf again.
+    if (state.spliceInFlight || state.autoSpliceActive) return;
+    state.autoSpliceActive = true;
     try {
-      if (isContextStale(cmdCtx)) return;
-      if (hasUnresolvedToolCalls(cmdCtx.sessionManager.getBranch())) return;
-    } catch {
-      return;
-    }
-    let stopped = false;
-    if (trigger === "mid_session") {
       try {
-        if (!cmdCtx.isIdle()) {
-          cmdCtx.abort();
-          stopped = true;
-          await cmdCtx.waitForIdle();
-        }
-        if (isContextStale(cmdCtx) || hasUnresolvedToolCalls(cmdCtx.sessionManager.getBranch())) return;
+        if (isContextStale(cmdCtx)) return;
+        if (hasUnresolvedToolCalls(cmdCtx.sessionManager.getBranch())) return;
       } catch {
         return;
       }
-    }
-    const forked = await runSplice(cmdCtx, trigger, { cmdCtx, resumeAfter: stopped });
-    if (!forked && stopped) {
-      try {
-        if (!isContextStale(cmdCtx)) await pi.sendUserMessage(RESUME_PROMPT);
-      } catch {
-        // best-effort resume
+      let stopped = false;
+      if (trigger === "mid_session") {
+        try {
+          if (!cmdCtx.isIdle()) {
+            cmdCtx.abort();
+            stopped = true;
+            await cmdCtx.waitForIdle();
+          }
+          if (isContextStale(cmdCtx) || hasUnresolvedToolCalls(cmdCtx.sessionManager.getBranch())) return;
+        } catch {
+          return;
+        }
       }
+      const forked = await runSplice(cmdCtx, trigger, { cmdCtx, resumeAfter: stopped, fromAutoSplice: true });
+      if (!forked && stopped) {
+        try {
+          if (!isContextStale(cmdCtx)) await pi.sendUserMessage(RESUME_PROMPT);
+        } catch {
+          // best-effort resume
+        }
+      }
+    } finally {
+      state.autoSpliceActive = false;
     }
   };
 

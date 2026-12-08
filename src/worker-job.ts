@@ -5,7 +5,7 @@ import { ModelRegistry, ModelRuntime, SessionManager, type SessionEntry } from "
 import { compileSplicedFork } from "./assemble.ts";
 import { createRegistryCompletion, extractState, type CompletionInterface, type ExtractResult } from "./extract.ts";
 import type { GitRunner } from "./git.ts";
-import { passesShrinkage } from "./guards.ts";
+import { passesAlignedShrinkage } from "./guards.ts";
 import { ENTRY_CUSTOM_TYPE, type GraftEntryV1 } from "./schema.ts";
 import { absorbSidecar, appendSidecar, isPidAlive, readSidecar, tryAcquireSessionLock } from "./sidecar.ts";
 import { jobsDir, locksDir, type WorkerJob } from "./spawn.ts";
@@ -189,7 +189,7 @@ export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promi
       maxRecoveredTokens: sp.maxRecoveredTokens,
       sessionName: job.sessionName,
     });
-    if (!passesShrinkage(sp.currentTokens, compiled.approxTokens, sp.shrinkageRatio)) {
+    if (!passesAlignedShrinkage(sp.currentTokens, compiled.parentApproxTokens, compiled.approxTokens, sp.shrinkageRatio)) {
       rmSync(compiled.fork, { force: true });
       logWorker({ mode: job.mode, sessionId: job.sessionId, status: "skipped_no_shrinkage", before: sp.currentTokens, after: compiled.approxTokens });
       return;

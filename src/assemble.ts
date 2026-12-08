@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   apiFor,
+  approxTokens,
   compileSession,
   gitState,
   resolveDialect,
@@ -62,6 +63,8 @@ export interface SpliceBuildInput {
 export interface SpliceBuildResult {
   /** Final fork path inside the Pi session dir, ready to switch onto. */
   fork: string;
+  /** Parent's active span on retcon's approxTokens clock (like-for-like shrink gate). */
+  parentApproxTokens?: number;
   approxTokens: number;
   messageCount: number;
   files: string[];
@@ -71,6 +74,46 @@ export interface SpliceBuildResult {
   tailGuard: { engaged: boolean; droppedToEmpty: boolean };
   /** Prior-slice indexes folded into the fork (empty when none). */
   recoveredSlices?: number[];
+}
+
+/** Non-text artifacts never worth an orient read slot (retcon also NUL-probes on disk). */
+const NON_TEXT_EXT =
+  /\.(?:glb|gltf|png|jpe?g|webp|gif|bmp|ico|pdf|zip|gz|tar|bz2|xz|7z|wasm|bin|exe|dll|so|dylib|o|a|pyc|mp[34]|wav|ogg|mov|avi|ttf|otf|woff2?|sqlite3?|db)$/i;
+
+export const isReadableOrientPath = (p: string): boolean => Boolean(p) && !p.endsWith("/") && !NON_TEXT_EXT.test(p);
+
+function zeroUsage() {
+  return {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+}
+
+/**
+ * Parent's live context (post latest compaction: summary + kept messages) on
+ * retcon's approxTokens clock, so the shrink gate compares like with like.
+ */
+export function activeParentTokens(branch: readonly SessionEntry[]): number {
+  let start = 0;
+  let summaryTok = 0;
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    const e = branch[i]!;
+    if (e.type !== "compaction") continue;
+    const c = e as { firstKeptEntryId?: string; summary?: string };
+    const kept = c.firstKeptEntryId ? branch.findIndex((x) => x.id === c.firstKeptEntryId) : -1;
+    start = kept >= 0 ? kept : i + 1;
+    if (typeof c.summary === "string") summaryTok = Math.round(c.summary.length / 3.6);
+    break;
+  }
+  const msgs = branch
+    .slice(start)
+    .filter((e) => e.type === "message")
+    .map((e) => (e as { message: unknown }).message as Msg);
+  return summaryTok + approxTokens(msgs);
 }
 
 function isRecordBlock(value: unknown): value is Record<string, unknown> {
@@ -189,10 +232,22 @@ function moveFileAtomic(src: string, dest: string): void {
 export function normalizeForkAssistantMessages(
   forkPath: string,
   target: { provider: string; model: string },
+  tailMessages = 0,
 ): number {
   const lines = readFileSync(forkPath, "utf8").split("\n");
   const api = apiFor(target.provider, target.model);
+  const isMessageLine = (l: string) => {
+    if (!l.trim()) return false;
+    try {
+      const e = JSON.parse(l) as Record<string, unknown>;
+      return e.type === "message" && isRecordBlock(e.message);
+    } catch {
+      return false;
+    }
+  };
+  const tailStart = tailMessages > 0 ? lines.filter(isMessageLine).length - tailMessages : Number.POSITIVE_INFINITY;
   let repaired = 0;
+  let msgIdx = 0;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
     if (!line.trim()) continue;
@@ -203,21 +258,20 @@ export function normalizeForkAssistantMessages(
       continue;
     }
     if (entry.type !== "message" || !isRecordBlock(entry.message)) continue;
+    const inTail = msgIdx >= tailStart;
+    msgIdx += 1;
     const message = entry.message;
-    if (message.role !== "assistant" || isRecordBlock(message.usage)) continue;
+    if (message.role !== "assistant") continue;
+    // Replayed tail turns carry the parent's provider usage: Pi would anchor the
+    // fork's context estimate on the parent's pre-fork size. Zero them so Pi
+    // anchors on the prefix's honest usage + trailing chars.
+    if (!inTail && isRecordBlock(message.usage)) continue;
     entry.message = {
       ...message,
       api: typeof message.api === "string" && message.api ? message.api : api,
       provider: typeof message.provider === "string" && message.provider ? message.provider : target.provider,
       model: typeof message.model === "string" && message.model ? message.model : target.model,
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
+      usage: zeroUsage(),
     };
     lines[i] = JSON.stringify(entry);
     repaired += 1;
@@ -304,7 +358,9 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
         .map((k) => k.path),
       ...(rem?.files ?? []),
     ]),
-  ).slice(0, 16);
+  )
+    .filter(isReadableOrientPath)
+    .slice(0, 16);
 
   const verifiedInvariants = [...forked.invariants.map((i) => i.statement)].slice(0, 8);
   const verifiedPitfalls = [
@@ -385,7 +441,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     mkdirSync(input.sessionDir, { recursive: true });
     const dest = join(input.sessionDir, forkFileName());
     moveFileAtomic(compiled.fork, dest);
-    normalizeForkAssistantMessages(dest, { provider: input.provider, model: input.model });
+    normalizeForkAssistantMessages(dest, { provider: input.provider, model: input.model }, compiled.tailMessages);
     seedFork(dest, input.sessionDir, reduced, {
       gitHead: repo.repo ? repo.head : null,
       dirtyFiles: dirtyPaths,
@@ -394,6 +450,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
 
     return {
       fork: dest,
+      parentApproxTokens: activeParentTokens(input.branch),
       approxTokens: compiled.approxTokens,
       messageCount: compiled.messageCount,
       files: compiled.files,

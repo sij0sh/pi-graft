@@ -6,7 +6,8 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 
-export const DEFAULT_MAX_TOKENS = 2_048;
+/** Must cover reasoning_content + the JSON delta (DeepSeek truncated mid-object at 2_048). */
+export const DEFAULT_MAX_TOKENS = 6_144;
 
 
 export interface ModelPair {

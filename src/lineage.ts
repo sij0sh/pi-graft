@@ -15,6 +15,7 @@ import {
 import {
   isEntryCustomType,
   isGraftEntryV1,
+  isSeedEntry,
   type GraftEntryV1,
   type StoredGraftEntry,
 } from "./schema.ts";
@@ -227,13 +228,26 @@ export interface TailMessages {
 }
 
 /**
- * Last `rounds` complete rounds (each starts at a user message) as raw
- * messages, minus a stopped run's aborted/errored partial reply. Orphaned
+ * Last `rounds` complete rounds (each starts at a user message) after the
+ * latest splice-seed watermark, as raw messages, minus a stopped run's aborted/errored partial reply. Orphaned
  * results and dangling calls are left to retcon `prepareTail`.
  */
 export function extractTailMessages(branch: readonly SessionEntry[], rounds: number): TailMessages {
   if (rounds <= 0) return { messages: [], touchedPaths: [] };
-  const msgs = branch.filter((e) => e.type === "message").map((e) => (e as { message: unknown }).message as Msg);
+  // Start past the latest splice-seed watermark (as slices.ts liveMessages does):
+  // the synthetic prefix it covers must not replay into the next fork.
+  let start = 0;
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    const stored = graftEntryOf(branch[i]!);
+    if (!stored || !isSeedEntry(stored.data)) continue;
+    const end = branch.findIndex((e) => e.id === stored.data.coverage_end_id);
+    if (end >= 0) start = end + 1;
+    break;
+  }
+  const msgs = branch
+    .slice(start)
+    .filter((e) => e.type === "message")
+    .map((e) => (e as { message: unknown }).message as Msg);
   const tail = stripAbortedTail(tailRounds(msgs, rounds));
   return { messages: tail, touchedPaths: toolCallPaths(tail) };
 }

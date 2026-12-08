@@ -75,9 +75,19 @@ Rules:
 6. "recover_hints" is OPTIONAL: include it only when the current work returns to something handled much earlier in this session that is no longer visible in detail above (files, subsystems, earlier conclusions). Omit it otherwise.
 7. Output raw JSON only.`;
 
+/** Retired (superseded/rejected) decisions ride as ids only: keeps PREVIOUS STATE small, ids never reused. */
+function compactPrior(previous: ReducedGraft): Record<string, unknown> {
+  const retired = previous.decisions.filter((d) => d.status !== "active").map((d) => d.id);
+  return {
+    ...previous,
+    decisions: previous.decisions.filter((d) => d.status === "active"),
+    ...(retired.length > 0 ? { retired_decision_ids: retired } : {}),
+  };
+}
+
 export function buildExtractionPrompt(previous: ReducedGraft | undefined, window: Pick<UncoveredWindow, "rounds">): string {
   const prior = previous
-    ? `PREVIOUS STATE:\n${JSON.stringify(previous)}`
+    ? `PREVIOUS STATE:\n${JSON.stringify(compactPrior(previous))}`
     : "PREVIOUS STATE: (none — first checkpoint on this branch)";
   const scope = previous
     ? `New since the previous checkpoint: the last ${window.rounds} assistant round(s).`
@@ -87,6 +97,11 @@ export function buildExtractionPrompt(previous: ReducedGraft | undefined, window
 
 const CORRECTION_PROMPT =
   "That was not a valid checkpoint. Do NOT call tools. Reply with the single raw JSON object only, exactly matching the shape above.";
+
+const TRUNCATED_CORRECTION_PROMPT =
+  "Your previous reply hit the output limit before the JSON was complete. Do NOT call tools. Reply with ONE raw JSON object holding only concise NEW delta items.";
+/** Ceiling for the truncation retry's output budget. */
+const MAX_RETRY_TOKENS = 16_384;
 
 type MessageKey = { role?: unknown; timestamp?: unknown; toolCallId?: unknown };
 
@@ -216,6 +231,19 @@ export function extractionOverheadTokens(prompt: string, maxTokens: number): num
   return Math.ceil(prompt.length / 4) + maxTokens + 64;
 }
 
+/** Doubled output budget for a truncated reply, capped and kept inside known context headroom. */
+function retryMaxTokens(input: ExtractInput, prompt: string): number {
+  const base = input.config.maxTokens;
+  let next = Math.max(base, Math.min(MAX_RETRY_TOKENS, base * 2));
+  const u = input.usage;
+  if (u && u.tokens !== null && u.contextWindow > 0) {
+    // Reply echo + nudge ride along: budget the first reply's size too.
+    const room = u.contextWindow - u.tokens - extractionOverheadTokens(prompt, 0) - base - 256;
+    next = Math.max(base, Math.min(next, room));
+  }
+  return next;
+}
+
 /**
  * Runs the cache-warm extraction and returns a stamped `pi-graft.v1` entry.
  * Does not append: the caller re-checks staleness and appends on the parent.
@@ -258,10 +286,11 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
   let delta: GraftDeltaFields | undefined;
   let lastError = "no reply";
   let context: Context = { messages };
+  let attemptOptions = options;
   for (let attempt = 0; attempt < 2 && !delta; attempt += 1) {
     let reply: AssistantMessage;
     try {
-      reply = await input.completion.complete(input.model, context, options);
+      reply = await input.completion.complete(input.model, context, attemptOptions);
     } catch (error) {
       if (input.signal?.aborted) return { status: "aborted", usage, coldRisk };
       return { status: "failed", usage, coldRisk, error: error instanceof Error ? error.message : String(error) };
@@ -276,8 +305,13 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
       delta = parseGraftDeltaOutput(assistantText(reply));
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
-      // Still cache-warm: the retry only extends the prefix.
-      context = { messages: [...context.messages, retryEcho(reply), userMessage(CORRECTION_PROMPT)] };
+      // Still cache-warm: the retry only extends the prefix. Never toggle reasoning here
+      // (DeepSeek encodes effort at token 0; changing it busts the KV prefix): on
+      // truncation only widen maxTokens, within the context headroom.
+      const truncated = reply.stopReason === "length";
+      if (truncated) attemptOptions = { ...options, maxTokens: retryMaxTokens(input, prompt) };
+      const nudge = truncated ? TRUNCATED_CORRECTION_PROMPT : CORRECTION_PROMPT;
+      context = { messages: [...context.messages, retryEcho(reply), userMessage(nudge)] };
     }
   }
   if (!delta) return { status: "failed", usage, coldRisk, error: lastError };

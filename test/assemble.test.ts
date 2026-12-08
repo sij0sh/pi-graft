@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
-import { compileSplicedFork } from "../src/assemble.ts";
+import { activeParentTokens, compileSplicedFork, isReadableOrientPath } from "../src/assemble.ts";
 
 const USAGE = {
   input: 12,
@@ -87,5 +87,60 @@ describe("compiled fork Pi message shape", () => {
     assert.equal(synthetic.provider, "commandcode");
     assert.equal(synthetic.model, "deepseek/deepseek-v4.1-flash");
     assert.doesNotThrow(() => estimateContextTokens(messages as never));
+  });
+});
+
+describe("fork usage + orient paths", () => {
+  it("zeroes replayed tail usage so Pi does not inherit the parent's context size", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pg-assemble-"));
+    const sessionFile = join(dir, "live.jsonl");
+    const header = { type: "session", version: 3, id: "live", timestamp: new Date().toISOString(), cwd: dir };
+    const big = { ...USAGE, input: 200_000, totalTokens: 209_334 };
+    const branch = [
+      msg("u1", null, "user", [{ type: "text", text: "Keep this apples to apples." }]),
+      msg("a1", "u1", "assistant", [{ type: "text", text: "Done." }], {
+        api: "openai-completions",
+        provider: "commandcode",
+        model: "deepseek/deepseek-v4.1-flash",
+        usage: big,
+        stopReason: "stop",
+      }),
+    ];
+    writeFileSync(sessionFile, [header, ...branch].map((e) => JSON.stringify(e)).join("\n") + "\n");
+    const out = await compileSplicedFork({
+      cwd: dir,
+      sessionFile,
+      sessionDir: dir,
+      branch,
+      provider: "commandcode",
+      model: "deepseek/deepseek-v4.1-flash",
+      thinking: "low",
+      tailRounds: 1,
+    });
+    assert.ok(out.tailAppended > 0);
+    const messages = readFileSync(out.fork, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, any>)
+      .filter((e) => e.type === "message").map((e) => e.message as Record<string, any>);
+    const replayed = messages.find((m) => m.role === "assistant" && m.content.some((c: any) => c.text === "Done."));
+    assert.ok(replayed, "tail replayed");
+    assert.equal(replayed.usage.totalTokens, 0);
+    assert.equal(replayed.usage.input, 0);
+    assert.ok(estimateContextTokens(messages as never).tokens < 100_000, "estimate no longer anchors on parent usage");
+    assert.ok(out.parentApproxTokens !== undefined && out.parentApproxTokens > 0);
+  });
+
+  it("drops binaries and directories from orient paths", () => {
+    assert.equal(isReadableOrientPath("src/a.ts"), true);
+    assert.equal(isReadableOrientPath("out/refined-welded-57137.glb"), false);
+    assert.equal(isReadableOrientPath("img/x.PNG"), false);
+    assert.equal(isReadableOrientPath("src/"), false);
+  });
+
+  it("parent span starts at the latest compaction's first kept entry", () => {
+    const branch = [
+      msg("u1", null, "user", [{ type: "text", text: "x".repeat(3_600) }]),
+      { type: "compaction", id: "c1", parentId: "u1", timestamp: "t", summary: "s".repeat(36), firstKeptEntryId: "u2" },
+      msg("u2", "c1", "user", [{ type: "text", text: "y" }]),
+    ] as unknown as SessionEntry[];
+    assert.ok(activeParentTokens(branch) < 50);
   });
 });

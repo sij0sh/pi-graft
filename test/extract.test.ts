@@ -154,6 +154,32 @@ describe("extraction retry + gates", () => {
     assert.ok(!JSON.stringify(echoed).includes("toolCall"));
   });
 
+  it("truncated reply: retry widens maxTokens but keeps reasoning (cache-warm)", async () => {
+    const branch = [msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y")];
+    const { completion, calls } = recordingCompletion([
+      reply('{"topics": ["a"', { stopReason: "length" }),
+      reply(JSON.stringify(DELTA)),
+    ]);
+    const out = await extractState(baseInput(branch, completion));
+    assert.equal(out.status, "appended");
+    assert.equal(calls[0]!.options.maxTokens, 2_048);
+    assert.equal(calls[1]!.options.maxTokens, 4_096);
+    assert.equal(calls[1]!.options.reasoning, calls[0]!.options.reasoning);
+    assert.match(JSON.stringify(calls[1]!.context.messages.at(-1)), /output limit/);
+  });
+
+  it("truncation retry budget stays inside context headroom", async () => {
+    const branch = [msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y")];
+    const { completion, calls } = recordingCompletion([
+      reply("{", { stopReason: "length" }),
+      reply(JSON.stringify(DELTA)),
+    ]);
+    const input = { ...baseInput(branch, completion), usage: { tokens: 194_000, contextWindow: 200_000 } };
+    await extractState(input);
+    assert.ok((calls[1]!.options.maxTokens as number) < 4_096);
+    assert.ok((calls[1]!.options.maxTokens as number) >= 2_048);
+  });
+
   it("fails after two bad replies", async () => {
     const branch = [msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y")];
     const { completion } = recordingCompletion([reply("nope"), reply("still nope")]);
@@ -209,6 +235,20 @@ describe("wire snapshot reconciliation", () => {
   it("prompt carries previous state only when present", () => {
     assert.match(buildExtractionPrompt(undefined, { rounds: 0 }), /first checkpoint/);
     assert.match(buildExtractionPrompt(DELTA as never, { rounds: 3 }), /last 3 assistant round/);
+  });
+
+  it("retired decisions ride as ids only in PREVIOUS STATE", () => {
+    const prev = {
+      ...DELTA,
+      decisions: [
+        { id: "D1", statement: "Investigate only; do not patch yet", status: "superseded" },
+        { id: "D2", statement: "Patch meshops.py", status: "active" },
+      ],
+    };
+    const prompt = buildExtractionPrompt(prev as never, { rounds: 1 });
+    assert.ok(!prompt.includes("Investigate only"));
+    assert.ok(prompt.includes("Patch meshops.py"));
+    assert.match(prompt, /"retired_decision_ids":\["D1"\]/);
   });
 });
 

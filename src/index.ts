@@ -126,6 +126,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
 
     const splice: SpliceState = {
       spliceInFlight: false,
+      autoSpliceActive: false,
       newRoundsSinceFork: 0,
       suppressedUntilTokens: undefined,
       failedAtLeafId: undefined,
@@ -151,6 +152,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       recordWorker = null;
       resetThresholds();
       splice.spliceInFlight = false;
+      splice.autoSpliceActive = false;
       splice.newRoundsSinceFork = 0;
       splice.failedAtLeafId = undefined;
       splice.pendingAutoSplice = undefined;

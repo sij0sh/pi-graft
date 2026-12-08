@@ -70,6 +70,31 @@ export function passesShrinkage(
   return compiledTokens < currentTokens * ratio;
 }
 
+/** Cap on the system-prompt + tool-schema overhead inferred from (provider tokens - approx tokens). */
+export const MAX_SYSTEM_OVERHEAD_TOKENS = 25_000;
+
+/**
+ * Shrink gate on one clock: provider `currentTokens` include system prompt +
+ * tool schemas that retcon's `approxTokens` omit. Compare the parent's active
+ * span (retcon clock) + that overhead against the fork + the same overhead.
+ * Falls back to the raw gate when the parent span is unknown.
+ */
+export function passesAlignedShrinkage(
+  currentTokens: number | null,
+  parentApproxTokens: number | undefined,
+  compiledTokens: number,
+  ratio: number,
+): boolean {
+  if (parentApproxTokens === undefined || parentApproxTokens <= 0) {
+    return passesShrinkage(currentTokens, compiledTokens, ratio);
+  }
+  const overhead =
+    currentTokens !== null
+      ? Math.max(0, Math.min(MAX_SYSTEM_OVERHEAD_TOKENS, currentTokens - parentApproxTokens))
+      : 0;
+  return passesShrinkage(parentApproxTokens + overhead, compiledTokens + overhead, ratio);
+}
+
 /** Token floor that lifts a prior no-shrinkage suppression. */
 export function nextSuppressionFloor(currentTokens: number, bypassTokens: number): number {
   return currentTokens + bypassTokens;
