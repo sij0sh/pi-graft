@@ -5,7 +5,7 @@
 ## Prerequisites
 
 - **Runtime:** Node `22.19.0` (pinned in [mise.toml](../mise.toml)) and Python `3.11+` (stdlib-only for [remember_plugin.py](../remember_plugin.py)).
-- **Published `retcon` dependency:** Local development links `"retcon": "file:../../retcon"` in [package.json](../package.json). A published npm release **must** replace that local `file:` specifier with a published `retcon` semver range before `npm publish`.
+- **`retcon` dependency:** pinned to a git tag in [package.json](../package.json) (`"retcon": "git+ssh://git@github.com/sij0sh/retcon.git#vX.Y.Z"`). `retcon` ships only built `dist/` (gitignored), so npm runs its `prepare` script (`tsc -p tsconfig.build.json`) at install time; no prebuilt artifact is needed. Bump the tag when retcon bumps. Switch to a published `retcon` semver range once the name is available on npm.
 - **Credentials:** See [.agents/credentials.yaml](../.agents/credentials.yaml) for `NPM_TOKEN` (npm publish), `GITHUB_SSH_KEY` (git push/tags), and `PI_AUTH_JSON` (live Pi verification).
 
 ## Pre-Publish Verification
@@ -35,8 +35,8 @@ Before tagging a public release, verify against a live credentialed Pi session (
 
 ## Release Steps
 
-1. **Resolve `retcon` dependency:**
-   - Update `dependencies.retcon` in [package.json](../package.json) from `"file:../../retcon"` to the target published semver range (e.g. `"^X.Y.Z"`).
+1. **Pin the `retcon` dependency:**
+   - Set `dependencies.retcon` in [package.json](../package.json) to the target git tag (`git+ssh://git@github.com/sij0sh/retcon.git#vX.Y.Z`) or a published semver range.
    - Regenerate `package-lock.json` (`mise exec -- npm install`) and re-run `mise exec -- npm run check`.
 2. **Verify package tarball contents:**
    ```bash

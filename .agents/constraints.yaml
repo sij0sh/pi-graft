@@ -35,7 +35,7 @@ CON-DIST-001:
   category: operational
   owner: repo-maintainer
   applies_to: [package.json, docs/deployment.md]
-  rule: Replace local file:../../retcon dependency with a published retcon semver range before npm publish
+  rule: Pin the retcon dependency to a distributable spec (git tag or published semver), never file:
   verify: npm pack --dry-run
   invariants: [INV-GRAFT-004]
   review_by: 2027-06-01

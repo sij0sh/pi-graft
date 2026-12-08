@@ -30,7 +30,7 @@ Requires Node `>=22.19` and Pi coding agent `^1.7.0`.
 
 ```bash
 npm install pi-graft
-# retcon is a file:../../retcon dependency during local development; keep ../../retcon in place (see docs/deployment.md for publishing)
+# retcon is pinned to a git tag and builds its dist/ via npm prepare (see docs/deployment.md for publishing)
 ```
 
 ```json

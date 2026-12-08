@@ -358,7 +358,14 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
     assert.equal(pkg.exports?.["."], "./src/index.ts");
     assert.deepEqual(Object.keys(pkg.exports ?? {}).sort(), [".", "./schema"]);
     assert.ok(pkg.exports?.["./schema"]?.endsWith(".json"));
-    assert.ok(pkg.dependencies?.retcon?.startsWith("file:"), "retcon file dep required");
+    // retcon must be a distributable spec: either a published semver range or a
+    // git URL pinned to a ref (npm runs retcon's `prepare` build on install).
+    const dep = pkg.dependencies?.retcon ?? "";
+    assert.equal(dep.startsWith("file:"), false, "retcon must not be a local file dep");
+    assert.ok(
+      /^[\^~]?\d+\.\d+\.\d+/.test(dep) || /^git\+ssh:\/\/.+#.+$/.test(dep),
+      `retcon dep must be semver or a pinned git URL, got ${dep}`,
+    );
   });
 });
 
