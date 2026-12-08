@@ -1,8 +1,9 @@
-import { copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
+  apiFor,
   compileSession,
   gitState,
   resolveDialect,
@@ -179,6 +180,60 @@ function moveFileAtomic(src: string, dest: string): void {
   }
 }
 
+/**
+ * Retcon's synthetic closing turn (a tail ending on a complete toolResult) is
+ * emitted without Pi's required AssistantMessage usage. Fill it, plus any
+ * other legacy usage-less assistant turn, before the fork is seeded: Pi reads
+ * `usage.input` in the footer and `usage.totalTokens` in context estimation.
+ */
+export function normalizeForkAssistantMessages(
+  forkPath: string,
+  target: { provider: string; model: string },
+): number {
+  const lines = readFileSync(forkPath, "utf8").split("\n");
+  const api = apiFor(target.provider, target.model);
+  let repaired = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (!line.trim()) continue;
+    let entry: Record<string, unknown>;
+    try {
+      entry = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (entry.type !== "message" || !isRecordBlock(entry.message)) continue;
+    const message = entry.message;
+    if (message.role !== "assistant" || isRecordBlock(message.usage)) continue;
+    entry.message = {
+      ...message,
+      api: typeof message.api === "string" && message.api ? message.api : api,
+      provider: typeof message.provider === "string" && message.provider ? message.provider : target.provider,
+      model: typeof message.model === "string" && message.model ? message.model : target.model,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    };
+    lines[i] = JSON.stringify(entry);
+    repaired += 1;
+  }
+  if (repaired === 0) return 0;
+  const tmp = `${forkPath}.tmp-${randomUUID()}`;
+  try {
+    writeFileSync(tmp, lines.join("\n"));
+    renameSync(tmp, forkPath);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+  return repaired;
+}
+
 export async function compileSplicedFork(input: SpliceBuildInput): Promise<SpliceBuildResult> {
   const thinking = mapThinkingLevel(input.thinking);
   const maxTailTokens = input.maxTailTokens ?? 16_000;
@@ -330,6 +385,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     mkdirSync(input.sessionDir, { recursive: true });
     const dest = join(input.sessionDir, forkFileName());
     moveFileAtomic(compiled.fork, dest);
+    normalizeForkAssistantMessages(dest, { provider: input.provider, model: input.model });
     seedFork(dest, input.sessionDir, reduced, {
       gitHead: repo.repo ? repo.head : null,
       dirtyFiles: dirtyPaths,
