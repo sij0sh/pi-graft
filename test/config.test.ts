@@ -22,6 +22,7 @@ describe("splice.model config", () => {
     assert.equal(splice.model, undefined);
     assert.equal(splice.defaultProvider, "commandcode");
     assert.equal(splice.defaultModel, "deepseek/deepseek-v4.1-flash");
+    assert.equal(splice.maxRecoveredTokens, 800);
   });
 
   it("project pi-graft.json splice.model wins over the builtin default", async () => {

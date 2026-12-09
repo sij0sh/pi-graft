@@ -5,7 +5,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { SpliceConfig } from "./config.ts";
 import { loadLineageEntries, type LineageEntries } from "./lineage.ts";
-import { reduceGraftEntries, type ReducedGraft } from "./schema.ts";
+import { isEmptyReduced, reduceGraftEntries } from "./schema.ts";
 import { renderLedgerSummary } from "./render.ts";
 
 /**
@@ -27,20 +27,7 @@ export interface LedgerCompactionDetails {
   reason: SessionBeforeCompactEvent["reason"];
 }
 
-export function isEmptyReduced(reduced: ReducedGraft): boolean {
-  const rs = reduced.rolling_state;
-  return (
-    !rs.goal.trim() &&
-    !rs.next_step.trim() &&
-    rs.completed.length === 0 &&
-    rs.in_progress.length === 0 &&
-    rs.open_issues.length === 0 &&
-    reduced.decisions.length === 0 &&
-    reduced.invariants.length === 0 &&
-    reduced.pitfalls.length === 0 &&
-    reduced.dead_ends.length === 0
-  );
-}
+export { isEmptyReduced };
 
 export function buildLedgerCompaction(
   event: Pick<SessionBeforeCompactEvent, "preparation" | "branchEntries" | "customInstructions" | "reason">,

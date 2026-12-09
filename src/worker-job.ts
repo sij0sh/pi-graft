@@ -6,8 +6,17 @@ import { compileSplicedFork } from "./assemble.ts";
 import { createRegistryCompletion, extractState, type CompletionInterface, type ExtractResult } from "./extract.ts";
 import type { GitRunner } from "./git.ts";
 import { passesAlignedShrinkage } from "./guards.ts";
-import { ENTRY_CUSTOM_TYPE, type GraftEntryV1 } from "./schema.ts";
-import { absorbSidecar, appendSidecar, isPidAlive, readSidecar, tryAcquireSessionLock } from "./sidecar.ts";
+import { loadLineageEntries } from "./lineage.ts";
+import { ENTRY_CUSTOM_TYPE, isEmptyReduced, reduceGraftEntries, type GraftEntryV1 } from "./schema.ts";
+import {
+  absorbSidecar,
+  appendSidecar,
+  clearWorkerFailure,
+  isPidAlive,
+  readSidecar,
+  tryAcquireSessionLock,
+  writeWorkerFailure,
+} from "./sidecar.ts";
 import { jobsDir, locksDir, type WorkerJob } from "./spawn.ts";
 
 /**
@@ -90,17 +99,22 @@ async function defaultResolveModel(provider: string, modelId: string) {
   return model ? { model, completion: createRegistryCompletion({ modelRegistry: registry }) } : undefined;
 }
 
-async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<GraftEntryV1 | undefined> {
+interface ExtractionOutcome {
+  entry?: GraftEntryV1;
+  failed?: { error: string };
+}
+
+async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<ExtractionOutcome> {
   const ex = job.extract;
-  if (!ex.enabled || !ex.provider || !ex.modelId || !ex.coverageEndId) return undefined;
+  if (!ex.enabled || !ex.provider || !ex.modelId || !ex.coverageEndId) return {};
   // A record worker for this exact window already landed in the sidecar.
   if (job.sessionFile && readSidecar(job.sessionFile).some((e) => e.data.coverage_end_id === ex.coverageEndId)) {
-    return undefined;
+    return {};
   }
   const resolved = await (deps.resolveModel ?? defaultResolveModel)(ex.provider, ex.modelId);
   if (!resolved) {
     logWorker({ mode: job.mode, sessionId: job.sessionId, status: "model_not_found", model: `${ex.provider}/${ex.modelId}` });
-    return undefined;
+    return { failed: { error: `model_not_found (${ex.provider}/${ex.modelId})` } };
   }
   let res: ExtractResult;
   try {
@@ -130,7 +144,9 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<GraftEnt
     res = { status: "failed", error: error instanceof Error ? error.message : String(error) };
   }
   logWorker({ mode: job.mode, sessionId: job.sessionId, status: res.status, usage: res.usage, coldRisk: ex.coldRisk || res.coldRisk, ...(res.error ? { error: res.error } : {}) });
-  return res.status === "appended" ? res.entry : undefined;
+  if (res.status === "appended") return { entry: res.entry };
+  if (res.status === "failed") return { failed: { error: res.error || "extraction failed" } };
+  return {};
 }
 
 export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promise<void> {
@@ -143,23 +159,37 @@ export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promi
     return;
   }
   try {
-    const recorded = await runExtraction(job, deps);
+    const { entry: recorded, failed } = await runExtraction(job, deps);
 
     if (job.mode === "record") {
-      if (recorded && job.sessionFile) appendSidecar(job.sessionFile, recorded);
+      if (recorded && job.sessionFile) {
+        appendSidecar(job.sessionFile, recorded);
+        clearWorkerFailure(job.sessionFile);
+      } else if (failed && job.sessionFile) {
+        writeWorkerFailure(job.sessionFile, {
+          error: failed.error,
+          ...(job.extract.coverageEndId ? { coverageEndId: job.extract.coverageEndId } : {}),
+        });
+      }
       return;
     }
 
     const sp = job.splice;
     if (!sp || !job.sessionFile) {
-      if (recorded && job.sessionFile) appendSidecar(job.sessionFile, recorded);
+      if (recorded && job.sessionFile) {
+        appendSidecar(job.sessionFile, recorded);
+        clearWorkerFailure(job.sessionFile);
+      }
       return;
     }
 
     // Never mutate the parent file while Pi still has it open.
     if (!(await waitForPidExit(job.parentPid, deps.parentExitTimeoutMs ?? 3_000))) {
       // Reload, not exit: the live parent absorbs the sidecar; no competing fork.
-      if (recorded) appendSidecar(job.sessionFile, recorded);
+      if (recorded) {
+        appendSidecar(job.sessionFile, recorded);
+        clearWorkerFailure(job.sessionFile);
+      }
       logWorker({ mode: job.mode, sessionId: job.sessionId, status: "parent_still_alive" });
       return;
     }
@@ -171,13 +201,25 @@ export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promi
         (e) => e.type === "custom" && (e as { data?: { coverage_end_id?: unknown } }).data?.coverage_end_id === recorded.coverage_end_id,
       );
       if (!already) sm.appendCustomEntry(ENTRY_CUSTOM_TYPE, recorded);
+      clearWorkerFailure(job.sessionFile);
+    }
+
+    const branch = sm.getBranch();
+    const loaded = loadLineageEntries(job.sessionFile, branch, {
+      maxLineageDepth: sp.maxLineageDepth,
+      includeSidecar: false,
+    });
+    const reduced = reduceGraftEntries(loaded.entries.map((e) => e.data));
+    if (loaded.entries.length === 0 || isEmptyReduced(reduced)) {
+      logWorker({ mode: job.mode, sessionId: job.sessionId, status: "skipped_empty_ledger" });
+      return;
     }
 
     const compiled = await (deps.compile ?? compileSplicedFork)({
       cwd: job.cwd,
       sessionFile: job.sessionFile,
       sessionDir: job.sessionDir,
-      branch: sm.getBranch(),
+      branch,
       provider: sp.provider,
       model: sp.model,
       thinking: sp.thinking,

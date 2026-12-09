@@ -4,7 +4,7 @@
 
 **Long Pi coding sessions that pick up exactly where they left off.**
 
-<sub>A Pi extension · session continuity · v0.2.7</sub>
+<sub>A Pi extension · session continuity · v0.2.13</sub>
 
 [The problem](#the-problem) · [How it works](#how-it-works) · [The fresh session](#what-the-assistant-sees-after-the-switch) · [Why it's better](#why-its-better) · [When it runs](#when-it-runs) · [Example](#example-one-session-start-to-finish) · [Get started](#get-started) · [FAQ](#faq)
 
@@ -167,7 +167,7 @@ Yes. Note-taking and switching can each be turned off in config, or with <code>P
 <details>
 <summary><b>How proven is it?</b></summary>
 <br>
-103 automated tests cover the logic. The size numbers above come from replaying one real session on an earlier version. Live cache-hit measurements on real providers are still in progress.
+140 automated tests cover the logic. The size numbers above come from replaying one real session on an earlier version. Live cache-hit measurements on real providers are still in progress.
 </details>
 
 ---

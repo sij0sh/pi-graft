@@ -216,7 +216,7 @@ export function recoverFromPriorSlices(opts: RecoverOptions): RecoveredContext |
   const maxFiles = opts.maxFiles ?? 6;
 
   // Tier 2: structured items recorded in those slices, then conclusions.
-  const budget = opts.maxRecoveredTokens ?? 4_000;
+  const budget = opts.maxRecoveredTokens ?? 800;
   let used = 0;
   const fits = (line: string): boolean => {
     const cost = Math.ceil(line.length / 3.6);
@@ -257,7 +257,13 @@ export function recoverFromPriorSlices(opts: RecoverOptions): RecoveredContext |
       .filter((x) => x.hits > 0)
       .sort((a, b) => b.hits - a.hits);
     for (const x of ranked) {
-      const line = clip(`Earlier (slice ${s.slice.index + 1}), asked "${clip(clean(x.ask), 100)}" → concluded: ${clean(x.answer)}`);
+      const ask = clean(x.ask).trim();
+      const isContinuation = /^(continue|retry|yes|ok|okay|proceed|go)\.?$/i.test(ask);
+      const line = clip(
+        isContinuation
+          ? `Earlier (slice ${s.slice.index + 1}), concluded: ${clean(x.answer)}`
+          : `Earlier (slice ${s.slice.index + 1}), asked "${clip(ask, 100)}" → concluded: ${clean(x.answer)}`,
+      );
       if (!fits(line)) break;
       hypotheses.push(line);
     }

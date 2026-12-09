@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { ENTRY_CUSTOM_TYPE } from "../src/schema.ts";
-import { readSidecar, sidecarPathFor } from "../src/sidecar.ts";
+import { consumeWorkerFailure, readSidecar, sidecarPathFor } from "../src/sidecar.ts";
 import { workerExecArgv, workerScriptPath, type WorkerJob } from "../src/spawn.ts";
 import { runWorkerJob, type WorkerDeps } from "../src/worker-job.ts";
 
@@ -119,6 +119,25 @@ describe("worker: record mode", () => {
     await runWorkerJob(job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf }), d);
     assert.equal(calls.n, 1);
   });
+
+  it("writes a failure marker on failed record extraction and clears it on success", async () => {
+    const s = realSession();
+    await runWorkerJob(
+      job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf }),
+      deps({ n: 0 }, { resolveModel: async () => undefined }),
+    );
+    const marker = consumeWorkerFailure(s.file);
+    assert.match(marker?.error ?? "", /model_not_found/);
+    assert.equal(marker?.coverageEndId, s.leaf);
+
+    // Next failure writes marker again; subsequent success clears it.
+    await runWorkerJob(
+      job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf }),
+      deps({ n: 0 }, { resolveModel: async () => undefined }),
+    );
+    await runWorkerJob(job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf }), deps({ n: 0 }));
+    assert.equal(consumeWorkerFailure(s.file), undefined);
+  });
 });
 
 describe("worker: shutdown_splice mode", () => {
@@ -185,6 +204,31 @@ describe("worker: shutdown_splice mode", () => {
       }),
     );
     assert.equal(existsSync(fork), false);
+  });
+
+  it("skips shutdown compilation when the parent lineage has no ledger state", async () => {
+    const s = realSession();
+    const parent = spawn(process.execPath, ["-e", "0"]);
+    await new Promise((r) => parent.on("exit", r));
+    let compiles = 0;
+    await runWorkerJob(
+      job({
+        sessionFile: s.file,
+        sessionDir: s.dir,
+        leaf: s.leaf,
+        mode: "shutdown_splice",
+        parentPid: parent.pid!,
+        extract: { ...job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf }).extract, enabled: false },
+        splice: spliceJob,
+      }),
+      deps({ n: 0 }, {
+        compile: (async () => {
+          compiles += 1;
+          return { fork: join(s.dir, "never.jsonl"), approxTokens: 1 };
+        }) as never,
+      }),
+    );
+    assert.equal(compiles, 0);
   });
 });
 

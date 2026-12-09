@@ -265,3 +265,48 @@ describe("recover_hints", () => {
     assert.deepEqual(merged.recover_hints?.paths, ["src/b.ts"]);
   });
 });
+
+describe("phase-gate retirement and global pitfall slots", () => {
+  const rs = { goal: "g", completed: [], in_progress: [], open_issues: [], next_step: "n" };
+
+  it("retires an existing decision when re-emitted with status superseded (even without statement)", () => {
+    const prev = reduceGraftEntries([
+      baseEntry({
+        decisions: [{ id: "D1", statement: "Investigate only before patching", status: "active", paths: [] }],
+      }),
+    ]);
+    const parsed = parseGraftDeltaOutput(JSON.stringify({
+      rolling_state: rs,
+      decisions: [
+        { id: "D1", status: "superseded" },
+        { id: "D99", status: "superseded" },
+      ],
+    }));
+    const merged = mergeGraftFields(prev, parsed, true);
+    assert.equal(merged.decisions.length, 1);
+    assert.equal(merged.decisions[0]!.id, "D1");
+    assert.equal(merged.decisions[0]!.status, "superseded");
+    assert.equal(merged.decisions[0]!.statement, "Investigate only before patching");
+  });
+
+  it("reserves up to 4 slots for global pitfalls (paths: []) alongside path-scoped pitfalls", () => {
+    const prev = reduceGraftEntries([
+      baseEntry({
+        pitfalls: [
+          { statement: "global oom hazard", paths: [] },
+          { statement: "global lock quirk", paths: [] },
+        ],
+      }),
+    ]);
+    const manyScoped = Array.from({ length: 16 }, (_, i) => ({
+      statement: `scoped-${i}`,
+      paths: [`src/f${i}.ts`],
+    }));
+    const merged = mergeGraftFields(prev, delta({ pitfalls: manyScoped }), true);
+    assert.equal(merged.pitfalls.length, 16);
+    assert.ok(merged.pitfalls.some((p) => p.statement === "global oom hazard"));
+    assert.ok(merged.pitfalls.some((p) => p.statement === "global lock quirk"));
+    assert.ok(merged.pitfalls.some((p) => p.statement === "scoped-15"));
+    assert.equal(merged.pitfalls.some((p) => p.statement === "scoped-0"), false);
+  });
+});

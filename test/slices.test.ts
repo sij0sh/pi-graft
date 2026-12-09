@@ -284,4 +284,73 @@ describe("prior-slice recovery", () => {
     assert.match(h, /real answer/);
     assert.doesNotMatch(h, /Context refreshed/);
   });
+
+  it("compiled fork excludes path-scoped active decisions from primer.decisions", async () => {
+    const fx = pivotFixture();
+    // D2 is active in the lineage for src/billing.ts, while the current working tree
+    // has D_other for src/other.ts. Even if D2 is excluded from Turn 1 by selectForFork(),
+    // Turn 4 primer must not resurrect path-excluded decisions.
+    const gOther = graft("g3", "a3", "a3", {
+      recover_hints: { paths: ["src/billing.ts"], topics: ["billing"], queries: ["toCents"] },
+      topics: ["other"],
+      decisions: [
+        { id: "D1", statement: "Use integer cents for all billing math", status: "active", paths: ["src/billing.ts"] },
+      ],
+      key_files: [{ path: "src/other.ts", role: "target" }],
+    });
+    // Ensure src/other.ts exists so workingPaths focuses on it rather than src/billing.ts.
+    writeFileSync(join(fx.repo, "src/other.ts"), "// other\n");
+    const out = await compileSplicedFork({
+      cwd: fx.repo,
+      sessionFile: fx.sessionFile,
+      sessionDir: fx.sessionDir,
+      branch: [...fx.live, gOther as unknown as SessionEntry],
+      provider: "anthropic",
+      model: "claude-sonnet-4-5",
+      thinking: "low",
+      tailRounds: 1,
+    });
+    const text = readFileSync(out.fork, "utf8");
+    assert.doesNotMatch(text, /integer cents for all billing math \(earlier/);
+  });
+
+  it("omits asked prefix for 1-word continuation prompts and defaults maxRecoveredTokens to 800", () => {
+    const fx = pivotFixture();
+    const rec = recoverFromPriorSlices({
+      sessionFile: fx.sessionFile,
+      cwd: fx.repo,
+      hints: { paths: [], topics: [], queries: ["toCents rounding"] },
+      lineage: [{
+        file: fx.sessionFile, header: null, parentSession: null, leafId: "z",
+        entries: [
+          user("c1", null, "continue") as never,
+          say("c2", "c1", "toCents rounding fixed in billing") as never,
+          compaction("c3", "c2") as never,
+          user("c4", "c3", "next") as never,
+        ],
+      }],
+    });
+    assert.ok(rec?.hypotheses.length);
+    const h = rec.hypotheses[0]!;
+    assert.match(h, /^Earlier \(slice 1\), concluded: toCents rounding fixed in billing$/);
+    assert.doesNotMatch(h, /asked "continue"/);
+
+    // Default budget is 800 tokens (~2,880 chars), not 4,000.
+    const bigAnswer = `toCents ${"x".repeat(260)}`;
+    const manyTurns = Array.from({ length: 18 }, (_, i) => [
+      user(`u${i}`, i === 0 ? null : `a${i - 1}`, `question ${i}`) as never,
+      say(`a${i}`, `u${i}`, `${bigAnswer} #${i}`) as never,
+    ]).flat();
+    const bounded = recoverFromPriorSlices({
+      sessionFile: fx.sessionFile,
+      cwd: fx.repo,
+      hints: { paths: [], topics: [], queries: ["toCents"] },
+      lineage: [{
+        file: fx.sessionFile, header: null, parentSession: null, leafId: "z",
+        entries: [...manyTurns, compaction("cmp", "a17") as never, user("tail", "cmp", "next") as never],
+      }],
+    });
+    assert.ok(bounded);
+    assert.ok(bounded.approxTokens <= 800, `expected <= 800 tokens, got ${bounded.approxTokens}`);
+  });
 });

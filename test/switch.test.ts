@@ -9,10 +9,11 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { AUTO_PENDING_TTL_MS, createGraftExtension, resolveSpliceModel, type GraftDependencies } from "../src/index.ts";
+import { AUTO_PENDING_TTL_MS, ENTRY_CUSTOM_TYPE, createGraftExtension, resolveSpliceModel, type GraftDependencies } from "../src/index.ts";
 import { checkPreconditions, nextSuppressionFloor, passesAlignedShrinkage, passesShrinkage } from "../src/guards.ts";
 import { lastMessageEntryId } from "../src/lineage.ts";
 import { defaultConfig, type SpliceConfig } from "../src/config.ts";
+import type { GraftEntryV1 } from "../src/schema.ts";
 
 /** Splice-focused harness: extraction disabled, splice config injected. */
 function createSpliceExtension(
@@ -37,6 +38,33 @@ function msg(id: string, role: string): SessionEntry {
     parentId: null,
     timestamp: "2026-12-03T10:00:00Z",
     message: { role, content: [{ type: "text", text: "t" }], timestamp: 1 },
+  } as unknown as SessionEntry;
+}
+
+function graft(id: string, end: string, goal = "current task"): SessionEntry {
+  const data: GraftEntryV1 = {
+    schema_version: 1,
+    coverage_start_id: null,
+    coverage_end_id: end,
+    has_human_turn: true,
+    git_head: null,
+    dirty_files: [],
+    producer_model: "test/m",
+    topics: ["t"],
+    decisions: [],
+    pitfalls: [],
+    invariants: [],
+    dead_ends: [],
+    key_files: [],
+    rolling_state: { goal, completed: [], in_progress: [], open_issues: [], next_step: "next" },
+  };
+  return {
+    type: "custom",
+    id,
+    parentId: end,
+    timestamp: "2026-12-03T10:00:01Z",
+    customType: ENTRY_CUSTOM_TYPE,
+    data,
   } as unknown as SessionEntry;
 }
 
@@ -397,7 +425,7 @@ describe("splice extension", () => {
 
   it("dispatched --auto still fires after the leaf advanced (fresh re-check, no strict leaf gate)", async () => {
     const host = fakeSpliceHost();
-    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"), graft("g1", "a1"));
     let compiles = 0;
     let switched = 0;
     const ext = createSpliceExtension({
@@ -454,7 +482,7 @@ describe("splice extension", () => {
 
   it("mid-session --auto stops the run, and resumes the current session if no fork happens", async () => {
     const host = fakeSpliceHost();
-    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"), graft("g1", "a1"));
     let idle = false;
     let aborted = 0;
     const resumes: string[] = [];
@@ -491,7 +519,7 @@ describe("splice extension", () => {
 
   it("agent_settled fired during --auto waitForIdle never triggers a second compile", async () => {
     const host = fakeSpliceHost();
-    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"), graft("g1", "a1"));
     let idle = false;
     let compiles = 0;
     let dispatches = 0;
@@ -558,5 +586,30 @@ describe("splice extension", () => {
     const host = fakeSpliceHost();
     createSpliceExtension({ loadConfig: async () => defaultConfig().splice })(host.pi);
     assert.equal((host.handlers.get("session_before_compact") ?? []).length, 1);
+  });
+
+  it("automatic splice skips when the lineage has no ledger state, while manual /splice still runs", async () => {
+    const host = fakeSpliceHost();
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    let compiles = 0;
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1 }),
+      compile: (async () => {
+        compiles += 1;
+        return fakeResult();
+      }) as never,
+      switchToFork: (async () => true) as never,
+    } as never);
+    (host.pi as unknown as { sendUserMessage: unknown }).sendUserMessage = async (text: string) => {
+      const [cmd, ...rest] = text.slice(1).split(" ");
+      await host.commands.get(cmd!)!(rest.join(" "), host.cmdCtx);
+    };
+    ext(host.pi);
+    for (const h of host.handlers.get("agent_settled") ?? []) await h({}, host.ctx);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(compiles, 0, "auto splice skipped on empty ledger");
+
+    await host.commands.get("splice")!("", host.cmdCtx);
+    assert.equal(compiles, 1, "manual /splice still compiles on empty ledger");
   });
 });

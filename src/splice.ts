@@ -9,7 +9,8 @@ import type { compileSplicedFork } from "./assemble.ts";
 import type { AutoTrigger, RecordOutcome, RecordReason } from "./commands.ts";
 import type { ModelPair, SpliceConfig } from "./config.ts";
 import { checkPreconditions, nextSuppressionFloor, passesAlignedShrinkage, type TriggerKind } from "./guards.ts";
-import { hasUnresolvedToolCalls, lastMessageEntryId } from "./lineage.ts";
+import { hasUnresolvedToolCalls, lastMessageEntryId, loadLineageEntries } from "./lineage.ts";
+import { isEmptyReduced, reduceGraftEntries } from "./schema.ts";
 import type { WorkerSpliceJob } from "./spawn.ts";
 import {
   AUTO_DISPATCH_FALLBACK_NOTICE,
@@ -217,6 +218,13 @@ export function createSpliceRunner(env: SpliceEnv) {
 
       // 2. compile from the branch as it stands now (with the fresh entry).
       const freshBranch = ctx.sessionManager.getBranch();
+      if (trigger !== "manual") {
+        const loaded = loadLineageEntries(paths.file, freshBranch, {
+          maxLineageDepth: config.maxLineageDepth,
+        });
+        const reduced = reduceGraftEntries(loaded.entries.map((e) => e.data));
+        if (loaded.entries.length === 0 || isEmptyReduced(reduced)) return false;
+      }
       const anchorMessageId = lastMessageEntryId(freshBranch);
       if (!anchorMessageId) return false;
       const spliceModel = resolveSpliceModel(ctx, config, getPiDefaults(pi));

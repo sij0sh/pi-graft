@@ -180,6 +180,20 @@ describe("extraction retry + gates", () => {
     assert.ok((calls[1]!.options.maxTokens as number) >= 2_048);
   });
 
+  it("aborts truncation retry when remaining headroom is below 512 tokens", async () => {
+    const branch = [msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y")];
+    const { completion, calls } = recordingCompletion([
+      reply('{"topics": ["a"', { stopReason: "length" }),
+      reply(JSON.stringify(DELTA)),
+    ]);
+    // With maxTokens=2048 and prompt ~900 tokens (~3600 chars), first call fits in 200_000 at tokens=196_500,
+    // but subtracting base (2048) + 256 leaves negative room (< 512), so the retry must abort.
+    const input = { ...baseInput(branch, completion), usage: { tokens: 196_500, contextWindow: 200_000 } };
+    const out = await extractState(input);
+    assert.equal(out.status, "failed");
+    assert.equal(calls.length, 1);
+  });
+
   it("fails after two bad replies", async () => {
     const branch = [msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y")];
     const { completion } = recordingCompletion([reply("nope"), reply("still nope")]);

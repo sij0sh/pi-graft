@@ -26,7 +26,7 @@ import {
   type LineageFileReader,
 } from "./lineage.ts";
 import { findLatestEntry, ENTRY_CUSTOM_TYPE, type StoredGraftEntry } from "./schema.ts";
-import { absorbSidecar, isPidAlive } from "./sidecar.ts";
+import { absorbSidecar, clearWorkerFailure, consumeWorkerFailure, isPidAlive } from "./sidecar.ts";
 import { spawnDetachedWorker, WORKER_ENV, type WorkerExtractJob, type WorkerJob } from "./spawn.ts";
 import { createSpliceRunner, defaultGetPiDefaults, safe, type SpliceState } from "./splice.ts";
 import { isContextStale, switchToFork } from "./switch.ts";
@@ -123,6 +123,8 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     let lastProviderCallAt: number | undefined;
     /** Last detached record worker: one at a time, never twice for one leaf. */
     let recordWorker: { pid: number | undefined; leafId: string } | null = null;
+    let consecutiveWorkerFailures = 0;
+    let workerFailureNotified = false;
 
     const splice: SpliceState = {
       spliceInFlight: false,
@@ -150,6 +152,8 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       extractInFlight = null;
       lastFailedLeafId = null;
       recordWorker = null;
+      consecutiveWorkerFailures = 0;
+      workerFailureNotified = false;
       resetThresholds();
       splice.spliceInFlight = false;
       splice.autoSpliceActive = false;
@@ -195,9 +199,18 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       safe(() => {
         if (isContextStale(ctx)) return 0;
         const file = ctx.sessionManager.getSessionFile?.();
-        return absorbSidecar(file, ctx.sessionManager.getBranch(), {
+        const absorbed = absorbSidecar(file, ctx.sessionManager.getBranch(), {
           appendEntry: (type, data) => pi.appendEntry(type, data),
         });
+        if (absorbed > 0) {
+          lastFailedLeafId = null;
+          consecutiveWorkerFailures = 0;
+          workerFailureNotified = false;
+          clearWorkerFailure(file);
+          const percent = safe(() => ctx.getContextUsage())?.percent;
+          if (typeof percent === "number") recordedMidBand = Math.max(recordedMidBand, midBand(percent));
+        }
+        return absorbed;
       }) ?? 0;
 
     const cacheCold = (): boolean => lastProviderCallAt === undefined || now() - lastProviderCallAt > CACHE_WARM_MS;
@@ -413,9 +426,6 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       if (safe(() => isContextStale(ctx)) !== false) return true;
       const pid = safe(() => spawnWorker({ ...jobBase(ctx, sessionFile), mode: "record", extract }));
       recordWorker = { pid, leafId: extract.coverageEndId };
-      // A spawned record satisfies the current mid-session band.
-      const percent = safe(() => ctx.getContextUsage())?.percent;
-      if (typeof percent === "number") recordedMidBand = Math.max(recordedMidBand, midBand(percent));
       return true;
     };
 
@@ -469,6 +479,16 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
         const absorbed = absorb(ctx);
         if (absorbed > 0 && config.extract.notifyOnExtract) {
           notify(ctx, `pi-graft: recorded (background; ${absorbed} entr${absorbed === 1 ? "y" : "ies"})`, "info");
+        } else if (absorbed === 0) {
+          const failure = safe(() => consumeWorkerFailure(ctx.sessionManager.getSessionFile?.()));
+          if (failure) {
+            consecutiveWorkerFailures += 1;
+            if (failure.coverageEndId) lastFailedLeafId = failure.coverageEndId;
+            if (consecutiveWorkerFailures >= 2 && !workerFailureNotified) {
+              workerFailureNotified = true;
+              notify(ctx, `pi-graft: background extraction failed (${failure.error})`, "warning");
+            }
+          }
         }
         const percent = safe(() => ctx.getContextUsage())?.percent ?? 0;
         const spliceThreshold = kind === "idle" ? config.splice.idleThresholdPercent : config.splice.midSessionThresholdPercent;

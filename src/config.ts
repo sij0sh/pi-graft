@@ -93,7 +93,7 @@ export function defaultSpliceConfig(): SpliceConfig {
     midSessionTailRounds: 4,
     maxTailTokens: 16_000,
     maxLineageDepth: 16,
-    maxRecoveredTokens: 4_000,
+    maxRecoveredTokens: 800,
     rememberScript: undefined,
     rememberTimeoutMs: 8_000,
     defaultProvider: "commandcode",

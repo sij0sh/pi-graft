@@ -68,7 +68,7 @@ Pause the task. Do NOT call any tools. Record the session state for the conversa
 
 Rules:
 1. Items in PREVIOUS STATE are preserved verbatim by code: emit ONLY NEW items from the turns after the previous checkpoint (do NOT re-emit unchanged prior items).
-2. If those turns reverse or replace an earlier decision (e.g. D1), emit the new decision with a fresh id and "supersedes": "D1".
+2. If those turns reverse or replace an earlier decision (e.g. D1), emit the new decision with a fresh id and "supersedes": "D1". If an earlier decision's condition was satisfied or its phase is finished, re-emit its id with "status": "superseded".
 3. Always emit the full current rolling_state and current topics.
 4. Do NOT record transient typos or generic tool errors as pitfalls; only non-obvious root causes or constraints.
 5. Keep every string concise and factual. Never invent file paths, commands, or outcomes not present above.
@@ -231,15 +231,16 @@ export function extractionOverheadTokens(prompt: string, maxTokens: number): num
   return Math.ceil(prompt.length / 4) + maxTokens + 64;
 }
 
-/** Doubled output budget for a truncated reply, capped and kept inside known context headroom. */
-function retryMaxTokens(input: ExtractInput, prompt: string): number {
+/** Doubled output budget for a truncated reply, or undefined when remaining headroom cannot fit a retry. */
+function retryMaxTokens(input: ExtractInput, prompt: string): number | undefined {
   const base = input.config.maxTokens;
-  let next = Math.max(base, Math.min(MAX_RETRY_TOKENS, base * 2));
+  const next = Math.max(base, Math.min(MAX_RETRY_TOKENS, base * 2));
   const u = input.usage;
   if (u && u.tokens !== null && u.contextWindow > 0) {
     // Reply echo + nudge ride along: budget the first reply's size too.
     const room = u.contextWindow - u.tokens - extractionOverheadTokens(prompt, 0) - base - 256;
-    next = Math.max(base, Math.min(next, room));
+    if (room < 512) return undefined;
+    return Math.min(next, room);
   }
   return next;
 }
@@ -309,7 +310,11 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
       // (DeepSeek encodes effort at token 0; changing it busts the KV prefix): on
       // truncation only widen maxTokens, within the context headroom.
       const truncated = reply.stopReason === "length";
-      if (truncated) attemptOptions = { ...options, maxTokens: retryMaxTokens(input, prompt) };
+      if (truncated) {
+        const widened = retryMaxTokens(input, prompt);
+        if (widened === undefined) break;
+        attemptOptions = { ...options, maxTokens: widened };
+      }
       const nudge = truncated ? TRUNCATED_CORRECTION_PROMPT : CORRECTION_PROMPT;
       context = { messages: [...context.messages, retryEcho(reply), userMessage(nudge)] };
     }

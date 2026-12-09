@@ -344,7 +344,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
         maxLineageDepth: input.maxLineageDepth ?? 16,
         maxRecoveredTokens: input.maxRecoveredTokens,
         lineage: loaded.branches,
-        skipDecisions: settledDecisions(lineage, activeDecisions),
+        skipDecisions: settledDecisions(lineage, reduced.decisions.filter((d) => d.status === "active")),
         skipDeadEnds: new Set(forked.dead_ends.map((x) => x.approach)),
       })
     : undefined;

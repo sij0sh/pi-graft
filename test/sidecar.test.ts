@@ -9,9 +9,13 @@ import { ENTRY_CUSTOM_TYPE, type GraftEntryV1 } from "../src/schema.ts";
 import {
   absorbSidecar,
   appendSidecar,
+  clearWorkerFailure,
+  consumeWorkerFailure,
+  failurePathFor,
   readSidecar,
   sidecarPathFor,
   tryAcquireSessionLock,
+  writeWorkerFailure,
 } from "../src/sidecar.ts";
 
 export function graftEntry(end: string, goal = "g"): GraftEntryV1 {
@@ -119,5 +123,26 @@ describe("session lock", () => {
     const reaped = tryAcquireSessionLock(dir, "sess/1", "shutdown_splice");
     assert.ok(reaped, "stale lock reaped");
     reaped.release();
+  });
+});
+
+describe("worker failure marker", () => {
+  it("writes 0600 marker, consumes once, and clears cleanly", () => {
+    const file = tmpSession();
+    writeWorkerFailure(file, { error: "Stream ended without finish_reason", coverageEndId: "a2" });
+    const path = failurePathFor(file);
+    assert.ok(path.endsWith(".graft.fail.json"));
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+
+    const first = consumeWorkerFailure(file);
+    assert.equal(first?.error, "Stream ended without finish_reason");
+    assert.equal(first?.coverageEndId, "a2");
+    assert.equal(existsSync(path), false);
+    assert.equal(consumeWorkerFailure(file), undefined);
+
+    writeWorkerFailure(file, { error: "transient" });
+    assert.equal(existsSync(path), true);
+    clearWorkerFailure(file);
+    assert.equal(existsSync(path), false);
   });
 });

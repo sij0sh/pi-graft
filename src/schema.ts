@@ -337,15 +337,17 @@ export function parseGraftDeltaOutput(rawText: string): GraftDeltaFields {
     for (let i = 0; i < raw.decisions.length && decisions.length < MAX_DECISIONS; i += 1) {
       const item = raw.decisions[i];
       if (!isRecord(item)) continue;
-      const statement = cleanText(item.statement, MAX_TEXT_CHARS);
-      if (!statement) continue;
-      const rawId = cleanText(item.id, 24) || `D${decisions.length + 1}`;
-      const id = seenIds.has(rawId) ? `D${decisions.length + 1}` : rawId;
-      seenIds.add(id);
       const rawStatus = typeof item.status === "string" ? item.status.trim().toLowerCase() : "active";
       const status: DecisionStatus = DECISION_STATUS_SET.has(rawStatus)
         ? (rawStatus as DecisionStatus)
         : "active";
+      const rawId = cleanText(item.id, 24);
+      const statement = cleanText(item.statement, MAX_TEXT_CHARS);
+      const isRetirementStub = !statement && Boolean(rawId) && (status === "superseded" || status === "rejected");
+      if (!statement && !isRetirementStub) continue;
+      const candidateId = rawId || `D${decisions.length + 1}`;
+      const id = seenIds.has(candidateId) ? `D${decisions.length + 1}` : candidateId;
+      seenIds.add(id);
       const supersedes = cleanText(item.supersedes, 24);
       const decision: LedgerDecision = {
         id,
@@ -501,8 +503,8 @@ export function mergeGraftFields(
     }
     return {
       topics: delta.topics.slice(0, MAX_TOPICS),
-      decisions: delta.decisions.slice(-MAX_DECISIONS),
-      pitfalls: [...delta.pitfalls, ...demoted].slice(-MAX_PITFALLS),
+      decisions: delta.decisions.filter((d) => Boolean(d.statement)).slice(-MAX_DECISIONS),
+      pitfalls: capPitfalls([...delta.pitfalls, ...demoted]),
       invariants: [...human, ...asst].slice(0, MAX_INVARIANTS),
       dead_ends: normalizeDeltaDeadEnds(delta.dead_ends).slice(-MAX_DEAD_ENDS),
       key_files: delta.key_files.slice(-MAX_KEY_FILES),
@@ -531,6 +533,7 @@ export function mergeGraftFields(
       if (item.paths.length > 0) existing.paths = cleanPaths([...existing.paths, ...item.paths]);
       continue;
     }
+    if (!item.statement) continue;
     if (existingStatements.has(item.statement)) continue;
     existingStatements.add(item.statement);
     decisionsById.set(item.id, item);
@@ -608,13 +611,41 @@ export function mergeGraftFields(
   return {
     topics,
     decisions,
-    pitfalls: pitfalls.slice(-MAX_PITFALLS),
+    pitfalls: capPitfalls(pitfalls),
     invariants,
     dead_ends: dead_ends.slice(-MAX_DEAD_ENDS),
     key_files,
     rolling_state,
     ...(delta.recover_hints ? { recover_hints: delta.recover_hints } : {}),
   };
+}
+
+const MAX_GLOBAL_PITFALLS = 4;
+
+/** Reserves up to 4 slots for global (`paths: []`) pitfalls so file churn cannot evict them. */
+function capPitfalls(pitfalls: readonly LedgerPitfall[]): LedgerPitfall[] {
+  const globalPitfalls = pitfalls.filter((p) => p.paths.length === 0).slice(-MAX_GLOBAL_PITFALLS);
+  const globalSet = new Set(globalPitfalls.map((p) => p.statement));
+  const scopedPitfalls = pitfalls
+    .filter((p) => !globalSet.has(p.statement))
+    .slice(-(MAX_PITFALLS - globalPitfalls.length));
+  return [...globalPitfalls, ...scopedPitfalls];
+}
+
+/** True when a reduced ledger carries no meaningful state to preserve. */
+export function isEmptyReduced(reduced: ReducedGraft): boolean {
+  const rs = reduced.rolling_state;
+  return (
+    !rs.goal.trim() &&
+    !rs.next_step.trim() &&
+    rs.completed.length === 0 &&
+    rs.in_progress.length === 0 &&
+    rs.open_issues.length === 0 &&
+    reduced.decisions.length === 0 &&
+    reduced.invariants.length === 0 &&
+    reduced.pitfalls.length === 0 &&
+    reduced.dead_ends.length === 0
+  );
 }
 
 /** `producer_model` of the watermark snapshot splice seeds into each fork. */

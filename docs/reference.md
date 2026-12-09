@@ -22,7 +22,7 @@ compactions/forks across the `parentSession` lineage). The next fork then:
 - re-reads matching files **live** (never replays old tool results);
 - adds tool-free conclusions plus recorded decisions/dead ends from the top
   1-2 matching slices to the Turn-4 primer as unverified hypotheses
-  (≤4k tokens). Never added to the verbatim tail.
+  (≤800 tokens). Never added to the verbatim tail.
 
 ## Install
 
@@ -105,7 +105,7 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "midSessionTailRounds": 4,
     "maxTailTokens": 16000,
     "maxLineageDepth": 16,
-    "maxRecoveredTokens": 4000,
+    "maxRecoveredTokens": 800,
     "rememberTimeoutMs": 8000,
     "defaultProvider": "commandcode",
     "defaultModel": "deepseek/deepseek-v4.1-flash",

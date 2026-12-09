@@ -13,7 +13,7 @@ import { createGraftExtension, type GraftDependencies } from "../src/index.ts";
 import { defaultConfig } from "../src/config.ts";
 import { lastMessageEntryId } from "../src/lineage.ts";
 import { ENTRY_CUSTOM_TYPE, isGraftEntryV1, type GraftEntryV1 } from "../src/schema.ts";
-import { appendSidecar, sidecarPathFor } from "../src/sidecar.ts";
+import { appendSidecar, sidecarPathFor, writeWorkerFailure } from "../src/sidecar.ts";
 import type { WorkerJob } from "../src/spawn.ts";
 import { existsSync } from "node:fs";
 
@@ -461,5 +461,66 @@ describe("detached worker wiring", () => {
     const shutdown = jobs.filter((j) => j.mode === "shutdown_splice");
     assert.equal(shutdown.length, 1);
     assert.equal(shutdown[0]!.extract.enabled, false);
+  });
+
+  it("does not advance recordedMidBand until absorb() lands an entry, and notifies once on consecutive worker failures", async () => {
+    const host = createFakeHost();
+    const notices: Array<{ text: string; level: string }> = [];
+    (host.ctx as unknown as { ui: unknown }).ui = {
+      notify: (text: string, level: string) => notices.push({ text, level }),
+    };
+    let percent = 50;
+    (host.ctx as unknown as { getContextUsage: unknown }).getContextUsage = () => ({
+      tokens: 100_000,
+      contextWindow: 200_000,
+      percent,
+    });
+    const jobs: WorkerJob[] = [];
+    createGraftExtension({
+      loadConfig: async () => graftConfig({ spliceEnabled: false }),
+      spawnWorker: (job) => (jobs.push(job), undefined),
+    })(host.pi);
+
+    // 1) Spawn at 50%: worker fails on leaf a2 -> band 50 is NOT marked covered.
+    pushTurn(host, "u1", "hi", "a1", "yo");
+    pushTurn(host, "u2", "more", "a2", "ok");
+    for (const h of host.handlers.get("context_with_system") ?? []) h({ messages: [] }, host.ctx);
+    await fire(host, "turn_end");
+    assert.equal(jobs.length, 1);
+    writeWorkerFailure(host.sessionFile, { error: "Stream ended without finish_reason", coverageEndId: "a2" });
+
+    // 2) Next turn at 55% (still band 50): retries because recordedMidBand stayed 0; first failure does not notify yet.
+    percent = 55;
+    pushTurn(host, "u3", "more2", "a3", "ok2");
+    pushTurn(host, "u4", "more3", "a4", "ok3");
+    await fire(host, "turn_end");
+    assert.equal(jobs.length, 2, "band 50 retried after failed worker");
+    assert.equal(notices.filter((n) => n.level === "warning").length, 0, "single failure stays silent");
+
+    // 3) Second consecutive worker failure surfaces one warning; third does not spam.
+    writeWorkerFailure(host.sessionFile, { error: "Stream ended without finish_reason", coverageEndId: "a4" });
+    pushTurn(host, "u5", "more4", "a5", "ok4");
+    pushTurn(host, "u6", "more5", "a6", "ok5");
+    await fire(host, "turn_end");
+    assert.equal(notices.filter((n) => /background extraction failed/.test(n.text)).length, 1);
+
+    writeWorkerFailure(host.sessionFile, { error: "Stream ended without finish_reason", coverageEndId: "a6" });
+    pushTurn(host, "u7", "more6", "a7", "ok6");
+    pushTurn(host, "u8", "more7", "a8", "ok7");
+    await fire(host, "turn_end");
+    assert.equal(notices.filter((n) => /background extraction failed/.test(n.text)).length, 1, "notifies once per failure streak");
+
+    // 4) Once a sidecar entry is absorbed at 55%, recordedMidBand advances to 50 and blocks another spawn in band 50.
+    const entry = {
+      schema_version: 1, coverage_start_id: null, coverage_end_id: "a8", has_human_turn: true, git_head: null,
+      dirty_files: [], producer_model: "w/m", topics: [], decisions: [], pitfalls: [], invariants: [], dead_ends: [],
+      key_files: [], rolling_state: { goal: "bg", completed: [], in_progress: [], open_issues: [], next_step: "" },
+    } as unknown as GraftEntryV1;
+    appendSidecar(host.sessionFile, entry);
+    pushTurn(host, "u9", "more8", "a9", "ok8");
+    pushTurn(host, "u10", "more9", "a10", "ok9");
+    const countBeforeAbsorb = jobs.length;
+    await fire(host, "turn_end");
+    assert.equal(jobs.length, countBeforeAbsorb, "band 50 covered after absorb");
   });
 });

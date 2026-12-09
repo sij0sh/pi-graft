@@ -22,9 +22,71 @@ import { isEntryCustomType, isGraftEntryV1, ENTRY_CUSTOM_TYPE, type GraftEntryV1
  */
 
 export const SIDECAR_SUFFIX = ".graft.ndjson";
+export const FAILURE_SUFFIX = ".graft.fail.json";
 
 export function sidecarPathFor(sessionFile: string): string {
   return `${sessionFile}${SIDECAR_SUFFIX}`;
+}
+
+export function failurePathFor(sessionFile: string): string {
+  return `${sessionFile}${FAILURE_SUFFIX}`;
+}
+
+export interface WorkerFailureMarker {
+  timestamp: string;
+  error: string;
+  coverageEndId?: string;
+}
+
+/** Records a detached record worker failure so the parent can surface consecutive failures. */
+export function writeWorkerFailure(
+  sessionFile: string,
+  failure: { error: string; coverageEndId?: string },
+): void {
+  const path = failurePathFor(sessionFile);
+  mkdirSync(dirname(path), { recursive: true });
+  const payload: WorkerFailureMarker = {
+    timestamp: new Date().toISOString(),
+    error: failure.error,
+    ...(failure.coverageEndId ? { coverageEndId: failure.coverageEndId } : {}),
+  };
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { encoding: "utf8", mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+/** Reads and removes any pending worker failure marker for `sessionFile`. */
+export function consumeWorkerFailure(sessionFile: string | undefined): WorkerFailureMarker | undefined {
+  if (!sessionFile) return undefined;
+  const path = failurePathFor(sessionFile);
+  if (!existsSync(path)) return undefined;
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  } finally {
+    rmSync(path, { force: true });
+  }
+  try {
+    const parsed = JSON.parse(text) as Partial<WorkerFailureMarker>;
+    if (parsed && typeof parsed.error === "string" && parsed.error.length > 0) {
+      return {
+        timestamp: typeof parsed.timestamp === "string" ? parsed.timestamp : "",
+        error: parsed.error,
+        ...(typeof parsed.coverageEndId === "string" ? { coverageEndId: parsed.coverageEndId } : {}),
+      };
+    }
+  } catch {
+    // ignore malformed marker
+  }
+  return undefined;
+}
+
+/** Clears any pending worker failure marker for `sessionFile`. */
+export function clearWorkerFailure(sessionFile: string | undefined): void {
+  if (!sessionFile) return;
+  rmSync(failurePathFor(sessionFile), { force: true });
 }
 
 export interface SidecarRecord {
