@@ -1,0 +1,393 @@
+{
+  "target": "README.md",
+  "assets": "docs/assets/readme",
+  "sources": [
+    "README.md (current)",
+    "package.json, mise.toml",
+    "docs/reference.md, docs/architecture.md, docs/deployment.md",
+    "src/index.ts, src/extract.ts, src/schema.ts, src/assemble.ts, src/splice.ts, src/switch.ts, src/compact.ts, src/spawn.ts, src/worker-job.ts, src/sidecar.ts, src/lineage.ts, src/slices.ts, src/guards.ts, src/config.ts, src/commands.ts",
+    "schemas/pi-graft-entry.v1.json",
+    "test/ (140 tests), evals/ (scenario files + recorded results)",
+    "npm test (140 pass), node probe of the /graft handler"
+  ],
+  "install": {
+    "command": "pi install npm:pi-graft",
+    "na": ""
+  },
+  "first_use": {
+    "command": "pi",
+    "expected": "/graft\npi-graft: no records on this branch yet (uncovered: 0 rounds)"
+  },
+  "removal": {
+    "command": "pi remove npm:pi-graft",
+    "na": ""
+  },
+  "keep": [
+    "Fails safely: the current session is left untouched, half-built files are removed, Pi's normal compaction stays available.",
+    "Never interrupts the assistant mid-edit; it waits for a turn boundary and never switches during a tool call.",
+    "Works with any model the session uses, including providers with signed thinking such as Claude and Gemini.",
+    "Nothing is deleted; every fork is a new file linked to its parent.",
+    "Link to docs/reference.md for full config, triggers, guards, debugging and the live-Pi runbook."
+  ],
+  "explainer": {
+    "title": "The pi-graft extension: pipeline, ledger, and guardrails",
+    "tag": "Pi extensions 101",
+    "lead": [
+      "**pi-graft** keeps long Pi coding sessions going past the context limit. Instead of asking a model to summarize the conversation and then throwing the turns away, it records structured notes while you work and compiles a smaller session that already contains a brief, fresh reads of the files that matter, and your last few exchanges word for word. Pi switches onto it and the assistant carries on.",
+      "Nothing in the old session is rewritten or deleted. Every note is an appended entry, and every fresh session is a new file linked to its parent."
+    ],
+    "terms": [
+      {
+        "q": "What is a \"context window\"?",
+        "a": "The fixed number of tokens a model can see in one request. When it fills, something has to be dropped or rewritten."
+      },
+      {
+        "q": "What does \"cache-warm\" mean?",
+        "a": "Providers cache the start of a request for a few minutes and charge much less to read it again. A cache-warm call reuses that exact prefix, so it costs about one short turn."
+      },
+      {
+        "q": "What is \"the ledger\"?",
+        "a": "pi-graft's notes, stored as structured session entries rather than chat messages. The model never sees them, so they spend no context."
+      },
+      {
+        "q": "What is a \"fork\"?",
+        "a": "A new session file compiled from the old lineage and linked to its parent. The original session stays exactly where it was."
+      },
+      {
+        "q": "What is \"compaction\"?",
+        "a": "Pi's built-in way of shrinking a session near the window limit, normally by asking a model for a summary. pi-graft can answer that step from its notes instead."
+      }
+    ],
+    "how": {
+      "intro": "Every path - a slash command, an automatic threshold, a shutdown, a compaction - runs the same four steps in the same order. Only the trigger and the amount of work differ.",
+      "steps": [
+        {
+          "name": "extract",
+          "body": "One extra request to the **same** model asks for JSON only: topics, decisions, pitfalls, invariants, dead ends, key files, rolling state. It replays the transcript as the provider last saw it and appends a single prompt, so the cache covers everything but that prompt."
+        },
+        {
+          "name": "record",
+          "body": "Code merges the delta into the previous notes - earlier statements are copied forward verbatim - and appends one `pi-graft.v1` entry to the parent session. The entry carries which turns it covers, whether a human spoke, the git head, and dirty files."
+        },
+        {
+          "name": "compile",
+          "body": "The whole lineage is folded oldest to newest, path-relevant items are reactivated, and a curated checkpoint plus the verbatim tail goes to `retcon`. It writes the fork: brief, live reads, hand-off, last rounds."
+        },
+        {
+          "name": "switch",
+          "body": "Only a command context may switch sessions, so automatic triggers dispatch `/splice --auto` to get one. The fork is deleted instead of used if the branch moved, or - for an automatic fork - if it is not small enough. A mid-run switch resumes with \"Continue with the task.\""
+        }
+      ],
+      "key_idea": "**The key idea:** the assistant is not told what the files say. It sees itself reading them, with the real results, in the same conversation. That is the difference between trusting a note and having just looked."
+    },
+    "parts": {
+      "intro": "Eight parts, each with one job. The pills name the files, because that is where the behavior lives.",
+      "items": [
+        {
+          "name": "Hooks and triggers",
+          "file": "src/index.ts",
+          "tools": [
+            "turn_end",
+            "agent_settled",
+            "session_shutdown",
+            "session_before_compact",
+            "context_with_system",
+            "src/guards.ts"
+          ],
+          "what": "pi-graft is not a background daemon. It is a set of Pi event handlers. Each one asks two questions: how full is the window, and is this a safe boundary? It also records the last request as the provider saw it, which is what makes the next extraction cache-warm.",
+          "how": [
+            "Usage decides the work: notes from **10%** when the assistant settles and **45%** mid-run; a fork from **20%** idle, **70%** mid-run, and **20%** at shutdown.",
+            "Mid-run records happen once per 10-point band, so a long autonomous run does not pay for a checkpoint every turn.",
+            "Guards: no extraction while a tool call is unresolved, none without headroom, none when nothing is new, and a per-leaf backoff after a failure.",
+            "No automatic fork within **2** rounds of the last one, and no second attempt on the same leaf.",
+            "Opportunistic notes are skipped when the provider cache is older than 4.5 minutes: never pay a cold prefill just to take notes."
+          ],
+          "why": "The expensive mistakes here are timing mistakes: interrupting a tool call, paying a cold prefill for a checkpoint, or forking twice on the same leaf. Thresholds keep the work on boundaries where it is both safe and cheap."
+        },
+        {
+          "name": "Cache-warm extraction",
+          "file": "src/extract.ts",
+          "tools": [
+            "context_with_system snapshot",
+            "disableContinuation: true",
+            "6,144-token reply budget",
+            "PI_GRAFT_DEBUG=1"
+          ],
+          "what": "This is the note-taking call: a second, small request to the live model asking what the goal is, what was decided, what failed, and which files matter. It returns a JSON delta, not prose, because a merge needs fields.",
+          "how": [
+            "The prefix is the last request snapshot - after other extensions' transforms - extended with whatever the current projection added since.",
+            "Same model, same thinking level, same `sessionId`; `disableContinuation` keeps it off the main server-side thread. One retry with a correction prompt.",
+            "A truncated reply is retried with a wider output budget inside the headroom. Reasoning effort never changes: DeepSeek encodes it at token 0, so switching would throw the cache away.",
+            "The reply is stamped before storage: coverage ids, `has_human_turn`, git head, dirty files, producer model."
+          ],
+          "why": "A separate \"cheap\" summarizer looks cheaper and is not: it re-reads the whole window cold. Reusing the live prefix makes a checkpoint cost about one short turn."
+        },
+        {
+          "name": "The ledger and its merge",
+          "file": "src/schema.ts",
+          "tools": [
+            "schemas/pi-graft-entry.v1.json",
+            "pi-graft.v1",
+            "remember_plugin.py"
+          ],
+          "what": "The ledger is what survives a session: topics, decisions (with ids and status), pitfalls, invariants, dead ends, key files, and a rolling state - goal, completed, in progress, open issues, next step. It lives in session entries the model never reads.",
+          "how": [
+            "The model emits only **new** items. Code merges by id: a decision can supersede an older one, and a retired id travels back as an id alone to keep the prompt small.",
+            "Human-authority lock: an invariant from a delta with no human turn is demoted to a pitfall. Human invariants sort first, so a cap can never evict them.",
+            "Caps keep an entry small: 8 topics, 24 decisions, 16 pitfalls, 16 invariants, 16 dead ends, 24 key files, 12 paths per item.",
+            "A fork's seed entry resets the accumulator rather than re-merging, because merging is not idempotent."
+          ],
+          "why": "A summary is rewritten by a model every time, so each generation loses detail. A merge done by code copies earlier statements forward word for word. Only things you actually said become hard rules."
+        },
+        {
+          "name": "Fork compilation",
+          "file": "src/assemble.ts",
+          "tools": [
+            "retcon.compileSession",
+            "src/render.ts",
+            "src/lineage.ts",
+            "16 files, 48 KB of reads",
+            "4 verbatim rounds"
+          ],
+          "what": "Compiles notes, git state and the verbatim tail into a new Pi session file. It is the only place where history is read heavily and the only place where a fork is written.",
+          "how": [
+            "Lineage first: `loadLineageEntries` walks the `parentSession` chain, so an abandoned `/tree` branch never leaks in.",
+            "Working paths - dirty files, paths touched in the tail, key files - reactivate items the caps had evicted earlier.",
+            "Turn 1 is the goal block, turn 2 the live reads (`git status`, a bounded diff, up to 16 files), turn 3 the hand-off line, then the last 4 complete rounds.",
+            "The fork is built in a temp directory, moved in atomically, repaired so every assistant turn carries Pi's usage fields, then seeded with a `pi-graft.v1` watermark."
+          ],
+          "why": "Reads must be real, because replayed tool output is a description of a file, not the file. The seed matters too: without it the next checkpoint would count the synthetic prelude as human work. The fork is adapted to the session's own provider format, including signed thinking, so Claude and Gemini sessions load it unchanged."
+        },
+        {
+          "name": "Switch and commands",
+          "file": "src/splice.ts",
+          "tools": [
+            "/splice [focus]",
+            "/splice --dry",
+            "/annotate",
+            "/graft",
+            "switchSession"
+          ],
+          "what": "The switch moves Pi onto the fork and sends one resume line. Everything else here is a manual override of the same pipeline: record now, compile now, or preview the result without switching.",
+          "how": [
+            "Only a command context may switch sessions, so an automatic trigger dispatches `/splice --auto` with a 60-second TTL to get one.",
+            "Splice order is extract, compile, gate, switch: a fork is used only if it is below **85%** of current usage on one clock - parent span plus the same prompt overhead.",
+            "A fork that fails the gate is deleted, and automatic triggers wait until usage climbs another **8,000** tokens.",
+            "`/splice --dry` reports tokens and model, then deletes the fork. `/graft` prints goal, next step, counts and uncovered rounds.",
+            "No fork is built or applied while a tool call is running: triggers fire at turn boundaries only, so the assistant is never cut off mid-edit."
+          ],
+          "why": "The gate is what makes automatic switching safe: a fork that saves nothing costs a full compile and still leaves you near the limit."
+        },
+        {
+          "name": "Compaction takeover",
+          "file": "src/compact.ts",
+          "tools": [
+            "session_before_compact",
+            "firstKeptEntryId",
+            "compactTakeover: ledger"
+          ],
+          "what": "When Pi decides to compact, pi-graft can answer that request from the ledger instead of calling a summarizer. The summary is assembled by code from the same notes a fork uses.",
+          "how": [
+            "`compactTakeover: \"ledger\"` returns a ledger summary plus Pi's `firstKeptEntryId`; `\"native\"` leaves Pi's summarizer alone.",
+            "If the ledger is behind, one cache-warm extraction runs first - except on overflow, where there is no headroom.",
+            "Overflow with no entry falls back to Pi's native compaction; a lifecycle summary still follows at shutdown."
+          ],
+          "why": "A summary that is assembled rather than paraphrased keeps decision ids, dead ends and rules intact, and costs no extra model call."
+        },
+        {
+          "name": "Detached worker and sidecar",
+          "file": "src/spawn.ts",
+          "tools": [
+            "src/worker.ts",
+            "src/worker-job.ts",
+            "src/sidecar.ts",
+            "graft-jobs/*.json",
+            "*.graft.ndjson"
+          ],
+          "what": "Background records and the shutdown fork run in a detached `unref()` child, so Pi never waits for them. Interactive paths - a command, a compaction - stay in process.",
+          "how": [
+            "The parent freezes a job file (messages, window, model, plan) under `graft-jobs/` with mode 0600; the worker unlinks it on read, and orphans over an hour old are reaped.",
+            "Records land in a `<session>.graft.ndjson` sidecar, never the session file. The parent absorbs them on the next auto event, `/graft`, compaction or shutdown.",
+            "Shutdown: extract, wait for the Pi process to exit (up to 3 seconds), absorb, append inline, compile, then apply the same shrink gate.",
+            "A per-session lock stops two workers; shutdown waits up to 15 seconds for a running record."
+          ],
+          "why": "Work never blocks the prompt. A slow record or a shutdown fork costs the user no waiting, and a failed job lands in `graft-jobs/worker.log` instead of a blocked turn."
+        },
+        {
+          "name": "Lineage and slice recovery",
+          "file": "src/lineage.ts",
+          "tools": [
+            "src/slices.ts",
+            "recover_hints",
+            "parentSession",
+            "800-token primer"
+          ],
+          "what": "Sessions form a chain: each fork records its parent, and each compaction keeps an earlier entry id. Lineage walks that chain so notes from an earlier slice are not lost when work returns to it.",
+          "how": [
+            "`loadLineageEntries` follows `parentSession` links and merges unabsorbed sidecar entries, so a fork inherits notes it never recorded itself.",
+            "A checkpoint can carry `recover_hints` - paths, topics, queries - when work returns to an earlier slice.",
+            "The next fork re-reads matching files live and adds conclusions from the top matching slices as unverified hypotheses, capped at **800** tokens.",
+            "Recovery text goes into the primer, never the verbatim tail."
+          ],
+          "why": "Old tool output is stale and a hypothesis is not a fact. Marking recalls \"verify first\" keeps them useful without letting a stale claim pass as current."
+        }
+      ]
+    },
+    "output": {
+      "heading": "What the assistant sees after the switch",
+      "intro": "Every part is either derived from the notes, read live at compile time, or copied verbatim from your conversation. Nothing here is a paraphrase of a paraphrase.",
+      "columns": [
+        "Part",
+        "Contents",
+        "Why it is there"
+      ],
+      "rows": [
+        [
+          "**Brief**",
+          "Goal, already done, in progress on disk, open issues, settled decisions, abandoned approaches with reasons, next step.",
+          "State, not narrative: what is true right now."
+        ],
+        [
+          "**Live reads**",
+          "`git status`, a bounded diff when the tree is dirty, and up to 16 text files read from disk, 48 KB in total.",
+          "The assistant sees actual content, so it has no reason to open anything again."
+        ],
+        [
+          "**Hand-off**",
+          "\"Context refreshed from session lineage. Branch main @ abc1234567 (dirty). Next: ...\"",
+          "One line that closes the prelude and states the next action."
+        ],
+        [
+          "**Verbatim tail**",
+          "The last 4 complete rounds, aborted partial replies removed, trimmed to 16k tokens with tool pairs kept intact.",
+          "Tone, half-finished edits and in-flight detail survive exactly."
+        ],
+        [
+          "**Seed entry**",
+          "A hidden `pi-graft.v1` watermark at the fork's last message. The model never reads it.",
+          "The next checkpoint covers only new work."
+        ]
+      ],
+      "note": "From a replay of one real session on an earlier version: 65.6k tokens to 14.6k (78% smaller), compiled in under a second. Live cache-hit measurements on real providers are still being collected; the shrink gate is what protects users meanwhile."
+    },
+    "reference": {
+      "intro": "The pipeline on one page, then the thresholds that start it and the switches that turn it off.",
+      "tables": [
+        {
+          "title": "Triggers (defaults)",
+          "columns": [
+            "Situation",
+            "Take notes",
+            "Fork"
+          ],
+          "rows": [
+            [
+              "Assistant finished a task",
+              "From **10%** of the window, after 2 new rounds",
+              "From **20%**"
+            ],
+            [
+              "Assistant still working",
+              "From **45%**, once per 10-point band",
+              "From **70%**: the run stops, forks, and resumes"
+            ],
+            [
+              "You quit Pi",
+              "Only if the cache is under 4.5 minutes old",
+              "From **20%**: the fork waits for `pi --continue`"
+            ]
+          ],
+          "note": "Brakes: no automatic fork within 2 rounds of the last one, none during a tool call, never twice on the same leaf. A fork is used only if it is at least 15% smaller; otherwise it is deleted and triggers wait for 8,000 more tokens."
+        },
+        {
+          "title": "Commands and settings",
+          "columns": [
+            "Control",
+            "Effect"
+          ],
+          "rows": [
+            [
+              "`/splice [focus]`",
+              "Record, compile and switch now. `/fork-compact` is an alias."
+            ],
+            [
+              "`/splice --dry`",
+              "Compile and report the size, then delete the fork. No switch."
+            ],
+            [
+              "`/annotate --force`",
+              "Record a checkpoint now, and report the share of tokens served from cache."
+            ],
+            [
+              "`/graft` (alias `/reel`)",
+              "Print the latest notes: goal, next step, counts, uncovered rounds."
+            ],
+            [
+              "`~/.pi/agent/pi-graft.json`",
+              "Thresholds, tail size, shrink gate. A missing file means defaults."
+            ],
+            [
+              "`.pi/pi-graft.json`",
+              "Project override, read only after the project is trusted."
+            ]
+          ],
+          "note": "Invalid values throw and get reported rather than silently falling back. `compactTakeover: \"native\"` leaves Pi's own summarizer in charge."
+        }
+      ]
+    },
+    "principles": {
+      "intro": "Rules the code enforces, not aspirations. Four of them are checked by `npm run arch`, which exits 1 on a violation; the rest are covered by tests.",
+      "items": [
+        {
+          "tag": "INV-GRAFT-003",
+          "name": "Fail open, never block Pi",
+          "body": "Hooks, config loading and optional tools swallow their own failures. A bad config means skip and carry on, never a blocked turn."
+        },
+        {
+          "tag": "INV-GRAFT-002",
+          "name": "Evals stay outside",
+          "body": "`evals/` imports nothing from `src/`, and `src/` imports nothing from `evals/`. The harness drives real sessions without becoming part of the product."
+        },
+        {
+          "tag": "INV-GRAFT-005",
+          "name": "Leaves stay pure",
+          "body": "`guards.ts` and `render.ts` import no Pi SDK and no pipeline module; `schema.ts` takes types only. Decisions stay pure, so the anti-loop state machine is unit-tested directly."
+        },
+        {
+          "tag": "INV-GRAFT-006",
+          "name": "Extraction stays retcon-free",
+          "body": "`src/extract.ts` may not import `retcon`. The extraction half must work on a session that no fork has touched yet."
+        },
+        {
+          "tag": "INV-GRAFT-007",
+          "name": "Worker layering",
+          "body": "The detached worker loads no extensions and writes only through the job file and the sidecar. No other module may take that path."
+        },
+        {
+          "tag": "human authority",
+          "name": "Only a human sets rules",
+          "body": "An invariant from a delta with no human turn is demoted to a pitfall, and human invariants sort first so a cap cannot evict them."
+        },
+        {
+          "tag": "append only",
+          "name": "Nothing is rewritten",
+          "body": "Every record is an appended entry and every fork is a new file. If a step fails, the current session is left as it was."
+        },
+        {
+          "tag": "one clock",
+          "name": "Shrink or discard",
+          "body": "A fork is compared with its parent on the same measurement and deleted if it is not at least 15% smaller. Automatic triggers then wait."
+        }
+      ],
+      "closing": "`npm run arch` has zero dependencies and checks leaf purity, retcon-freedom, evals isolation and worker layering. `npm run check` adds typechecking, context validation and 140 tests."
+    },
+    "footer": "Derived from src/index.ts, src/extract.ts, src/assemble.ts, src/schema.ts and docs/reference.md at v0.2.13."
+  },
+  "unverified": [
+    "npm registry latest is 0.1.2 while this repository is 0.2.13; `pi install npm:pi-graft` pulls the old publish until the next release.",
+    "Install and uninstall were not executed: `pi install` writes to ~/.pi/agent/settings.json and needs the network, so only the command syntax from `pi --help` (1.8.0) was checked.",
+    "first_use output was produced by invoking the /graft handler with a stub Pi host, not a live TUI session (no model credentials in this environment).",
+    "No git tags exist yet, so a pinned git install (`@v0.2.13`) has nothing to resolve to.",
+    "docs/assets/readme/*.svg are not in package.json `files`, so the npm package README will show broken images until they are added."
+  ]
+}
