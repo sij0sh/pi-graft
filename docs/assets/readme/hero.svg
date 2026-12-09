@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 392" width="100%" role="img" aria-labelledby="t d">
+<title id="t">The pi-graft extension: pipeline, ledger, and guardrails</title>
+<desc id="d">Pi extensions 101
+
+ The pi-graft extension: pipeline, ledger, and guardrails
+
+pi-graft keeps long Pi coding sessions going past the context limit. Instead of asking a model to summarize the conversation and then throwing the turns away, it records structured notes while you work and compiles a smaller session that already contains a brief, fresh reads of the files that matter, and your last few exchanges word for word. Pi switches onto it and the assistant carries on.
+
+Nothing in the old session is rewritten or deleted. Every note is an appended entry, and every fresh session is a new file linked to its parent.</desc>
+<style>
+svg{--bg:#f6f7f9;--surface:#ffffff;--inset:#f0f2f6;--border:#e5e7eb;--ink:#111827;--muted:#4b5563;--accent:#1d4ed8;--accent-soft:#eff6ff;--accent-border:#dbe7fe;--teal:#0f766e;--teal-soft:#f0fdfa;--teal-border:#ccfbf1;--amber:#b45309;--amber-soft:#fffbeb;--amber-border:#fde68a;--on-accent:#ffffff}
+@media (prefers-color-scheme: dark){svg{--bg:#0d1117;--surface:#161b22;--inset:#1f2630;--border:#30363d;--ink:#e6edf3;--muted:#9ba5b1;--accent:#6ea8fe;--accent-soft:#152238;--accent-border:#1f3a68;--teal:#2dd4bf;--teal-soft:#0f2a28;--teal-border:#134e48;--amber:#f0b45a;--amber-soft:#2b2112;--amber-border:#5c4214;--on-accent:#0d1117}}
+.canvas{fill:var(--bg);stroke:var(--border)}
+.card{fill:var(--surface);stroke:var(--border)}
+.inset{fill:var(--inset)}
+.t,.th,.kicker,.label-accent,.num-t{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.t{fill:var(--ink)}
+.m{fill:var(--muted)}
+.h1{letter-spacing:-0.02em}
+.b{font-weight:700;fill:var(--ink)}
+.c,.mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.c{font-size:0.92em;fill:var(--accent)}
+.mid{text-anchor:middle}
+.up{letter-spacing:0.05em;font-weight:700}
+.kicker{font-weight:800;letter-spacing:0.08em;fill:var(--teal)}
+.label-accent{font-weight:800;letter-spacing:0.08em;fill:var(--accent)}
+.th{font-weight:700;letter-spacing:0.06em;fill:var(--muted)}
+.rule{stroke:var(--border);stroke-width:1}
+.dot{fill:var(--accent)}
+.num{fill:var(--accent)}
+.num-t{font-weight:800;fill:var(--on-accent)}
+.pill-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.pill-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.pill-amber{fill:var(--amber-soft);stroke:var(--amber-border)}
+.pill-neutral{fill:var(--inset);stroke:var(--border)}
+.pt-accent{fill:var(--accent);font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.pt-teal{fill:var(--teal);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-amber{fill:var(--amber);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-neutral{fill:var(--ink);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.soft-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.soft-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.bar-accent{fill:var(--accent)}
+.bar-teal{fill:var(--teal)}
+.chip{fill:var(--surface);stroke:var(--border);stroke-width:1.5;animation:hi 5.6s ease infinite}
+.wire{stroke:var(--border);stroke-width:2;stroke-linecap:round}
+.head{fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.signal{stroke:var(--accent);stroke-width:2.5;stroke-linecap:round;stroke-dasharray:10 60;opacity:0;animation:flow 5.6s linear infinite}
+@keyframes hi{0%,100.0%,100%{fill:var(--surface);stroke:var(--border)}15.0%,75.0%{fill:var(--accent-soft);stroke:var(--accent)}}
+@keyframes flow{0%{stroke-dashoffset:10;opacity:1}50.0%{stroke-dashoffset:-60;opacity:1}50.1%,100%{opacity:0}}
+@media (prefers-reduced-motion: reduce){.chip,.signal{animation:none}.signal{opacity:0}}
+</style>
+<rect x="0.5" y="0.5" width="879" height="391" rx="12" class="canvas"/>
+<rect x="20.0" y="20.0" width="840.0" height="351.8" rx="12" class="card"/>
+<clipPath id="clip1"><rect x="20.0" y="20.0" width="840.0" height="351.8" rx="12"/></clipPath>
+<rect x="20.0" y="20.0" width="840.0" height="5" class="bar-accent" clip-path="url(#clip1)"/>
+<rect x="52.0" y="56.0" width="150.8" height="23.0" rx="11.5" class="pill-accent"/>
+<text x="62.0" y="70.5" class="pt-accent up" font-size="11">PI EXTENSIONS 101</text>
+<text x="52.0" y="124.5" class="t h1" font-size="30"><tspan class="b">The pi-graft extension: pipeline, ledger, and</tspan></text>
+<text x="52.0" y="160.5" class="t h1" font-size="30"><tspan class="b">guardrails</tspan></text>
+<text x="52.0" y="197.3" class="t m" font-size="15.5"><tspan class="b">pi-graft</tspan> keeps long Pi coding sessions going past the context limit. Instead of asking a model to</text>
+<text x="52.0" y="222.1" class="t m" font-size="15.5">summarize the conversation and then throwing the turns away, it records structured notes while you work</text>
+<text x="52.0" y="246.9" class="t m" font-size="15.5">and compiles a smaller session that already contains a brief, fresh reads of the files that matter, and your</text>
+<text x="52.0" y="271.7" class="t m" font-size="15.5">last few exchanges word for word. Pi switches onto it and the assistant carries on.</text>
+<text x="52.0" y="306.5" class="t m" font-size="15.5">Nothing in the old session is rewritten or deleted. Every note is an appended entry, and every fresh session</text>
+<text x="52.0" y="331.3" class="t m" font-size="15.5">is a new file linked to its parent.</text>
+</svg>

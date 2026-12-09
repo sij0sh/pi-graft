@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 544" width="100%" role="img" aria-labelledby="t d">
+<title id="t">Part 8: Lineage and slice recovery</title>
+<desc id="d">8. Lineage and slice recovery
+
+Source: src/lineage.ts
+Touches: src/slices.ts, recover_hints, parentSession, 800-token primer
+
+What it does. Sessions form a chain: each fork records its parent, and each compaction keeps an earlier entry id. Lineage walks that chain so notes from an earlier slice are not lost when work returns to it.
+
+How it works.
+
+- loadLineageEntries follows parentSession links and merges unabsorbed sidecar entries, so a fork inherits notes it never recorded itself.
+- A checkpoint can carry recover_hints - paths, topics, queries - when work returns to an earlier slice.
+- The next fork re-reads matching files live and adds conclusions from the top matching slices as unverified hypotheses, capped at 800 tokens.
+- Recovery text goes into the primer, never the verbatim tail.
+
+Why it matters. Old tool output is stale and a hypothesis is not a fact. Marking recalls "verify first" keeps them useful without letting a stale claim pass as current.</desc>
+<style>
+svg{--bg:#f6f7f9;--surface:#ffffff;--inset:#f0f2f6;--border:#e5e7eb;--ink:#111827;--muted:#4b5563;--accent:#1d4ed8;--accent-soft:#eff6ff;--accent-border:#dbe7fe;--teal:#0f766e;--teal-soft:#f0fdfa;--teal-border:#ccfbf1;--amber:#b45309;--amber-soft:#fffbeb;--amber-border:#fde68a;--on-accent:#ffffff}
+@media (prefers-color-scheme: dark){svg{--bg:#0d1117;--surface:#161b22;--inset:#1f2630;--border:#30363d;--ink:#e6edf3;--muted:#9ba5b1;--accent:#6ea8fe;--accent-soft:#152238;--accent-border:#1f3a68;--teal:#2dd4bf;--teal-soft:#0f2a28;--teal-border:#134e48;--amber:#f0b45a;--amber-soft:#2b2112;--amber-border:#5c4214;--on-accent:#0d1117}}
+.canvas{fill:var(--bg);stroke:var(--border)}
+.card{fill:var(--surface);stroke:var(--border)}
+.inset{fill:var(--inset)}
+.t,.th,.kicker,.label-accent,.num-t{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.t{fill:var(--ink)}
+.m{fill:var(--muted)}
+.h1{letter-spacing:-0.02em}
+.b{font-weight:700;fill:var(--ink)}
+.c,.mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.c{font-size:0.92em;fill:var(--accent)}
+.mid{text-anchor:middle}
+.up{letter-spacing:0.05em;font-weight:700}
+.kicker{font-weight:800;letter-spacing:0.08em;fill:var(--teal)}
+.label-accent{font-weight:800;letter-spacing:0.08em;fill:var(--accent)}
+.th{font-weight:700;letter-spacing:0.06em;fill:var(--muted)}
+.rule{stroke:var(--border);stroke-width:1}
+.dot{fill:var(--accent)}
+.num{fill:var(--accent)}
+.num-t{font-weight:800;fill:var(--on-accent)}
+.pill-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.pill-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.pill-amber{fill:var(--amber-soft);stroke:var(--amber-border)}
+.pill-neutral{fill:var(--inset);stroke:var(--border)}
+.pt-accent{fill:var(--accent);font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.pt-teal{fill:var(--teal);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-amber{fill:var(--amber);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-neutral{fill:var(--ink);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.soft-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.soft-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.bar-accent{fill:var(--accent)}
+.bar-teal{fill:var(--teal)}
+.chip{fill:var(--surface);stroke:var(--border);stroke-width:1.5;animation:hi 5.6s ease infinite}
+.wire{stroke:var(--border);stroke-width:2;stroke-linecap:round}
+.head{fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.signal{stroke:var(--accent);stroke-width:2.5;stroke-linecap:round;stroke-dasharray:10 60;opacity:0;animation:flow 5.6s linear infinite}
+@keyframes hi{0%,100.0%,100%{fill:var(--surface);stroke:var(--border)}15.0%,75.0%{fill:var(--accent-soft);stroke:var(--accent)}}
+@keyframes flow{0%{stroke-dashoffset:10;opacity:1}50.0%{stroke-dashoffset:-60;opacity:1}50.1%,100%{opacity:0}}
+@media (prefers-reduced-motion: reduce){.chip,.signal{animation:none}.signal{opacity:0}}
+</style>
+<rect x="0.5" y="0.5" width="879" height="542" rx="12" class="canvas"/>
+<rect x="20.0" y="20.0" width="840.0" height="503.5" rx="12" class="card"/>
+<circle cx="57.0" cy="57.0" r="15" class="num"/>
+<text x="57.0" y="61.5" class="num-t mid" font-size="13">8</text>
+<text x="82.0" y="64.2" class="t" font-size="18"><tspan class="b">Lineage and slice recovery</tspan></text>
+<rect x="715.5" y="45.0" width="122.5" height="24.0" rx="12.0" class="pill-teal"/>
+<text x="725.5" y="60.5" class="pt-teal mono" font-size="12">src/lineage.ts</text>
+<rect x="42.0" y="86.0" width="111.2" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="52.0" y="101.0" class="pt-neutral mono" font-size="11.5">src/slices.ts</text>
+<rect x="161.2" y="86.0" width="111.2" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="171.2" y="101.0" class="pt-neutral mono" font-size="11.5">recover_hints</text>
+<rect x="280.4" y="86.0" width="111.2" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="290.4" y="101.0" class="pt-neutral mono" font-size="11.5">parentSession</text>
+<rect x="399.6" y="86.0" width="132.2" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="409.6" y="101.0" class="pt-neutral mono" font-size="11.5">800-token primer</text>
+<rect x="42.0" y="125.5" width="257.3" height="376.0" rx="8" class="inset"/>
+<text x="56.0" y="148.5" class="label-accent" font-size="10.5">WHAT IT DOES</text>
+<text x="56.0" y="171.2" class="t m" font-size="13">Sessions form a chain: each fork</text>
+<text x="56.0" y="190.7" class="t m" font-size="13">records its parent, and each</text>
+<text x="56.0" y="210.2" class="t m" font-size="13">compaction keeps an earlier entry id.</text>
+<text x="56.0" y="229.7" class="t m" font-size="13">Lineage walks that chain so notes</text>
+<text x="56.0" y="249.2" class="t m" font-size="13">from an earlier slice are not lost</text>
+<text x="56.0" y="268.6" class="t m" font-size="13">when work returns to it.</text>
+<rect x="311.3" y="125.5" width="257.3" height="376.0" rx="8" class="inset"/>
+<text x="325.3" y="148.5" class="label-accent" font-size="10.5">HOW IT WORKS</text>
+<circle cx="328.3" cy="166.0" r="2.2" class="dot"/>
+<text x="337.3" y="171.2" class="t m" font-size="13"><tspan class="c">loadLineageEntries</tspan> follows</text>
+<text x="337.3" y="190.7" class="t m" font-size="13"><tspan class="c">parentSession</tspan> links and merges</text>
+<text x="337.3" y="210.2" class="t m" font-size="13">unabsorbed sidecar entries, so a</text>
+<text x="337.3" y="229.7" class="t m" font-size="13">fork inherits notes it never recorded</text>
+<text x="337.3" y="249.2" class="t m" font-size="13">itself.</text>
+<circle cx="328.3" cy="269.5" r="2.2" class="dot"/>
+<text x="337.3" y="274.6" class="t m" font-size="13">A checkpoint can carry</text>
+<text x="337.3" y="294.1" class="t m" font-size="13"><tspan class="c">recover_hints</tspan> - paths, topics,</text>
+<text x="337.3" y="313.6" class="t m" font-size="13">queries - when work returns to an</text>
+<text x="337.3" y="333.1" class="t m" font-size="13">earlier slice.</text>
+<circle cx="328.3" cy="353.5" r="2.2" class="dot"/>
+<text x="337.3" y="358.6" class="t m" font-size="13">The next fork re-reads matching</text>
+<text x="337.3" y="378.1" class="t m" font-size="13">files live and adds conclusions from</text>
+<text x="337.3" y="397.6" class="t m" font-size="13">the top matching slices as</text>
+<text x="337.3" y="417.1" class="t m" font-size="13">unverified hypotheses, capped at</text>
+<text x="337.3" y="436.6" class="t m" font-size="13"><tspan class="b">800</tspan> tokens.</text>
+<circle cx="328.3" cy="457.0" r="2.2" class="dot"/>
+<text x="337.3" y="462.1" class="t m" font-size="13">Recovery text goes into the primer,</text>
+<text x="337.3" y="481.6" class="t m" font-size="13">never the verbatim tail.</text>
+<rect x="580.7" y="125.5" width="257.3" height="376.0" rx="8" class="inset"/>
+<text x="594.7" y="148.5" class="label-accent" font-size="10.5">WHY IT MATTERS</text>
+<text x="594.7" y="171.2" class="t m" font-size="13">Old tool output is stale and a</text>
+<text x="594.7" y="190.7" class="t m" font-size="13">hypothesis is not a fact. Marking</text>
+<text x="594.7" y="210.2" class="t m" font-size="13">recalls "verify first" keeps them</text>
+<text x="594.7" y="229.7" class="t m" font-size="13">useful without letting a stale claim</text>
+<text x="594.7" y="249.2" class="t m" font-size="13">pass as current.</text>
+</svg>

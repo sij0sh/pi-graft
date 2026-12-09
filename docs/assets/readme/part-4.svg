@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 602" width="100%" role="img" aria-labelledby="t d">
+<title id="t">Part 4: Fork compilation</title>
+<desc id="d">4. Fork compilation
+
+Source: src/assemble.ts
+Touches: retcon.compileSession, src/render.ts, src/lineage.ts, 16 files, 48 KB of reads, 4 verbatim rounds
+
+What it does. Compiles notes, git state and the verbatim tail into a new Pi session file. It is the only place where history is read heavily and the only place where a fork is written.
+
+How it works.
+
+- Lineage first: loadLineageEntries walks the parentSession chain, so an abandoned /tree branch never leaks in.
+- Working paths - dirty files, paths touched in the tail, key files - reactivate items the caps had evicted earlier.
+- Turn 1 is the goal block, turn 2 the live reads (git status, a bounded diff, up to 16 files), turn 3 the hand-off line, then the last 4 complete rounds.
+- The fork is built in a temp directory, moved in atomically, repaired so every assistant turn carries Pi's usage fields, then seeded with a pi-graft.v1 watermark.
+
+Why it matters. Reads must be real, because replayed tool output is a description of a file, not the file. The seed matters too: without it the next checkpoint would count the synthetic prelude as human work. The fork is adapted to the session's own provider format, including signed thinking, so Claude and Gemini sessions load it unchanged.</desc>
+<style>
+svg{--bg:#f6f7f9;--surface:#ffffff;--inset:#f0f2f6;--border:#e5e7eb;--ink:#111827;--muted:#4b5563;--accent:#1d4ed8;--accent-soft:#eff6ff;--accent-border:#dbe7fe;--teal:#0f766e;--teal-soft:#f0fdfa;--teal-border:#ccfbf1;--amber:#b45309;--amber-soft:#fffbeb;--amber-border:#fde68a;--on-accent:#ffffff}
+@media (prefers-color-scheme: dark){svg{--bg:#0d1117;--surface:#161b22;--inset:#1f2630;--border:#30363d;--ink:#e6edf3;--muted:#9ba5b1;--accent:#6ea8fe;--accent-soft:#152238;--accent-border:#1f3a68;--teal:#2dd4bf;--teal-soft:#0f2a28;--teal-border:#134e48;--amber:#f0b45a;--amber-soft:#2b2112;--amber-border:#5c4214;--on-accent:#0d1117}}
+.canvas{fill:var(--bg);stroke:var(--border)}
+.card{fill:var(--surface);stroke:var(--border)}
+.inset{fill:var(--inset)}
+.t,.th,.kicker,.label-accent,.num-t{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.t{fill:var(--ink)}
+.m{fill:var(--muted)}
+.h1{letter-spacing:-0.02em}
+.b{font-weight:700;fill:var(--ink)}
+.c,.mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.c{font-size:0.92em;fill:var(--accent)}
+.mid{text-anchor:middle}
+.up{letter-spacing:0.05em;font-weight:700}
+.kicker{font-weight:800;letter-spacing:0.08em;fill:var(--teal)}
+.label-accent{font-weight:800;letter-spacing:0.08em;fill:var(--accent)}
+.th{font-weight:700;letter-spacing:0.06em;fill:var(--muted)}
+.rule{stroke:var(--border);stroke-width:1}
+.dot{fill:var(--accent)}
+.num{fill:var(--accent)}
+.num-t{font-weight:800;fill:var(--on-accent)}
+.pill-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.pill-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.pill-amber{fill:var(--amber-soft);stroke:var(--amber-border)}
+.pill-neutral{fill:var(--inset);stroke:var(--border)}
+.pt-accent{fill:var(--accent);font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.pt-teal{fill:var(--teal);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-amber{fill:var(--amber);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-neutral{fill:var(--ink);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.soft-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.soft-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.bar-accent{fill:var(--accent)}
+.bar-teal{fill:var(--teal)}
+.chip{fill:var(--surface);stroke:var(--border);stroke-width:1.5;animation:hi 5.6s ease infinite}
+.wire{stroke:var(--border);stroke-width:2;stroke-linecap:round}
+.head{fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.signal{stroke:var(--accent);stroke-width:2.5;stroke-linecap:round;stroke-dasharray:10 60;opacity:0;animation:flow 5.6s linear infinite}
+@keyframes hi{0%,100.0%,100%{fill:var(--surface);stroke:var(--border)}15.0%,75.0%{fill:var(--accent-soft);stroke:var(--accent)}}
+@keyframes flow{0%{stroke-dashoffset:10;opacity:1}50.0%{stroke-dashoffset:-60;opacity:1}50.1%,100%{opacity:0}}
+@media (prefers-reduced-motion: reduce){.chip,.signal{animation:none}.signal{opacity:0}}
+</style>
+<rect x="0.5" y="0.5" width="879" height="601" rx="12" class="canvas"/>
+<rect x="20.0" y="20.0" width="840.0" height="562.0" rx="12" class="card"/>
+<circle cx="57.0" cy="57.0" r="15" class="num"/>
+<text x="57.0" y="61.5" class="num-t mid" font-size="13">4</text>
+<text x="82.0" y="64.2" class="t" font-size="18"><tspan class="b">Fork compilation</tspan></text>
+<rect x="708.2" y="45.0" width="129.8" height="24.0" rx="12.0" class="pill-teal"/>
+<text x="718.2" y="60.5" class="pt-teal mono" font-size="12">src/assemble.ts</text>
+<rect x="42.0" y="86.0" width="167.3" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="52.0" y="101.0" class="pt-neutral mono" font-size="11.5">retcon.compileSession</text>
+<rect x="217.3" y="86.0" width="111.2" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="227.3" y="101.0" class="pt-neutral mono" font-size="11.5">src/render.ts</text>
+<rect x="336.5" y="86.0" width="118.2" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="346.5" y="101.0" class="pt-neutral mono" font-size="11.5">src/lineage.ts</text>
+<rect x="462.7" y="86.0" width="188.4" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="472.7" y="101.0" class="pt-neutral mono" font-size="11.5">16 files, 48 KB of reads</text>
+<rect x="659.1" y="86.0" width="139.3" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="669.1" y="101.0" class="pt-neutral mono" font-size="11.5">4 verbatim rounds</text>
+<rect x="42.0" y="125.5" width="257.3" height="434.5" rx="8" class="inset"/>
+<text x="56.0" y="148.5" class="label-accent" font-size="10.5">WHAT IT DOES</text>
+<text x="56.0" y="171.2" class="t m" font-size="13">Compiles notes, git state and the</text>
+<text x="56.0" y="190.7" class="t m" font-size="13">verbatim tail into a new Pi session</text>
+<text x="56.0" y="210.2" class="t m" font-size="13">file. It is the only place where</text>
+<text x="56.0" y="229.7" class="t m" font-size="13">history is read heavily and the only</text>
+<text x="56.0" y="249.2" class="t m" font-size="13">place where a fork is written.</text>
+<rect x="311.3" y="125.5" width="257.3" height="434.5" rx="8" class="inset"/>
+<text x="325.3" y="148.5" class="label-accent" font-size="10.5">HOW IT WORKS</text>
+<circle cx="328.3" cy="166.0" r="2.2" class="dot"/>
+<text x="337.3" y="171.2" class="t m" font-size="13">Lineage first:</text>
+<text x="337.3" y="190.7" class="t m" font-size="13"><tspan class="c">loadLineageEntries</tspan> walks the</text>
+<text x="337.3" y="210.2" class="t m" font-size="13"><tspan class="c">parentSession</tspan> chain, so an</text>
+<text x="337.3" y="229.7" class="t m" font-size="13">abandoned <tspan class="c">/tree</tspan> branch never</text>
+<text x="337.3" y="249.2" class="t m" font-size="13">leaks in.</text>
+<circle cx="328.3" cy="269.5" r="2.2" class="dot"/>
+<text x="337.3" y="274.6" class="t m" font-size="13">Working paths - dirty files, paths</text>
+<text x="337.3" y="294.1" class="t m" font-size="13">touched in the tail, key files -</text>
+<text x="337.3" y="313.6" class="t m" font-size="13">reactivate items the caps had</text>
+<text x="337.3" y="333.1" class="t m" font-size="13">evicted earlier.</text>
+<circle cx="328.3" cy="353.5" r="2.2" class="dot"/>
+<text x="337.3" y="358.6" class="t m" font-size="13">Turn 1 is the goal block, turn 2 the</text>
+<text x="337.3" y="378.1" class="t m" font-size="13">live reads (<tspan class="c">git status</tspan>, a bounded</text>
+<text x="337.3" y="397.6" class="t m" font-size="13">diff, up to 16 files), turn 3 the</text>
+<text x="337.3" y="417.1" class="t m" font-size="13">hand-off line, then the last 4</text>
+<text x="337.3" y="436.6" class="t m" font-size="13">complete rounds.</text>
+<circle cx="328.3" cy="457.0" r="2.2" class="dot"/>
+<text x="337.3" y="462.1" class="t m" font-size="13">The fork is built in a temp directory,</text>
+<text x="337.3" y="481.6" class="t m" font-size="13">moved in atomically, repaired so</text>
+<text x="337.3" y="501.1" class="t m" font-size="13">every assistant turn carries Pi's</text>
+<text x="337.3" y="520.6" class="t m" font-size="13">usage fields, then seeded with a</text>
+<text x="337.3" y="540.1" class="t m" font-size="13"><tspan class="c">pi-graft.v1</tspan> watermark.</text>
+<rect x="580.7" y="125.5" width="257.3" height="434.5" rx="8" class="inset"/>
+<text x="594.7" y="148.5" class="label-accent" font-size="10.5">WHY IT MATTERS</text>
+<text x="594.7" y="171.2" class="t m" font-size="13">Reads must be real, because replayed</text>
+<text x="594.7" y="190.7" class="t m" font-size="13">tool output is a description of a file,</text>
+<text x="594.7" y="210.2" class="t m" font-size="13">not the file. The seed matters too:</text>
+<text x="594.7" y="229.7" class="t m" font-size="13">without it the next checkpoint would</text>
+<text x="594.7" y="249.2" class="t m" font-size="13">count the synthetic prelude as human</text>
+<text x="594.7" y="268.6" class="t m" font-size="13">work. The fork is adapted to the</text>
+<text x="594.7" y="288.1" class="t m" font-size="13">session's own provider format,</text>
+<text x="594.7" y="307.6" class="t m" font-size="13">including signed thinking, so Claude</text>
+<text x="594.7" y="327.1" class="t m" font-size="13">and Gemini sessions load it</text>
+<text x="594.7" y="346.6" class="t m" font-size="13">unchanged.</text>
+</svg>

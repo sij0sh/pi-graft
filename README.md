@@ -1,175 +1,351 @@
-<div align="center">
+![The pi-graft extension: pipeline, ledger, and guardrails](docs/assets/readme/hero.svg)
 
-# pi-graft
+<details><summary>md</summary>
 
-**Long Pi coding sessions that pick up exactly where they left off.**
+**Pi extensions 101**
 
-<sub>A Pi extension · session continuity · v0.2.13</sub>
+# The pi-graft extension: pipeline, ledger, and guardrails
 
-[The problem](#the-problem) · [How it works](#how-it-works) · [The fresh session](#what-the-assistant-sees-after-the-switch) · [Why it's better](#why-its-better) · [When it runs](#when-it-runs) · [Example](#example-one-session-start-to-finish) · [Get started](#get-started) · [FAQ](#faq)
+**pi-graft** keeps long Pi coding sessions going past the context limit. Instead of asking a model to summarize the conversation and then throwing the turns away, it records structured notes while you work and compiles a smaller session that already contains a brief, fresh reads of the files that matter, and your last few exchanges word for word. Pi switches onto it and the assistant carries on.
 
-</div>
+Nothing in the old session is rewritten or deleted. Every note is an appended entry, and every fresh session is a new file linked to its parent.
 
----
+</details>
 
-When the context window fills up, Pi normally writes a summary and throws the old turns away. pi-graft does something different. It keeps structured notes as you work, then starts a fresh, smaller session in which the assistant has *already* re-read the files it needs. The assistant carries on instead of re-checking everything.
+<p align="center">
 
-## The problem
+[Key terms](#key-terms) - [How it works](#how-it-works) - [The parts](#the-parts) - [What the assistant sees after the switch](#what-the-assistant-sees-after-the-switch) - [Quick reference](#quick-reference) - [Design principles](#design-principles) - [Install](#install) - [Getting started](#getting-started) - [Uninstall](#uninstall)
 
-**Summaries make the assistant start over.** A summary reads like a stranger's notes: "auth.ts was fixed." The assistant can't trust that, so it opens the files and re-runs the commands to check, which fills the window again. And every new summary is a summary of the last one, so details fade over time.
+</p>
 
-<table>
-<tr>
-<th width="50%">Normal compaction</th>
-<th width="50%">pi-graft</th>
-</tr>
-<tr>
-<td>"Summary: we were editing <code>auth.ts</code> to fix the login redirect…"<br><br><sub>Assistant: "Let me open auth.ts and check."</sub></td>
-<td><code>[assistant: read auth.ts]</code> → <code>[result: actual current file]</code><br><br><sub>Assistant: "I just looked at it." It starts editing straight away.</sub></td>
-</tr>
-</table>
+## Key terms
+
+![Key terms](docs/assets/readme/terms.svg)
+
+<details><summary>md</summary>
+
+- **What is a "context window"?** The fixed number of tokens a model can see in one request. When it fills, something has to be dropped or rewritten.
+- **What does "cache-warm" mean?** Providers cache the start of a request for a few minutes and charge much less to read it again. A cache-warm call reuses that exact prefix, so it costs about one short turn.
+- **What is "the ledger"?** pi-graft's notes, stored as structured session entries rather than chat messages. The model never sees them, so they spend no context.
+- **What is a "fork"?** A new session file compiled from the old lineage and linked to its parent. The original session stays exactly where it was.
+- **What is "compaction"?** Pi's built-in way of shrinking a session near the window limit, normally by asking a model for a summary. pi-graft can answer that step from its notes instead.
+
+</details>
 
 ## How it works
 
-Four steps, and why each one is there.
+![Pipeline: extract -> record -> compile -> switch](docs/assets/readme/how.svg)
 
-| | Step | What happens | Why |
-| :-: | --- | --- | --- |
-| **1** | **Take notes, cheaply** | As the session grows, pi-graft briefly asks the *same model* one extra question: what's the goal, what's been decided, what failed, which files matter? | The question rides on top of the conversation the provider has already cached, so it costs about as much as one short extra turn. A separate "cheap" model would have to re-read the whole window from scratch. |
-| **2** | **Keep them as a ledger** | The notes are saved into the session file as structured entries: decisions, dead ends, rules, key files, next step. The model never sees them, so they use no context. | New notes are merged in by code, not rewritten by the model. Earlier items are copied forward word for word, so nothing gets watered down. |
-| **3** | **Build a fresh session** | When the window gets full, pi-graft compiles a new, much smaller session: a short brief, live reads of the important files, and your last few exchanges word for word. | The file reads are real tool calls run at that moment, so the assistant sees current contents and has no reason to check again. |
-| **4** | **Switch over** | Pi moves onto the new session and tells the assistant to continue. If it was mid-task, it resumes at a clean turn boundary, never in the middle of a tool call. | You don't have to do anything. The old session stays on disk, linked to the new one. |
+<details><summary>md</summary>
+
+Every path - a slash command, an automatic threshold, a shutdown, a compaction - runs the same four steps in the same order. Only the trigger and the amount of work differ.
+
+`extract -> record -> compile -> switch`
+
+1. **extract** - One extra request to the **same** model asks for JSON only: topics, decisions, pitfalls, invariants, dead ends, key files, rolling state. It replays the transcript as the provider last saw it and appends a single prompt, so the cache covers everything but that prompt.
+2. **record** - Code merges the delta into the previous notes - earlier statements are copied forward verbatim - and appends one `pi-graft.v1` entry to the parent session. The entry carries which turns it covers, whether a human spoke, the git head, and dirty files.
+3. **compile** - The whole lineage is folded oldest to newest, path-relevant items are reactivated, and a curated checkpoint plus the verbatim tail goes to `retcon`. It writes the fork: brief, live reads, hand-off, last rounds.
+4. **switch** - Only a command context may switch sessions, so automatic triggers dispatch `/splice --auto` to get one. The fork is deleted instead of used if the branch moved, or - for an automatic fork - if it is not small enough. A mid-run switch resumes with "Continue with the task."
+
+> **The key idea:** the assistant is not told what the files say. It sees itself reading them, with the real results, in the same conversation. That is the difference between trusting a note and having just looked.
+
+</details>
+
+## The parts
+
+![Part 1: Hooks and triggers](docs/assets/readme/part-1.svg)
+
+<details><summary>md</summary>
+
+Eight parts, each with one job. The pills name the files, because that is where the behavior lives.
+
+### 1. Hooks and triggers
+
+Source: `src/index.ts`
+Touches: `turn_end`, `agent_settled`, `session_shutdown`, `session_before_compact`, `context_with_system`, `src/guards.ts`
+
+**What it does.** pi-graft is not a background daemon. It is a set of Pi event handlers. Each one asks two questions: how full is the window, and is this a safe boundary? It also records the last request as the provider saw it, which is what makes the next extraction cache-warm.
+
+**How it works.**
+
+- Usage decides the work: notes from **10%** when the assistant settles and **45%** mid-run; a fork from **20%** idle, **70%** mid-run, and **20%** at shutdown.
+- Mid-run records happen once per 10-point band, so a long autonomous run does not pay for a checkpoint every turn.
+- Guards: no extraction while a tool call is unresolved, none without headroom, none when nothing is new, and a per-leaf backoff after a failure.
+- No automatic fork within **2** rounds of the last one, and no second attempt on the same leaf.
+- Opportunistic notes are skipped when the provider cache is older than 4.5 minutes: never pay a cold prefill just to take notes.
+
+**Why it matters.** The expensive mistakes here are timing mistakes: interrupting a tool call, paying a cold prefill for a checkpoint, or forking twice on the same leaf. Thresholds keep the work on boundaries where it is both safe and cheap.
+
+</details>
+
+![Part 2: Cache-warm extraction](docs/assets/readme/part-2.svg)
+
+<details><summary>md</summary>
+
+### 2. Cache-warm extraction
+
+Source: `src/extract.ts`
+Touches: `context_with_system snapshot`, `disableContinuation: true`, `6,144-token reply budget`, `PI_GRAFT_DEBUG=1`
+
+**What it does.** This is the note-taking call: a second, small request to the live model asking what the goal is, what was decided, what failed, and which files matter. It returns a JSON delta, not prose, because a merge needs fields.
+
+**How it works.**
+
+- The prefix is the last request snapshot - after other extensions' transforms - extended with whatever the current projection added since.
+- Same model, same thinking level, same `sessionId`; `disableContinuation` keeps it off the main server-side thread. One retry with a correction prompt.
+- A truncated reply is retried with a wider output budget inside the headroom. Reasoning effort never changes: DeepSeek encodes it at token 0, so switching would throw the cache away.
+- The reply is stamped before storage: coverage ids, `has_human_turn`, git head, dirty files, producer model.
+
+**Why it matters.** A separate "cheap" summarizer looks cheaper and is not: it re-reads the whole window cold. Reusing the live prefix makes a checkpoint cost about one short turn.
+
+</details>
+
+![Part 3: The ledger and its merge](docs/assets/readme/part-3.svg)
+
+<details><summary>md</summary>
+
+### 3. The ledger and its merge
+
+Source: `src/schema.ts`
+Touches: `schemas/pi-graft-entry.v1.json`, `pi-graft.v1`, `remember_plugin.py`
+
+**What it does.** The ledger is what survives a session: topics, decisions (with ids and status), pitfalls, invariants, dead ends, key files, and a rolling state - goal, completed, in progress, open issues, next step. It lives in session entries the model never reads.
+
+**How it works.**
+
+- The model emits only **new** items. Code merges by id: a decision can supersede an older one, and a retired id travels back as an id alone to keep the prompt small.
+- Human-authority lock: an invariant from a delta with no human turn is demoted to a pitfall. Human invariants sort first, so a cap can never evict them.
+- Caps keep an entry small: 8 topics, 24 decisions, 16 pitfalls, 16 invariants, 16 dead ends, 24 key files, 12 paths per item.
+- A fork's seed entry resets the accumulator rather than re-merging, because merging is not idempotent.
+
+**Why it matters.** A summary is rewritten by a model every time, so each generation loses detail. A merge done by code copies earlier statements forward word for word. Only things you actually said become hard rules.
+
+</details>
+
+![Part 4: Fork compilation](docs/assets/readme/part-4.svg)
+
+<details><summary>md</summary>
+
+### 4. Fork compilation
+
+Source: `src/assemble.ts`
+Touches: `retcon.compileSession`, `src/render.ts`, `src/lineage.ts`, `16 files, 48 KB of reads`, `4 verbatim rounds`
+
+**What it does.** Compiles notes, git state and the verbatim tail into a new Pi session file. It is the only place where history is read heavily and the only place where a fork is written.
+
+**How it works.**
+
+- Lineage first: `loadLineageEntries` walks the `parentSession` chain, so an abandoned `/tree` branch never leaks in.
+- Working paths - dirty files, paths touched in the tail, key files - reactivate items the caps had evicted earlier.
+- Turn 1 is the goal block, turn 2 the live reads (`git status`, a bounded diff, up to 16 files), turn 3 the hand-off line, then the last 4 complete rounds.
+- The fork is built in a temp directory, moved in atomically, repaired so every assistant turn carries Pi's usage fields, then seeded with a `pi-graft.v1` watermark.
+
+**Why it matters.** Reads must be real, because replayed tool output is a description of a file, not the file. The seed matters too: without it the next checkpoint would count the synthetic prelude as human work. The fork is adapted to the session's own provider format, including signed thinking, so Claude and Gemini sessions load it unchanged.
+
+</details>
+
+![Part 5: Switch and commands](docs/assets/readme/part-5.svg)
+
+<details><summary>md</summary>
+
+### 5. Switch and commands
+
+Source: `src/splice.ts`
+Touches: `/splice [focus]`, `/splice --dry`, `/annotate`, `/graft`, `switchSession`
+
+**What it does.** The switch moves Pi onto the fork and sends one resume line. Everything else here is a manual override of the same pipeline: record now, compile now, or preview the result without switching.
+
+**How it works.**
+
+- Only a command context may switch sessions, so an automatic trigger dispatches `/splice --auto` with a 60-second TTL to get one.
+- Splice order is extract, compile, gate, switch: a fork is used only if it is below **85%** of current usage on one clock - parent span plus the same prompt overhead.
+- A fork that fails the gate is deleted, and automatic triggers wait until usage climbs another **8,000** tokens.
+- `/splice --dry` reports tokens and model, then deletes the fork. `/graft` prints goal, next step, counts and uncovered rounds.
+- No fork is built or applied while a tool call is running: triggers fire at turn boundaries only, so the assistant is never cut off mid-edit.
+
+**Why it matters.** The gate is what makes automatic switching safe: a fork that saves nothing costs a full compile and still leaves you near the limit.
+
+</details>
+
+![Part 6: Compaction takeover](docs/assets/readme/part-6.svg)
+
+<details><summary>md</summary>
+
+### 6. Compaction takeover
+
+Source: `src/compact.ts`
+Touches: `session_before_compact`, `firstKeptEntryId`, `compactTakeover: ledger`
+
+**What it does.** When Pi decides to compact, pi-graft can answer that request from the ledger instead of calling a summarizer. The summary is assembled by code from the same notes a fork uses.
+
+**How it works.**
+
+- `compactTakeover: "ledger"` returns a ledger summary plus Pi's `firstKeptEntryId`; `"native"` leaves Pi's summarizer alone.
+- If the ledger is behind, one cache-warm extraction runs first - except on overflow, where there is no headroom.
+- Overflow with no entry falls back to Pi's native compaction; a lifecycle summary still follows at shutdown.
+
+**Why it matters.** A summary that is assembled rather than paraphrased keeps decision ids, dead ends and rules intact, and costs no extra model call.
+
+</details>
+
+![Part 7: Detached worker and sidecar](docs/assets/readme/part-7.svg)
+
+<details><summary>md</summary>
+
+### 7. Detached worker and sidecar
+
+Source: `src/spawn.ts`
+Touches: `src/worker.ts`, `src/worker-job.ts`, `src/sidecar.ts`, `graft-jobs/*.json`, `*.graft.ndjson`
+
+**What it does.** Background records and the shutdown fork run in a detached `unref()` child, so Pi never waits for them. Interactive paths - a command, a compaction - stay in process.
+
+**How it works.**
+
+- The parent freezes a job file (messages, window, model, plan) under `graft-jobs/` with mode 0600; the worker unlinks it on read, and orphans over an hour old are reaped.
+- Records land in a `<session>.graft.ndjson` sidecar, never the session file. The parent absorbs them on the next auto event, `/graft`, compaction or shutdown.
+- Shutdown: extract, wait for the Pi process to exit (up to 3 seconds), absorb, append inline, compile, then apply the same shrink gate.
+- A per-session lock stops two workers; shutdown waits up to 15 seconds for a running record.
+
+**Why it matters.** Work never blocks the prompt. A slow record or a shutdown fork costs the user no waiting, and a failed job lands in `graft-jobs/worker.log` instead of a blocked turn.
+
+</details>
+
+![Part 8: Lineage and slice recovery](docs/assets/readme/part-8.svg)
+
+<details><summary>md</summary>
+
+### 8. Lineage and slice recovery
+
+Source: `src/lineage.ts`
+Touches: `src/slices.ts`, `recover_hints`, `parentSession`, `800-token primer`
+
+**What it does.** Sessions form a chain: each fork records its parent, and each compaction keeps an earlier entry id. Lineage walks that chain so notes from an earlier slice are not lost when work returns to it.
+
+**How it works.**
+
+- `loadLineageEntries` follows `parentSession` links and merges unabsorbed sidecar entries, so a fork inherits notes it never recorded itself.
+- A checkpoint can carry `recover_hints` - paths, topics, queries - when work returns to an earlier slice.
+- The next fork re-reads matching files live and adds conclusions from the top matching slices as unverified hypotheses, capped at **800** tokens.
+- Recovery text goes into the primer, never the verbatim tail.
+
+**Why it matters.** Old tool output is stale and a hypothesis is not a fact. Marking recalls "verify first" keeps them useful without letting a stale claim pass as current.
+
+</details>
 
 ## What the assistant sees after the switch
 
-| # | Part | Contents |
-| :-: | --- | --- |
-| 1 | **Brief** | Goal, what's done, what's in progress, settled decisions, **approaches that already failed (don't repeat)**, your rules, and the next step. |
-| 2 | **Real file reads** | `git status`, the current diff, and up to 16 relevant files, read from disk at that moment. |
-| 3 | **Hand-off** | "Context refreshed. Branch main (dirty). Next: run the refund tests." |
-| 4 | **Your last few exchanges** | The most recent rounds, word for word, so tone and in-flight detail carry over exactly. |
-| – | <sub>Hidden state marker</sub> | <sub>The full notes, so the next round of note-taking picks up where this one left off.</sub> |
+![What the assistant sees after the switch](docs/assets/readme/output.svg)
 
-> [!TIP]
-> **The key idea:** the assistant isn't told what the files say. It sees itself reading them, with the real results. That's the difference between trusting a note and having just looked.
+<details><summary>md</summary>
 
-## Why it's better
+Every part is either derived from the notes, read live at compile time, or copied verbatim from your conversation. Nothing here is a paraphrase of a paraphrase.
 
-<table>
-<tr>
-<td width="33%" valign="top"><b>Less re-checking</b><br>The assistant goes straight back to work. Experiments on the fork engine measured up to 85% less re-verification before the first real edit.</td>
-<td width="33%" valign="top"><b>Cheap note-taking</b><br>Notes reuse the provider's cache of your conversation, so a checkpoint costs about one short turn.</td>
-<td width="33%" valign="top"><b>No stale files</b><br>Files are re-read live when the new session is built. Old tool output is never replayed.</td>
-</tr>
-<tr>
-<td valign="top"><b>Dead ends stay dead</b><br>Failed approaches are recorded and shown as "don't repeat", so the assistant doesn't go round in circles.</td>
-<td valign="top"><b>Your rules stay rules</b><br>Only things <i>you</i> said count as hard constraints. Guesses the assistant made on its own are kept as softer notes.</td>
-<td valign="top"><b>Return to earlier work</b><br>Say "back to the auth fix from this morning" and the next session re-reads those files and brings back what was concluded, marked "verify first".</td>
-</tr>
-<tr>
-<td valign="top"><b>Sharper shrink</b><br>In a replay of a real session, the fork went from 65.6k to 14.6k tokens (78% smaller), built in under a second.</td>
-<td valign="top"><b>Better <code>/compact</code> too</b><br>When Pi compacts anyway, pi-graft writes the summary from its notes: no extra model call, and nothing lost to paraphrase.</td>
-<td valign="top"><b>Nothing deleted</b><br>Sessions are append-only. If anything goes wrong, the current session is left as it was.</td>
-</tr>
-</table>
+| Part | Contents | Why it is there |
+|---|---|---|
+| **Brief** | Goal, already done, in progress on disk, open issues, settled decisions, abandoned approaches with reasons, next step. | State, not narrative: what is true right now. |
+| **Live reads** | `git status`, a bounded diff when the tree is dirty, and up to 16 text files read from disk, 48 KB in total. | The assistant sees actual content, so it has no reason to open anything again. |
+| **Hand-off** | "Context refreshed from session lineage. Branch main @ abc1234567 (dirty). Next: ..." | One line that closes the prelude and states the next action. |
+| **Verbatim tail** | The last 4 complete rounds, aborted partial replies removed, trimmed to 16k tokens with tool pairs kept intact. | Tone, half-finished edits and in-flight detail survive exactly. |
+| **Seed entry** | A hidden `pi-graft.v1` watermark at the fork's last message. The model never reads it. | The next checkpoint covers only new work. |
 
-### Side by side
+From a replay of one real session on an earlier version: 65.6k tokens to 14.6k (78% smaller), compiled in under a second. Live cache-hit measurements on real providers are still being collected; the shrink gate is what protects users meanwhile.
 
-| | Normal compaction | pi-graft |
-| --- | --- | --- |
-| **Memory of the past** | Prose summary, rewritten each time | ✅ Structured notes, merged by code |
-| **File contents** | Described in the summary | ✅ Re-read from disk |
-| **First thing after** | Re-open files to check | ✅ Continue the task |
-| **Failed approaches** | Often lost | ✅ Listed as "don't repeat" |
-| **Extra model cost** | A full summarizer call | ✅ One cached short turn (or none) |
-| **Your instructions** | Paraphrased | ✅ Kept as hard constraints |
-
-## When it runs
-
-Automatic, with a manual override. Note-taking starts early and switching happens later, so fresh notes are usually already there when a switch is needed.
-
-| Context usage (defaults) | Take notes | Switch to a fresh session |
-| --- | :-: | :-: |
-| Assistant finished a task | from **10%** | from **20%** |
-| Assistant still working | from **45%** | from **70%** |
-| You quit Pi | — | from **20%**: ready for `pi --continue` |
-
-<sub>Built-in brakes: no switch right after a switch, no switch during a tool call, and a new session is only used if it's at least 15% smaller. Otherwise it's discarded and work carries on.</sub>
-
-## Example: one session, start to finish
-
-| Context | Who | What happens |
-| --: | --- | --- |
-| 3% | You | "Refund totals drift by a cent. Fix it, and never change the DB schema." |
-| 12% | *pi-graft · notes* | After the first run: goal = fix refund drift; rule (from you) = never change the DB schema; key file = `billing.ts`. |
-| 50% | Assistant | A long run: tries `toFixed(2)`, which breaks other tests, backs it out, switches to integer cents. |
-| 58% | *pi-graft · notes* | Dead end = "`toFixed(2)` formatting"; decision = "integer cents". |
-| **71%** | ***pi-graft · switch*** | Pauses at a turn boundary and builds a fresh session: brief, live file reads, last 4 exchanges. **Size drops to ~11%.** |
-| 11% | Assistant | "Continue with the task." Goes straight to editing `refund.ts`, and doesn't retry `toFixed(2)`. |
-| 22% | You | "Back to the auth token fix from this morning." The next fresh session re-reads `auth.ts` and recalls what was concluded. |
-| 26% | You | Quit. A fresh session is waiting for `pi --continue` next time. |
-
-## Get started
-
-Requires Node `>=22.19` and Pi coding agent `^1.7.0`.
-
-```bash
-npm install pi-graft
-```
-
-```json
-{ "extensions": ["pi-graft"] }
-```
-
-The defaults work out of the box. Optional commands:
-
-| Command | Effect |
-| --- | --- |
-| `/splice [focus]` | Switch to a fresh session now, optionally with a focus note |
-| `/splice --dry` | Preview how much smaller it would be, without switching |
-| `/annotate` | Take notes now |
-| `/graft` | Show the current notes: goal, next step, topics |
-
-Tune thresholds in `~/.pi/agent/pi-graft.json`. Set `"compactTakeover": "native"` to keep Pi's own summarizer.
-
-## FAQ
-
-<details>
-<summary><b>Does it delete my history?</b></summary>
-<br>
-No. Every fresh session is a new file linked to its parent. The original stays where it was.
 </details>
 
-<details>
-<summary><b>What if something fails?</b></summary>
-<br>
-It fails safely: the current session is left untouched, half-built files are removed, and Pi's normal compaction is still available.
+## Quick reference
+
+![Triggers (defaults)](docs/assets/readme/reference-1.svg)
+
+<details><summary>md</summary>
+
+The pipeline on one page, then the thresholds that start it and the switches that turn it off.
+
+**Triggers (defaults)**
+
+| Situation | Take notes | Fork |
+|---|---|---|
+| Assistant finished a task | From **10%** of the window, after 2 new rounds | From **20%** |
+| Assistant still working | From **45%**, once per 10-point band | From **70%**: the run stops, forks, and resumes |
+| You quit Pi | Only if the cache is under 4.5 minutes old | From **20%**: the fork waits for `pi --continue` |
+
+Brakes: no automatic fork within 2 rounds of the last one, none during a tool call, never twice on the same leaf. A fork is used only if it is at least 15% smaller; otherwise it is deleted and triggers wait for 8,000 more tokens.
+
 </details>
 
-<details>
-<summary><b>Will it interrupt the assistant mid-edit?</b></summary>
-<br>
-No. It waits for a turn boundary and never switches while a tool call is running. Then the assistant is told to continue.
+![Commands and settings](docs/assets/readme/reference-2.svg)
+
+<details><summary>md</summary>
+
+**Commands and settings**
+
+| Control | Effect |
+|---|---|
+| `/splice [focus]` | Record, compile and switch now. `/fork-compact` is an alias. |
+| `/splice --dry` | Compile and report the size, then delete the fork. No switch. |
+| `/annotate --force` | Record a checkpoint now, and report the share of tokens served from cache. |
+| `/graft` (alias `/reel`) | Print the latest notes: goal, next step, counts, uncovered rounds. |
+| `~/.pi/agent/pi-graft.json` | Thresholds, tail size, shrink gate. A missing file means defaults. |
+| `.pi/pi-graft.json` | Project override, read only after the project is trusted. |
+
+Invalid values throw and get reported rather than silently falling back. `compactTakeover: "native"` leaves Pi's own summarizer in charge.
+
 </details>
 
-<details>
-<summary><b>Which models does it work with?</b></summary>
-<br>
-It uses whatever model your session uses and adapts the fresh session to that provider's format, including providers with signed thinking such as Claude and Gemini.
-</details>
+## Design principles
 
-<details>
-<summary><b>Can I turn parts off?</b></summary>
-<br>
-Yes. Note-taking and switching can each be turned off in config, or with <code>PI_GRAFT_EXTRACT_ENABLED</code> / <code>PI_GRAFT_SPLICE_ENABLED</code>.
-</details>
+![Design principles](docs/assets/readme/principles.svg)
 
-<details>
-<summary><b>How proven is it?</b></summary>
-<br>
-140 automated tests cover the logic. The size numbers above come from replaying one real session on an earlier version. Live cache-hit measurements on real providers are still in progress.
-</details>
+<details><summary>md</summary>
 
+Rules the code enforces, not aspirations. Four of them are checked by `npm run arch`, which exits 1 on a violation; the rest are covered by tests.
+
+- **Fail open, never block Pi** (`INV-GRAFT-003`): Hooks, config loading and optional tools swallow their own failures. A bad config means skip and carry on, never a blocked turn.
+- **Evals stay outside** (`INV-GRAFT-002`): `evals/` imports nothing from `src/`, and `src/` imports nothing from `evals/`. The harness drives real sessions without becoming part of the product.
+- **Leaves stay pure** (`INV-GRAFT-005`): `guards.ts` and `render.ts` import no Pi SDK and no pipeline module; `schema.ts` takes types only. Decisions stay pure, so the anti-loop state machine is unit-tested directly.
+- **Extraction stays retcon-free** (`INV-GRAFT-006`): `src/extract.ts` may not import `retcon`. The extraction half must work on a session that no fork has touched yet.
+- **Worker layering** (`INV-GRAFT-007`): The detached worker loads no extensions and writes only through the job file and the sidecar. No other module may take that path.
+- **Only a human sets rules** (`human authority`): An invariant from a delta with no human turn is demoted to a pitfall, and human invariants sort first so a cap cannot evict them.
+- **Nothing is rewritten** (`append only`): Every record is an appended entry and every fork is a new file. If a step fails, the current session is left as it was.
+- **Shrink or discard** (`one clock`): A fork is compared with its parent on the same measurement and deleted if it is not at least 15% smaller. Automatic triggers then wait.
+
+> `npm run arch` has zero dependencies and checks leaf purity, retcon-freedom, evals isolation and worker layering. `npm run check` adds typechecking, context validation and 140 tests.
+
+</details>
 ---
 
-<sub>Full config, triggers, guards, `remember` plugin, debugging and live-Pi runbook: [docs/reference.md](docs/reference.md).</sub>
+## Install
+
+Requires Pi 1.7 or newer. The extension runs on Node 22.19 or newer.
+
+```bash
+pi install npm:pi-graft
+```
+
+<sub>The npm registry currently serves 0.1.2; this README describes the current source, 0.2.14.</sub>
+
+## Getting started
+
+```bash
+pi
+```
+
+```text
+/graft
+pi-graft: no records on this branch yet (uncovered: 0 rounds)
+```
+
+A fresh session has no notes yet. Once the session passes 10% of the window, pi-graft records a checkpoint on its own after two new rounds; `/graft` then prints the goal, the next step and the counts it holds.
+
+## Uninstall
+
+```bash
+pi remove npm:pi-graft
+```
+
+Session files keep the `pi-graft.v1` entries they already have; nothing rewrites them. Delete `~/.pi/agent/pi-graft.json` to drop saved thresholds.
+
+<sub>Full config, triggers, guards, debugging and the live-Pi runbook: [docs/reference.md](docs/reference.md).</sub>
+
+<sub>Derived from src/index.ts, src/extract.ts, src/assemble.ts, src/schema.ts and docs/reference.md at v0.2.14.</sub>
+
+<sub>Untested here: `pi install npm:pi-graft` and `pi remove npm:pi-graft` match `pi --help` on Pi 1.8.0 but were not executed; the `/graft` line comes from the command handler, not a live TUI session.</sub>

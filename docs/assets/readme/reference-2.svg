@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 454" width="100%" role="img" aria-labelledby="t d">
+<title id="t">Commands and settings</title>
+<desc id="d">Commands and settings
+
+ Control  Effect 
+------
+ /splice [focus]  Record, compile and switch now. /fork-compact is an alias. 
+ /splice --dry  Compile and report the size, then delete the fork. No switch. 
+ /annotate --force  Record a checkpoint now, and report the share of tokens served from cache. 
+ /graft (alias /reel)  Print the latest notes: goal, next step, counts, uncovered rounds. 
+ ~/.pi/agent/pi-graft.json  Thresholds, tail size, shrink gate. A missing file means defaults. 
+ .pi/pi-graft.json  Project override, read only after the project is trusted. 
+
+Invalid values throw and get reported rather than silently falling back. compactTakeover: "native" leaves Pi's own summarizer in charge.</desc>
+<style>
+svg{--bg:#f6f7f9;--surface:#ffffff;--inset:#f0f2f6;--border:#e5e7eb;--ink:#111827;--muted:#4b5563;--accent:#1d4ed8;--accent-soft:#eff6ff;--accent-border:#dbe7fe;--teal:#0f766e;--teal-soft:#f0fdfa;--teal-border:#ccfbf1;--amber:#b45309;--amber-soft:#fffbeb;--amber-border:#fde68a;--on-accent:#ffffff}
+@media (prefers-color-scheme: dark){svg{--bg:#0d1117;--surface:#161b22;--inset:#1f2630;--border:#30363d;--ink:#e6edf3;--muted:#9ba5b1;--accent:#6ea8fe;--accent-soft:#152238;--accent-border:#1f3a68;--teal:#2dd4bf;--teal-soft:#0f2a28;--teal-border:#134e48;--amber:#f0b45a;--amber-soft:#2b2112;--amber-border:#5c4214;--on-accent:#0d1117}}
+.canvas{fill:var(--bg);stroke:var(--border)}
+.card{fill:var(--surface);stroke:var(--border)}
+.inset{fill:var(--inset)}
+.t,.th,.kicker,.label-accent,.num-t{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.t{fill:var(--ink)}
+.m{fill:var(--muted)}
+.h1{letter-spacing:-0.02em}
+.b{font-weight:700;fill:var(--ink)}
+.c,.mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.c{font-size:0.92em;fill:var(--accent)}
+.mid{text-anchor:middle}
+.up{letter-spacing:0.05em;font-weight:700}
+.kicker{font-weight:800;letter-spacing:0.08em;fill:var(--teal)}
+.label-accent{font-weight:800;letter-spacing:0.08em;fill:var(--accent)}
+.th{font-weight:700;letter-spacing:0.06em;fill:var(--muted)}
+.rule{stroke:var(--border);stroke-width:1}
+.dot{fill:var(--accent)}
+.num{fill:var(--accent)}
+.num-t{font-weight:800;fill:var(--on-accent)}
+.pill-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.pill-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.pill-amber{fill:var(--amber-soft);stroke:var(--amber-border)}
+.pill-neutral{fill:var(--inset);stroke:var(--border)}
+.pt-accent{fill:var(--accent);font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.pt-teal{fill:var(--teal);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-amber{fill:var(--amber);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-neutral{fill:var(--ink);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.soft-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.soft-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.bar-accent{fill:var(--accent)}
+.bar-teal{fill:var(--teal)}
+.chip{fill:var(--surface);stroke:var(--border);stroke-width:1.5;animation:hi 5.6s ease infinite}
+.wire{stroke:var(--border);stroke-width:2;stroke-linecap:round}
+.head{fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.signal{stroke:var(--accent);stroke-width:2.5;stroke-linecap:round;stroke-dasharray:10 60;opacity:0;animation:flow 5.6s linear infinite}
+@keyframes hi{0%,100.0%,100%{fill:var(--surface);stroke:var(--border)}15.0%,75.0%{fill:var(--accent-soft);stroke:var(--accent)}}
+@keyframes flow{0%{stroke-dashoffset:10;opacity:1}50.0%{stroke-dashoffset:-60;opacity:1}50.1%,100%{opacity:0}}
+@media (prefers-reduced-motion: reduce){.chip,.signal{animation:none}.signal{opacity:0}}
+</style>
+<rect x="0.5" y="0.5" width="879" height="453" rx="12" class="canvas"/>
+<rect x="20.0" y="20.0" width="840.0" height="414.2" rx="12" class="card"/>
+<text x="40.0" y="56.8" class="t" font-size="16"><tspan class="b">Commands and settings</tspan></text>
+<rect x="40.0" y="72.8" width="800.0" height="35.4" rx="6" class="inset"/>
+<text x="50.0" y="94.3" class="th" font-size="11">CONTROL</text>
+<text x="396.8" y="94.3" class="th" font-size="11">EFFECT</text>
+<text x="50.0" y="131.8" class="t" font-size="13"><tspan class="c">/splice [focus]</tspan></text>
+<text x="396.8" y="131.8" class="t" font-size="13">Record, compile and switch now. <tspan class="c">/fork-compact</tspan> is an alias.</text>
+<line x1="40.0" y1="147.7" x2="840.0" y2="147.7" class="rule"/>
+<text x="50.0" y="171.3" class="t" font-size="13"><tspan class="c">/splice --dry</tspan></text>
+<text x="396.8" y="171.3" class="t" font-size="13">Compile and report the size, then delete the fork. No switch.</text>
+<line x1="40.0" y1="187.2" x2="840.0" y2="187.2" class="rule"/>
+<text x="50.0" y="210.8" class="t" font-size="13"><tspan class="c">/annotate --force</tspan></text>
+<text x="396.8" y="210.8" class="t" font-size="13">Record a checkpoint now, and report the share of tokens served from</text>
+<text x="396.8" y="230.3" class="t" font-size="13">cache.</text>
+<line x1="40.0" y1="246.2" x2="840.0" y2="246.2" class="rule"/>
+<text x="50.0" y="269.8" class="t" font-size="13"><tspan class="c">/graft</tspan> (alias <tspan class="c">/reel</tspan>)</text>
+<text x="396.8" y="269.8" class="t" font-size="13">Print the latest notes: goal, next step, counts, uncovered rounds.</text>
+<line x1="40.0" y1="285.7" x2="840.0" y2="285.7" class="rule"/>
+<text x="50.0" y="309.3" class="t" font-size="13"><tspan class="c">~/.pi/agent/pi-graft.json</tspan></text>
+<text x="396.8" y="309.3" class="t" font-size="13">Thresholds, tail size, shrink gate. A missing file means defaults.</text>
+<line x1="40.0" y1="325.2" x2="840.0" y2="325.2" class="rule"/>
+<text x="50.0" y="348.8" class="t" font-size="13"><tspan class="c">.pi/pi-graft.json</tspan></text>
+<text x="396.8" y="348.8" class="t" font-size="13">Project override, read only after the project is trusted.</text>
+<line x1="40.0" y1="364.7" x2="840.0" y2="364.7" class="rule"/>
+<text x="40.0" y="389.8" class="t m" font-size="12.5">Invalid values throw and get reported rather than silently falling back. <tspan class="c">compactTakeover: "native"</tspan> leaves Pi's own summarizer in</text>
+<text x="40.0" y="408.6" class="t m" font-size="12.5">charge.</text>
+</svg>

@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 713" width="100%" role="img" aria-labelledby="t d">
+<title id="t">Pipeline: extract -&gt; record -&gt; compile -&gt; switch</title>
+<desc id="d">Every path - a slash command, an automatic threshold, a shutdown, a compaction - runs the same four steps in the same order. Only the trigger and the amount of work differ.
+
+extract - record - compile - switch
+
+1. extract - One extra request to the same model asks for JSON only: topics, decisions, pitfalls, invariants, dead ends, key files, rolling state. It replays the transcript as the provider last saw it and appends a single prompt, so the cache covers everything but that prompt.
+2. record - Code merges the delta into the previous notes - earlier statements are copied forward verbatim - and appends one pi-graft.v1 entry to the parent session. The entry carries which turns it covers, whether a human spoke, the git head, and dirty files.
+3. compile - The whole lineage is folded oldest to newest, path-relevant items are reactivated, and a curated checkpoint plus the verbatim tail goes to retcon. It writes the fork: brief, live reads, hand-off, last rounds.
+4. switch - Only a command context may switch sessions, so automatic triggers dispatch /splice --auto to get one. The fork is deleted instead of used if the branch moved, or - for an automatic fork - if it is not small enough. A mid-run switch resumes with "Continue with the task."
+
+ The key idea: the assistant is not told what the files say. It sees itself reading them, with the real results, in the same conversation. That is the difference between trusting a note and having just looked.</desc>
+<style>
+svg{--bg:#f6f7f9;--surface:#ffffff;--inset:#f0f2f6;--border:#e5e7eb;--ink:#111827;--muted:#4b5563;--accent:#1d4ed8;--accent-soft:#eff6ff;--accent-border:#dbe7fe;--teal:#0f766e;--teal-soft:#f0fdfa;--teal-border:#ccfbf1;--amber:#b45309;--amber-soft:#fffbeb;--amber-border:#fde68a;--on-accent:#ffffff}
+@media (prefers-color-scheme: dark){svg{--bg:#0d1117;--surface:#161b22;--inset:#1f2630;--border:#30363d;--ink:#e6edf3;--muted:#9ba5b1;--accent:#6ea8fe;--accent-soft:#152238;--accent-border:#1f3a68;--teal:#2dd4bf;--teal-soft:#0f2a28;--teal-border:#134e48;--amber:#f0b45a;--amber-soft:#2b2112;--amber-border:#5c4214;--on-accent:#0d1117}}
+.canvas{fill:var(--bg);stroke:var(--border)}
+.card{fill:var(--surface);stroke:var(--border)}
+.inset{fill:var(--inset)}
+.t,.th,.kicker,.label-accent,.num-t{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.t{fill:var(--ink)}
+.m{fill:var(--muted)}
+.h1{letter-spacing:-0.02em}
+.b{font-weight:700;fill:var(--ink)}
+.c,.mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.c{font-size:0.92em;fill:var(--accent)}
+.mid{text-anchor:middle}
+.up{letter-spacing:0.05em;font-weight:700}
+.kicker{font-weight:800;letter-spacing:0.08em;fill:var(--teal)}
+.label-accent{font-weight:800;letter-spacing:0.08em;fill:var(--accent)}
+.th{font-weight:700;letter-spacing:0.06em;fill:var(--muted)}
+.rule{stroke:var(--border);stroke-width:1}
+.dot{fill:var(--accent)}
+.num{fill:var(--accent)}
+.num-t{font-weight:800;fill:var(--on-accent)}
+.pill-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.pill-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.pill-amber{fill:var(--amber-soft);stroke:var(--amber-border)}
+.pill-neutral{fill:var(--inset);stroke:var(--border)}
+.pt-accent{fill:var(--accent);font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.pt-teal{fill:var(--teal);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-amber{fill:var(--amber);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-neutral{fill:var(--ink);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.soft-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.soft-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.bar-accent{fill:var(--accent)}
+.bar-teal{fill:var(--teal)}
+.chip{fill:var(--surface);stroke:var(--border);stroke-width:1.5;animation:hi 5.6s ease infinite}
+.wire{stroke:var(--border);stroke-width:2;stroke-linecap:round}
+.head{fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.signal{stroke:var(--accent);stroke-width:2.5;stroke-linecap:round;stroke-dasharray:10 60;opacity:0;animation:flow 5.6s linear infinite}
+@keyframes hi{0%,25.0%,100%{fill:var(--surface);stroke:var(--border)}3.8%,18.8%{fill:var(--accent-soft);stroke:var(--accent)}}
+@keyframes flow{0%{stroke-dashoffset:10;opacity:1}12.5%{stroke-dashoffset:-60;opacity:1}12.6%,100%{opacity:0}}
+@media (prefers-reduced-motion: reduce){.chip,.signal{animation:none}.signal{opacity:0}}
+</style>
+<rect x="0.5" y="0.5" width="879" height="712" rx="12" class="canvas"/>
+<text x="20.0" y="32.0" class="kicker" font-size="12">PART 1 - THE PROCESS</text>
+<text x="20.0" y="59.8" class="t m" font-size="15">Every path - a slash command, an automatic threshold, a shutdown, a compaction - runs the same four steps in the</text>
+<text x="20.0" y="82.2" class="t m" font-size="15">same order. Only the trigger and the amount of work differ.</text>
+<rect x="20.0" y="105.0" width="840.0" height="84.0" rx="12" class="card"/>
+<rect x="206.9" y="129.0" width="87.5" height="36" rx="18" class="chip" style="animation-delay:0.00s;animation-duration:5.6s"/>
+<text x="250.7" y="151.7" class="t mono mid" font-size="13.0">extract</text>
+<line x1="300.4" y1="147.0" x2="332.4" y2="147.0" class="wire"/>
+<line x1="300.4" y1="147.0" x2="332.4" y2="147.0" class="signal" style="animation-delay:0.70s;animation-duration:5.6s"/>
+<path d="M326.4 142.0 L332.4 147.0 L326.4 152.0" class="head"/>
+<rect x="338.4" y="129.0" width="79.6" height="36" rx="18" class="chip" style="animation-delay:1.40s;animation-duration:5.6s"/>
+<text x="378.2" y="151.7" class="t mono mid" font-size="13.0">record</text>
+<line x1="424.0" y1="147.0" x2="456.0" y2="147.0" class="wire"/>
+<line x1="424.0" y1="147.0" x2="456.0" y2="147.0" class="signal" style="animation-delay:2.10s;animation-duration:5.6s"/>
+<path d="M450.0 142.0 L456.0 147.0 L450.0 152.0" class="head"/>
+<rect x="462.0" y="129.0" width="87.5" height="36" rx="18" class="chip" style="animation-delay:2.80s;animation-duration:5.6s"/>
+<text x="505.8" y="151.7" class="t mono mid" font-size="13.0">compile</text>
+<line x1="555.5" y1="147.0" x2="587.5" y2="147.0" class="wire"/>
+<line x1="555.5" y1="147.0" x2="587.5" y2="147.0" class="signal" style="animation-delay:3.50s;animation-duration:5.6s"/>
+<path d="M581.5 142.0 L587.5 147.0 L581.5 152.0" class="head"/>
+<rect x="593.5" y="129.0" width="79.6" height="36" rx="18" class="chip" style="animation-delay:4.20s;animation-duration:5.6s"/>
+<text x="633.3" y="151.7" class="t mono mid" font-size="13.0">switch</text>
+<rect x="20.0" y="205.0" width="413.0" height="188.7" rx="12" class="card"/>
+<text x="38.0" y="234.0" class="label-accent" font-size="11">STEP 1</text>
+<text x="38.0" y="260.9" class="t" font-size="17"><tspan class="b">extract</tspan></text>
+<text x="38.0" y="285.3" class="t m" font-size="13.5">One extra request to the <tspan class="b">same</tspan> model asks for JSON only:</text>
+<text x="38.0" y="306.2" class="t m" font-size="13.5">topics, decisions, pitfalls, invariants, dead ends, key files,</text>
+<text x="38.0" y="327.1" class="t m" font-size="13.5">rolling state. It replays the transcript as the provider last</text>
+<text x="38.0" y="348.1" class="t m" font-size="13.5">saw it and appends a single prompt, so the cache covers</text>
+<text x="38.0" y="369.0" class="t m" font-size="13.5">everything but that prompt.</text>
+<rect x="447.0" y="205.0" width="413.0" height="188.7" rx="12" class="card"/>
+<text x="465.0" y="234.0" class="label-accent" font-size="11">STEP 2</text>
+<text x="465.0" y="260.9" class="t" font-size="17"><tspan class="b">record</tspan></text>
+<text x="465.0" y="285.3" class="t m" font-size="13.5">Code merges the delta into the previous notes - earlier</text>
+<text x="465.0" y="306.2" class="t m" font-size="13.5">statements are copied forward verbatim - and appends one</text>
+<text x="465.0" y="327.1" class="t m" font-size="13.5"><tspan class="c">pi-graft.v1</tspan> entry to the parent session. The entry</text>
+<text x="465.0" y="348.1" class="t m" font-size="13.5">carries which turns it covers, whether a human spoke, the</text>
+<text x="465.0" y="369.0" class="t m" font-size="13.5">git head, and dirty files.</text>
+<rect x="20.0" y="407.7" width="413.0" height="188.7" rx="12" class="card"/>
+<text x="38.0" y="436.7" class="label-accent" font-size="11">STEP 3</text>
+<text x="38.0" y="463.6" class="t" font-size="17"><tspan class="b">compile</tspan></text>
+<text x="38.0" y="488.0" class="t m" font-size="13.5">The whole lineage is folded oldest to newest, path-relevant</text>
+<text x="38.0" y="508.9" class="t m" font-size="13.5">items are reactivated, and a curated checkpoint plus the</text>
+<text x="38.0" y="529.9" class="t m" font-size="13.5">verbatim tail goes to <tspan class="c">retcon</tspan>. It writes the fork: brief, live</text>
+<text x="38.0" y="550.8" class="t m" font-size="13.5">reads, hand-off, last rounds.</text>
+<rect x="447.0" y="407.7" width="413.0" height="188.7" rx="12" class="card"/>
+<text x="465.0" y="436.7" class="label-accent" font-size="11">STEP 4</text>
+<text x="465.0" y="463.6" class="t" font-size="17"><tspan class="b">switch</tspan></text>
+<text x="465.0" y="488.0" class="t m" font-size="13.5">Only a command context may switch sessions, so</text>
+<text x="465.0" y="508.9" class="t m" font-size="13.5">automatic triggers dispatch <tspan class="c">/splice --auto</tspan> to get one.</text>
+<text x="465.0" y="529.9" class="t m" font-size="13.5">The fork is deleted instead of used if the branch moved, or -</text>
+<text x="465.0" y="550.8" class="t m" font-size="13.5">for an automatic fork - if it is not small enough. A mid-run</text>
+<text x="465.0" y="571.7" class="t m" font-size="13.5">switch resumes with "Continue with the task."</text>
+<rect x="20.0" y="612.5" width="840.0" height="81.0" rx="10" class="soft-accent"/>
+<clipPath id="clip1"><rect x="20.0" y="612.5" width="840.0" height="81.0" rx="12"/></clipPath>
+<rect x="20.0" y="612.5" width="4" height="81.0" class="bar-accent" clip-path="url(#clip1)"/>
+<text x="42.0" y="645.7" class="t" font-size="14.5"><tspan class="b">The key idea:</tspan> the assistant is not told what the files say. It sees itself reading them, with the real results, in the</text>
+<text x="42.0" y="668.2" class="t" font-size="14.5">same conversation. That is the difference between trusting a note and having just looked.</text>
+</svg>

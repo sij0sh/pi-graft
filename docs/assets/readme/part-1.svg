@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 722" width="100%" role="img" aria-labelledby="t d">
+<title id="t">Part 1: Hooks and triggers</title>
+<desc id="d">Eight parts, each with one job. The pills name the files, because that is where the behavior lives.
+
+ 1. Hooks and triggers
+
+Source: src/index.ts
+Touches: turn_end, agent_settled, session_shutdown, session_before_compact, context_with_system, src/guards.ts
+
+What it does. pi-graft is not a background daemon. It is a set of Pi event handlers. Each one asks two questions: how full is the window, and is this a safe boundary? It also records the last request as the provider saw it, which is what makes the next extraction cache-warm.
+
+How it works.
+
+- Usage decides the work: notes from 10% when the assistant settles and 45% mid-run; a fork from 20% idle, 70% mid-run, and 20% at shutdown.
+- Mid-run records happen once per 10-point band, so a long autonomous run does not pay for a checkpoint every turn.
+- Guards: no extraction while a tool call is unresolved, none without headroom, none when nothing is new, and a per-leaf backoff after a failure.
+- No automatic fork within 2 rounds of the last one, and no second attempt on the same leaf.
+- Opportunistic notes are skipped when the provider cache is older than 4.5 minutes: never pay a cold prefill just to take notes.
+
+Why it matters. The expensive mistakes here are timing mistakes: interrupting a tool call, paying a cold prefill for a checkpoint, or forking twice on the same leaf. Thresholds keep the work on boundaries where it is both safe and cheap.</desc>
+<style>
+svg{--bg:#f6f7f9;--surface:#ffffff;--inset:#f0f2f6;--border:#e5e7eb;--ink:#111827;--muted:#4b5563;--accent:#1d4ed8;--accent-soft:#eff6ff;--accent-border:#dbe7fe;--teal:#0f766e;--teal-soft:#f0fdfa;--teal-border:#ccfbf1;--amber:#b45309;--amber-soft:#fffbeb;--amber-border:#fde68a;--on-accent:#ffffff}
+@media (prefers-color-scheme: dark){svg{--bg:#0d1117;--surface:#161b22;--inset:#1f2630;--border:#30363d;--ink:#e6edf3;--muted:#9ba5b1;--accent:#6ea8fe;--accent-soft:#152238;--accent-border:#1f3a68;--teal:#2dd4bf;--teal-soft:#0f2a28;--teal-border:#134e48;--amber:#f0b45a;--amber-soft:#2b2112;--amber-border:#5c4214;--on-accent:#0d1117}}
+.canvas{fill:var(--bg);stroke:var(--border)}
+.card{fill:var(--surface);stroke:var(--border)}
+.inset{fill:var(--inset)}
+.t,.th,.kicker,.label-accent,.num-t{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.t{fill:var(--ink)}
+.m{fill:var(--muted)}
+.h1{letter-spacing:-0.02em}
+.b{font-weight:700;fill:var(--ink)}
+.c,.mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.c{font-size:0.92em;fill:var(--accent)}
+.mid{text-anchor:middle}
+.up{letter-spacing:0.05em;font-weight:700}
+.kicker{font-weight:800;letter-spacing:0.08em;fill:var(--teal)}
+.label-accent{font-weight:800;letter-spacing:0.08em;fill:var(--accent)}
+.th{font-weight:700;letter-spacing:0.06em;fill:var(--muted)}
+.rule{stroke:var(--border);stroke-width:1}
+.dot{fill:var(--accent)}
+.num{fill:var(--accent)}
+.num-t{font-weight:800;fill:var(--on-accent)}
+.pill-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.pill-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.pill-amber{fill:var(--amber-soft);stroke:var(--amber-border)}
+.pill-neutral{fill:var(--inset);stroke:var(--border)}
+.pt-accent{fill:var(--accent);font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.pt-teal{fill:var(--teal);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-amber{fill:var(--amber);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-neutral{fill:var(--ink);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.soft-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.soft-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.bar-accent{fill:var(--accent)}
+.bar-teal{fill:var(--teal)}
+.chip{fill:var(--surface);stroke:var(--border);stroke-width:1.5;animation:hi 5.6s ease infinite}
+.wire{stroke:var(--border);stroke-width:2;stroke-linecap:round}
+.head{fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.signal{stroke:var(--accent);stroke-width:2.5;stroke-linecap:round;stroke-dasharray:10 60;opacity:0;animation:flow 5.6s linear infinite}
+@keyframes hi{0%,100.0%,100%{fill:var(--surface);stroke:var(--border)}15.0%,75.0%{fill:var(--accent-soft);stroke:var(--accent)}}
+@keyframes flow{0%{stroke-dashoffset:10;opacity:1}50.0%{stroke-dashoffset:-60;opacity:1}50.1%,100%{opacity:0}}
+@media (prefers-reduced-motion: reduce){.chip,.signal{animation:none}.signal{opacity:0}}
+</style>
+<rect x="0.5" y="0.5" width="879" height="720" rx="12" class="canvas"/>
+<text x="20.0" y="32.0" class="kicker" font-size="12">PART 2 - THE PARTS</text>
+<text x="20.0" y="59.8" class="t m" font-size="15">Eight parts, each with one job. The pills name the files, because that is where the behavior lives.</text>
+<rect x="20.0" y="82.5" width="840.0" height="619.0" rx="12" class="card"/>
+<circle cx="57.0" cy="119.5" r="15" class="num"/>
+<text x="57.0" y="124.0" class="num-t mid" font-size="13">1</text>
+<text x="82.0" y="126.7" class="t" font-size="18"><tspan class="b">Hooks and triggers</tspan></text>
+<rect x="730.2" y="107.5" width="107.8" height="24.0" rx="12.0" class="pill-teal"/>
+<text x="740.2" y="123.0" class="pt-teal mono" font-size="12">src/index.ts</text>
+<rect x="42.0" y="148.5" width="76.1" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="52.0" y="163.5" class="pt-neutral mono" font-size="11.5">turn_end</text>
+<rect x="126.1" y="148.5" width="111.2" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="136.1" y="163.5" class="pt-neutral mono" font-size="11.5">agent_settled</text>
+<rect x="245.3" y="148.5" width="132.2" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="255.3" y="163.5" class="pt-neutral mono" font-size="11.5">session_shutdown</text>
+<rect x="385.6" y="148.5" width="174.3" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="395.6" y="163.5" class="pt-neutral mono" font-size="11.5">session_before_compact</text>
+<rect x="567.9" y="148.5" width="153.3" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="577.9" y="163.5" class="pt-neutral mono" font-size="11.5">context_with_system</text>
+<rect x="42.0" y="180.0" width="111.2" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="52.0" y="195.0" class="pt-neutral mono" font-size="11.5">src/guards.ts</text>
+<rect x="42.0" y="219.5" width="257.3" height="460.0" rx="8" class="inset"/>
+<text x="56.0" y="242.5" class="label-accent" font-size="10.5">WHAT IT DOES</text>
+<text x="56.0" y="265.1" class="t m" font-size="13">pi-graft is not a background daemon.</text>
+<text x="56.0" y="284.6" class="t m" font-size="13">It is a set of Pi event handlers. Each</text>
+<text x="56.0" y="304.1" class="t m" font-size="13">one asks two questions: how full is</text>
+<text x="56.0" y="323.6" class="t m" font-size="13">the window, and is this a safe</text>
+<text x="56.0" y="343.1" class="t m" font-size="13">boundary? It also records the last</text>
+<text x="56.0" y="362.6" class="t m" font-size="13">request as the provider saw it, which</text>
+<text x="56.0" y="382.1" class="t m" font-size="13">is what makes the next extraction</text>
+<text x="56.0" y="401.6" class="t m" font-size="13">cache-warm.</text>
+<rect x="311.3" y="219.5" width="257.3" height="460.0" rx="8" class="inset"/>
+<text x="325.3" y="242.5" class="label-accent" font-size="10.5">HOW IT WORKS</text>
+<circle cx="328.3" cy="260.0" r="2.2" class="dot"/>
+<text x="337.3" y="265.1" class="t m" font-size="13">Usage decides the work: notes from</text>
+<text x="337.3" y="284.6" class="t m" font-size="13"><tspan class="b">10%</tspan> when the assistant settles and</text>
+<text x="337.3" y="304.1" class="t m" font-size="13"><tspan class="b">45%</tspan> mid-run; a fork from <tspan class="b">20%</tspan> idle,</text>
+<text x="337.3" y="323.6" class="t m" font-size="13"><tspan class="b">70%</tspan> mid-run, and <tspan class="b">20%</tspan> at shutdown.</text>
+<circle cx="328.3" cy="344.0" r="2.2" class="dot"/>
+<text x="337.3" y="349.1" class="t m" font-size="13">Mid-run records happen once per</text>
+<text x="337.3" y="368.6" class="t m" font-size="13">10-point band, so a long</text>
+<text x="337.3" y="388.1" class="t m" font-size="13">autonomous run does not pay for a</text>
+<text x="337.3" y="407.6" class="t m" font-size="13">checkpoint every turn.</text>
+<circle cx="328.3" cy="428.0" r="2.2" class="dot"/>
+<text x="337.3" y="433.1" class="t m" font-size="13">Guards: no extraction while a tool</text>
+<text x="337.3" y="452.6" class="t m" font-size="13">call is unresolved, none without</text>
+<text x="337.3" y="472.1" class="t m" font-size="13">headroom, none when nothing is</text>
+<text x="337.3" y="491.6" class="t m" font-size="13">new, and a per-leaf backoff after a</text>
+<text x="337.3" y="511.1" class="t m" font-size="13">failure.</text>
+<circle cx="328.3" cy="531.5" r="2.2" class="dot"/>
+<text x="337.3" y="536.6" class="t m" font-size="13">No automatic fork within <tspan class="b">2</tspan> rounds</text>
+<text x="337.3" y="556.1" class="t m" font-size="13">of the last one, and no second</text>
+<text x="337.3" y="575.6" class="t m" font-size="13">attempt on the same leaf.</text>
+<circle cx="328.3" cy="596.0" r="2.2" class="dot"/>
+<text x="337.3" y="601.1" class="t m" font-size="13">Opportunistic notes are skipped</text>
+<text x="337.3" y="620.6" class="t m" font-size="13">when the provider cache is older</text>
+<text x="337.3" y="640.1" class="t m" font-size="13">than 4.5 minutes: never pay a cold</text>
+<text x="337.3" y="659.6" class="t m" font-size="13">prefill just to take notes.</text>
+<rect x="580.7" y="219.5" width="257.3" height="460.0" rx="8" class="inset"/>
+<text x="594.7" y="242.5" class="label-accent" font-size="10.5">WHY IT MATTERS</text>
+<text x="594.7" y="265.1" class="t m" font-size="13">The expensive mistakes here are</text>
+<text x="594.7" y="284.6" class="t m" font-size="13">timing mistakes: interrupting a tool</text>
+<text x="594.7" y="304.1" class="t m" font-size="13">call, paying a cold prefill for a</text>
+<text x="594.7" y="323.6" class="t m" font-size="13">checkpoint, or forking twice on the</text>
+<text x="594.7" y="343.1" class="t m" font-size="13">same leaf. Thresholds keep the work</text>
+<text x="594.7" y="362.6" class="t m" font-size="13">on boundaries where it is both safe</text>
+<text x="594.7" y="382.1" class="t m" font-size="13">and cheap.</text>
+</svg>

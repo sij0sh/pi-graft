@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 602" width="100%" role="img" aria-labelledby="t d">
+<title id="t">Part 7: Detached worker and sidecar</title>
+<desc id="d">7. Detached worker and sidecar
+
+Source: src/spawn.ts
+Touches: src/worker.ts, src/worker-job.ts, src/sidecar.ts, graft-jobs/.json, .graft.ndjson
+
+What it does. Background records and the shutdown fork run in a detached unref() child, so Pi never waits for them. Interactive paths - a command, a compaction - stay in process.
+
+How it works.
+
+- The parent freezes a job file (messages, window, model, plan) under graft-jobs/ with mode 0600; the worker unlinks it on read, and orphans over an hour old are reaped.
+- Records land in a &lt;session.graft.ndjson sidecar, never the session file. The parent absorbs them on the next auto event, /graft, compaction or shutdown.
+- Shutdown: extract, wait for the Pi process to exit (up to 3 seconds), absorb, append inline, compile, then apply the same shrink gate.
+- A per-session lock stops two workers; shutdown waits up to 15 seconds for a running record.
+
+Why it matters. Work never blocks the prompt. A slow record or a shutdown fork costs the user no waiting, and a failed job lands in graft-jobs/worker.log instead of a blocked turn.</desc>
+<style>
+svg{--bg:#f6f7f9;--surface:#ffffff;--inset:#f0f2f6;--border:#e5e7eb;--ink:#111827;--muted:#4b5563;--accent:#1d4ed8;--accent-soft:#eff6ff;--accent-border:#dbe7fe;--teal:#0f766e;--teal-soft:#f0fdfa;--teal-border:#ccfbf1;--amber:#b45309;--amber-soft:#fffbeb;--amber-border:#fde68a;--on-accent:#ffffff}
+@media (prefers-color-scheme: dark){svg{--bg:#0d1117;--surface:#161b22;--inset:#1f2630;--border:#30363d;--ink:#e6edf3;--muted:#9ba5b1;--accent:#6ea8fe;--accent-soft:#152238;--accent-border:#1f3a68;--teal:#2dd4bf;--teal-soft:#0f2a28;--teal-border:#134e48;--amber:#f0b45a;--amber-soft:#2b2112;--amber-border:#5c4214;--on-accent:#0d1117}}
+.canvas{fill:var(--bg);stroke:var(--border)}
+.card{fill:var(--surface);stroke:var(--border)}
+.inset{fill:var(--inset)}
+.t,.th,.kicker,.label-accent,.num-t{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.t{fill:var(--ink)}
+.m{fill:var(--muted)}
+.h1{letter-spacing:-0.02em}
+.b{font-weight:700;fill:var(--ink)}
+.c,.mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.c{font-size:0.92em;fill:var(--accent)}
+.mid{text-anchor:middle}
+.up{letter-spacing:0.05em;font-weight:700}
+.kicker{font-weight:800;letter-spacing:0.08em;fill:var(--teal)}
+.label-accent{font-weight:800;letter-spacing:0.08em;fill:var(--accent)}
+.th{font-weight:700;letter-spacing:0.06em;fill:var(--muted)}
+.rule{stroke:var(--border);stroke-width:1}
+.dot{fill:var(--accent)}
+.num{fill:var(--accent)}
+.num-t{font-weight:800;fill:var(--on-accent)}
+.pill-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.pill-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.pill-amber{fill:var(--amber-soft);stroke:var(--amber-border)}
+.pill-neutral{fill:var(--inset);stroke:var(--border)}
+.pt-accent{fill:var(--accent);font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.pt-teal{fill:var(--teal);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-amber{fill:var(--amber);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-neutral{fill:var(--ink);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.soft-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.soft-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.bar-accent{fill:var(--accent)}
+.bar-teal{fill:var(--teal)}
+.chip{fill:var(--surface);stroke:var(--border);stroke-width:1.5;animation:hi 5.6s ease infinite}
+.wire{stroke:var(--border);stroke-width:2;stroke-linecap:round}
+.head{fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.signal{stroke:var(--accent);stroke-width:2.5;stroke-linecap:round;stroke-dasharray:10 60;opacity:0;animation:flow 5.6s linear infinite}
+@keyframes hi{0%,100.0%,100%{fill:var(--surface);stroke:var(--border)}15.0%,75.0%{fill:var(--accent-soft);stroke:var(--accent)}}
+@keyframes flow{0%{stroke-dashoffset:10;opacity:1}50.0%{stroke-dashoffset:-60;opacity:1}50.1%,100%{opacity:0}}
+@media (prefers-reduced-motion: reduce){.chip,.signal{animation:none}.signal{opacity:0}}
+</style>
+<rect x="0.5" y="0.5" width="879" height="601" rx="12" class="canvas"/>
+<rect x="20.0" y="20.0" width="840.0" height="562.0" rx="12" class="card"/>
+<circle cx="57.0" cy="57.0" r="15" class="num"/>
+<text x="57.0" y="61.5" class="num-t mid" font-size="13">7</text>
+<text x="82.0" y="64.2" class="t" font-size="18"><tspan class="b">Detached worker and sidecar</tspan></text>
+<rect x="730.2" y="45.0" width="107.8" height="24.0" rx="12.0" class="pill-teal"/>
+<text x="740.2" y="60.5" class="pt-teal mono" font-size="12">src/spawn.ts</text>
+<rect x="42.0" y="86.0" width="111.2" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="52.0" y="101.0" class="pt-neutral mono" font-size="11.5">src/worker.ts</text>
+<rect x="161.2" y="86.0" width="139.3" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="171.2" y="101.0" class="pt-neutral mono" font-size="11.5">src/worker-job.ts</text>
+<rect x="308.4" y="86.0" width="118.2" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="318.4" y="101.0" class="pt-neutral mono" font-size="11.5">src/sidecar.ts</text>
+<rect x="434.7" y="86.0" width="139.3" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="444.7" y="101.0" class="pt-neutral mono" font-size="11.5">graft-jobs/*.json</text>
+<rect x="581.9" y="86.0" width="118.2" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="591.9" y="101.0" class="pt-neutral mono" font-size="11.5">*.graft.ndjson</text>
+<rect x="42.0" y="125.5" width="257.3" height="434.5" rx="8" class="inset"/>
+<text x="56.0" y="148.5" class="label-accent" font-size="10.5">WHAT IT DOES</text>
+<text x="56.0" y="171.2" class="t m" font-size="13">Background records and the shutdown</text>
+<text x="56.0" y="190.7" class="t m" font-size="13">fork run in a detached <tspan class="c">unref()</tspan> child,</text>
+<text x="56.0" y="210.2" class="t m" font-size="13">so Pi never waits for them.</text>
+<text x="56.0" y="229.7" class="t m" font-size="13">Interactive paths - a command, a</text>
+<text x="56.0" y="249.2" class="t m" font-size="13">compaction - stay in process.</text>
+<rect x="311.3" y="125.5" width="257.3" height="434.5" rx="8" class="inset"/>
+<text x="325.3" y="148.5" class="label-accent" font-size="10.5">HOW IT WORKS</text>
+<circle cx="328.3" cy="166.0" r="2.2" class="dot"/>
+<text x="337.3" y="171.2" class="t m" font-size="13">The parent freezes a job file</text>
+<text x="337.3" y="190.7" class="t m" font-size="13">(messages, window, model, plan)</text>
+<text x="337.3" y="210.2" class="t m" font-size="13">under <tspan class="c">graft-jobs/</tspan> with mode</text>
+<text x="337.3" y="229.7" class="t m" font-size="13">0600; the worker unlinks it on read,</text>
+<text x="337.3" y="249.2" class="t m" font-size="13">and orphans over an hour old are</text>
+<text x="337.3" y="268.6" class="t m" font-size="13">reaped.</text>
+<circle cx="328.3" cy="289.0" r="2.2" class="dot"/>
+<text x="337.3" y="294.1" class="t m" font-size="13">Records land in a</text>
+<text x="337.3" y="313.6" class="t m" font-size="13"><tspan class="c">&lt;session&gt;.graft.ndjson</tspan></text>
+<text x="337.3" y="333.1" class="t m" font-size="13">sidecar, never the session file. The</text>
+<text x="337.3" y="352.6" class="t m" font-size="13">parent absorbs them on the next</text>
+<text x="337.3" y="372.1" class="t m" font-size="13">auto event, <tspan class="c">/graft</tspan>, compaction or</text>
+<text x="337.3" y="391.6" class="t m" font-size="13">shutdown.</text>
+<circle cx="328.3" cy="412.0" r="2.2" class="dot"/>
+<text x="337.3" y="417.1" class="t m" font-size="13">Shutdown: extract, wait for the Pi</text>
+<text x="337.3" y="436.6" class="t m" font-size="13">process to exit (up to 3 seconds),</text>
+<text x="337.3" y="456.1" class="t m" font-size="13">absorb, append inline, compile, then</text>
+<text x="337.3" y="475.6" class="t m" font-size="13">apply the same shrink gate.</text>
+<circle cx="328.3" cy="496.0" r="2.2" class="dot"/>
+<text x="337.3" y="501.1" class="t m" font-size="13">A per-session lock stops two</text>
+<text x="337.3" y="520.6" class="t m" font-size="13">workers; shutdown waits up to 15</text>
+<text x="337.3" y="540.1" class="t m" font-size="13">seconds for a running record.</text>
+<rect x="580.7" y="125.5" width="257.3" height="434.5" rx="8" class="inset"/>
+<text x="594.7" y="148.5" class="label-accent" font-size="10.5">WHY IT MATTERS</text>
+<text x="594.7" y="171.2" class="t m" font-size="13">Work never blocks the prompt. A slow</text>
+<text x="594.7" y="190.7" class="t m" font-size="13">record or a shutdown fork costs the</text>
+<text x="594.7" y="210.2" class="t m" font-size="13">user no waiting, and a failed job lands</text>
+<text x="594.7" y="229.7" class="t m" font-size="13">in <tspan class="c">graft-jobs/worker.log</tspan> instead</text>
+<text x="594.7" y="249.2" class="t m" font-size="13">of a blocked turn.</text>
+</svg>

@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 622" width="100%" role="img" aria-labelledby="t d">
+<title id="t">Part 2: Cache-warm extraction</title>
+<desc id="d">2. Cache-warm extraction
+
+Source: src/extract.ts
+Touches: context_with_system snapshot, disableContinuation: true, 6,144-token reply budget, PI_GRAFT_DEBUG=1
+
+What it does. This is the note-taking call: a second, small request to the live model asking what the goal is, what was decided, what failed, and which files matter. It returns a JSON delta, not prose, because a merge needs fields.
+
+How it works.
+
+- The prefix is the last request snapshot - after other extensions' transforms - extended with whatever the current projection added since.
+- Same model, same thinking level, same sessionId; disableContinuation keeps it off the main server-side thread. One retry with a correction prompt.
+- A truncated reply is retried with a wider output budget inside the headroom. Reasoning effort never changes: DeepSeek encodes it at token 0, so switching would throw the cache away.
+- The reply is stamped before storage: coverage ids, has_human_turn, git head, dirty files, producer model.
+
+Why it matters. A separate "cheap" summarizer looks cheaper and is not: it re-reads the whole window cold. Reusing the live prefix makes a checkpoint cost about one short turn.</desc>
+<style>
+svg{--bg:#f6f7f9;--surface:#ffffff;--inset:#f0f2f6;--border:#e5e7eb;--ink:#111827;--muted:#4b5563;--accent:#1d4ed8;--accent-soft:#eff6ff;--accent-border:#dbe7fe;--teal:#0f766e;--teal-soft:#f0fdfa;--teal-border:#ccfbf1;--amber:#b45309;--amber-soft:#fffbeb;--amber-border:#fde68a;--on-accent:#ffffff}
+@media (prefers-color-scheme: dark){svg{--bg:#0d1117;--surface:#161b22;--inset:#1f2630;--border:#30363d;--ink:#e6edf3;--muted:#9ba5b1;--accent:#6ea8fe;--accent-soft:#152238;--accent-border:#1f3a68;--teal:#2dd4bf;--teal-soft:#0f2a28;--teal-border:#134e48;--amber:#f0b45a;--amber-soft:#2b2112;--amber-border:#5c4214;--on-accent:#0d1117}}
+.canvas{fill:var(--bg);stroke:var(--border)}
+.card{fill:var(--surface);stroke:var(--border)}
+.inset{fill:var(--inset)}
+.t,.th,.kicker,.label-accent,.num-t{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.t{fill:var(--ink)}
+.m{fill:var(--muted)}
+.h1{letter-spacing:-0.02em}
+.b{font-weight:700;fill:var(--ink)}
+.c,.mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.c{font-size:0.92em;fill:var(--accent)}
+.mid{text-anchor:middle}
+.up{letter-spacing:0.05em;font-weight:700}
+.kicker{font-weight:800;letter-spacing:0.08em;fill:var(--teal)}
+.label-accent{font-weight:800;letter-spacing:0.08em;fill:var(--accent)}
+.th{font-weight:700;letter-spacing:0.06em;fill:var(--muted)}
+.rule{stroke:var(--border);stroke-width:1}
+.dot{fill:var(--accent)}
+.num{fill:var(--accent)}
+.num-t{font-weight:800;fill:var(--on-accent)}
+.pill-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.pill-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.pill-amber{fill:var(--amber-soft);stroke:var(--amber-border)}
+.pill-neutral{fill:var(--inset);stroke:var(--border)}
+.pt-accent{fill:var(--accent);font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.pt-teal{fill:var(--teal);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-amber{fill:var(--amber);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-neutral{fill:var(--ink);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.soft-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.soft-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.bar-accent{fill:var(--accent)}
+.bar-teal{fill:var(--teal)}
+.chip{fill:var(--surface);stroke:var(--border);stroke-width:1.5;animation:hi 5.6s ease infinite}
+.wire{stroke:var(--border);stroke-width:2;stroke-linecap:round}
+.head{fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.signal{stroke:var(--accent);stroke-width:2.5;stroke-linecap:round;stroke-dasharray:10 60;opacity:0;animation:flow 5.6s linear infinite}
+@keyframes hi{0%,100.0%,100%{fill:var(--surface);stroke:var(--border)}15.0%,75.0%{fill:var(--accent-soft);stroke:var(--accent)}}
+@keyframes flow{0%{stroke-dashoffset:10;opacity:1}50.0%{stroke-dashoffset:-60;opacity:1}50.1%,100%{opacity:0}}
+@media (prefers-reduced-motion: reduce){.chip,.signal{animation:none}.signal{opacity:0}}
+</style>
+<rect x="0.5" y="0.5" width="879" height="620" rx="12" class="canvas"/>
+<rect x="20.0" y="20.0" width="840.0" height="581.5" rx="12" class="card"/>
+<circle cx="57.0" cy="57.0" r="15" class="num"/>
+<text x="57.0" y="61.5" class="num-t mid" font-size="13">2</text>
+<text x="82.0" y="64.2" class="t" font-size="18"><tspan class="b">Cache-warm extraction</tspan></text>
+<rect x="715.5" y="45.0" width="122.5" height="24.0" rx="12.0" class="pill-teal"/>
+<text x="725.5" y="60.5" class="pt-teal mono" font-size="12">src/extract.ts</text>
+<rect x="42.0" y="86.0" width="216.4" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="52.0" y="101.0" class="pt-neutral mono" font-size="11.5">context_with_system snapshot</text>
+<rect x="266.4" y="86.0" width="195.4" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="276.4" y="101.0" class="pt-neutral mono" font-size="11.5">disableContinuation: true</text>
+<rect x="469.8" y="86.0" width="188.4" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="479.8" y="101.0" class="pt-neutral mono" font-size="11.5">6,144-token reply budget</text>
+<rect x="666.2" y="86.0" width="132.2" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="676.2" y="101.0" class="pt-neutral mono" font-size="11.5">PI_GRAFT_DEBUG=1</text>
+<rect x="42.0" y="125.5" width="257.3" height="454.0" rx="8" class="inset"/>
+<text x="56.0" y="148.5" class="label-accent" font-size="10.5">WHAT IT DOES</text>
+<text x="56.0" y="171.2" class="t m" font-size="13">This is the note-taking call: a second,</text>
+<text x="56.0" y="190.7" class="t m" font-size="13">small request to the live model asking</text>
+<text x="56.0" y="210.2" class="t m" font-size="13">what the goal is, what was decided,</text>
+<text x="56.0" y="229.7" class="t m" font-size="13">what failed, and which files matter.</text>
+<text x="56.0" y="249.2" class="t m" font-size="13">It returns a JSON delta, not prose,</text>
+<text x="56.0" y="268.6" class="t m" font-size="13">because a merge needs fields.</text>
+<rect x="311.3" y="125.5" width="257.3" height="454.0" rx="8" class="inset"/>
+<text x="325.3" y="148.5" class="label-accent" font-size="10.5">HOW IT WORKS</text>
+<circle cx="328.3" cy="166.0" r="2.2" class="dot"/>
+<text x="337.3" y="171.2" class="t m" font-size="13">The prefix is the last request</text>
+<text x="337.3" y="190.7" class="t m" font-size="13">snapshot - after other extensions'</text>
+<text x="337.3" y="210.2" class="t m" font-size="13">transforms - extended with</text>
+<text x="337.3" y="229.7" class="t m" font-size="13">whatever the current projection</text>
+<text x="337.3" y="249.2" class="t m" font-size="13">added since.</text>
+<circle cx="328.3" cy="269.5" r="2.2" class="dot"/>
+<text x="337.3" y="274.6" class="t m" font-size="13">Same model, same thinking level,</text>
+<text x="337.3" y="294.1" class="t m" font-size="13">same <tspan class="c">sessionId</tspan>;</text>
+<text x="337.3" y="313.6" class="t m" font-size="13"><tspan class="c">disableContinuation</tspan> keeps it</text>
+<text x="337.3" y="333.1" class="t m" font-size="13">off the main server-side thread. One</text>
+<text x="337.3" y="352.6" class="t m" font-size="13">retry with a correction prompt.</text>
+<circle cx="328.3" cy="373.0" r="2.2" class="dot"/>
+<text x="337.3" y="378.1" class="t m" font-size="13">A truncated reply is retried with a</text>
+<text x="337.3" y="397.6" class="t m" font-size="13">wider output budget inside the</text>
+<text x="337.3" y="417.1" class="t m" font-size="13">headroom. Reasoning effort never</text>
+<text x="337.3" y="436.6" class="t m" font-size="13">changes: DeepSeek encodes it at</text>
+<text x="337.3" y="456.1" class="t m" font-size="13">token 0, so switching would throw</text>
+<text x="337.3" y="475.6" class="t m" font-size="13">the cache away.</text>
+<circle cx="328.3" cy="496.0" r="2.2" class="dot"/>
+<text x="337.3" y="501.1" class="t m" font-size="13">The reply is stamped before</text>
+<text x="337.3" y="520.6" class="t m" font-size="13">storage: coverage ids,</text>
+<text x="337.3" y="540.1" class="t m" font-size="13"><tspan class="c">has_human_turn</tspan>, git head, dirty</text>
+<text x="337.3" y="559.6" class="t m" font-size="13">files, producer model.</text>
+<rect x="580.7" y="125.5" width="257.3" height="454.0" rx="8" class="inset"/>
+<text x="594.7" y="148.5" class="label-accent" font-size="10.5">WHY IT MATTERS</text>
+<text x="594.7" y="171.2" class="t m" font-size="13">A separate "cheap" summarizer looks</text>
+<text x="594.7" y="190.7" class="t m" font-size="13">cheaper and is not: it re-reads the</text>
+<text x="594.7" y="210.2" class="t m" font-size="13">whole window cold. Reusing the live</text>
+<text x="594.7" y="229.7" class="t m" font-size="13">prefix makes a checkpoint cost about</text>
+<text x="594.7" y="249.2" class="t m" font-size="13">one short turn.</text>
+</svg>

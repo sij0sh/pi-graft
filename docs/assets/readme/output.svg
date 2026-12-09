@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 584" width="100%" role="img" aria-labelledby="t d">
+<title id="t">What the assistant sees after the switch</title>
+<desc id="d">Every part is either derived from the notes, read live at compile time, or copied verbatim from your conversation. Nothing here is a paraphrase of a paraphrase.
+
+ Part  Contents  Why it is there 
+---------
+ Brief  Goal, already done, in progress on disk, open issues, settled decisions, abandoned approaches with reasons, next step.  State, not narrative: what is true right now. 
+ Live reads  git status, a bounded diff when the tree is dirty, and up to 16 text files read from disk, 48 KB in total.  The assistant sees actual content, so it has no reason to open anything again. 
+ Hand-off  "Context refreshed from session lineage. Branch main @ abc1234567 (dirty). Next: ..."  One line that closes the prelude and states the next action. 
+ Verbatim tail  The last 4 complete rounds, aborted partial replies removed, trimmed to 16k tokens with tool pairs kept intact.  Tone, half-finished edits and in-flight detail survive exactly. 
+ Seed entry  A hidden pi-graft.v1 watermark at the fork's last message. The model never reads it.  The next checkpoint covers only new work. 
+
+From a replay of one real session on an earlier version: 65.6k tokens to 14.6k (78% smaller), compiled in under a second. Live cache-hit measurements on real providers are still being collected; the shrink gate is what protects users meanwhile.</desc>
+<style>
+svg{--bg:#f6f7f9;--surface:#ffffff;--inset:#f0f2f6;--border:#e5e7eb;--ink:#111827;--muted:#4b5563;--accent:#1d4ed8;--accent-soft:#eff6ff;--accent-border:#dbe7fe;--teal:#0f766e;--teal-soft:#f0fdfa;--teal-border:#ccfbf1;--amber:#b45309;--amber-soft:#fffbeb;--amber-border:#fde68a;--on-accent:#ffffff}
+@media (prefers-color-scheme: dark){svg{--bg:#0d1117;--surface:#161b22;--inset:#1f2630;--border:#30363d;--ink:#e6edf3;--muted:#9ba5b1;--accent:#6ea8fe;--accent-soft:#152238;--accent-border:#1f3a68;--teal:#2dd4bf;--teal-soft:#0f2a28;--teal-border:#134e48;--amber:#f0b45a;--amber-soft:#2b2112;--amber-border:#5c4214;--on-accent:#0d1117}}
+.canvas{fill:var(--bg);stroke:var(--border)}
+.card{fill:var(--surface);stroke:var(--border)}
+.inset{fill:var(--inset)}
+.t,.th,.kicker,.label-accent,.num-t{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.t{fill:var(--ink)}
+.m{fill:var(--muted)}
+.h1{letter-spacing:-0.02em}
+.b{font-weight:700;fill:var(--ink)}
+.c,.mono{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.c{font-size:0.92em;fill:var(--accent)}
+.mid{text-anchor:middle}
+.up{letter-spacing:0.05em;font-weight:700}
+.kicker{font-weight:800;letter-spacing:0.08em;fill:var(--teal)}
+.label-accent{font-weight:800;letter-spacing:0.08em;fill:var(--accent)}
+.th{font-weight:700;letter-spacing:0.06em;fill:var(--muted)}
+.rule{stroke:var(--border);stroke-width:1}
+.dot{fill:var(--accent)}
+.num{fill:var(--accent)}
+.num-t{font-weight:800;fill:var(--on-accent)}
+.pill-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.pill-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.pill-amber{fill:var(--amber-soft);stroke:var(--amber-border)}
+.pill-neutral{fill:var(--inset);stroke:var(--border)}
+.pt-accent{fill:var(--accent);font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}
+.pt-teal{fill:var(--teal);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-amber{fill:var(--amber);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.pt-neutral{fill:var(--ink);font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace}
+.soft-accent{fill:var(--accent-soft);stroke:var(--accent-border)}
+.soft-teal{fill:var(--teal-soft);stroke:var(--teal-border)}
+.bar-accent{fill:var(--accent)}
+.bar-teal{fill:var(--teal)}
+.chip{fill:var(--surface);stroke:var(--border);stroke-width:1.5;animation:hi 5.6s ease infinite}
+.wire{stroke:var(--border);stroke-width:2;stroke-linecap:round}
+.head{fill:none;stroke:var(--muted);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.signal{stroke:var(--accent);stroke-width:2.5;stroke-linecap:round;stroke-dasharray:10 60;opacity:0;animation:flow 5.6s linear infinite}
+@keyframes hi{0%,100.0%,100%{fill:var(--surface);stroke:var(--border)}15.0%,75.0%{fill:var(--accent-soft);stroke:var(--accent)}}
+@keyframes flow{0%{stroke-dashoffset:10;opacity:1}50.0%{stroke-dashoffset:-60;opacity:1}50.1%,100%{opacity:0}}
+@media (prefers-reduced-motion: reduce){.chip,.signal{animation:none}.signal{opacity:0}}
+</style>
+<rect x="0.5" y="0.5" width="879" height="583" rx="12" class="canvas"/>
+<text x="20.0" y="32.0" class="kicker" font-size="12">PART 3 - WHAT YOU GET</text>
+<text x="20.0" y="59.8" class="t m" font-size="15">Every part is either derived from the notes, read live at compile time, or copied verbatim from your conversation. Nothing</text>
+<text x="20.0" y="82.2" class="t m" font-size="15">here is a paraphrase of a paraphrase.</text>
+<rect x="20.0" y="105.0" width="840.0" height="458.9" rx="12" class="card"/>
+<rect x="40.0" y="125.0" width="800.0" height="35.4" rx="6" class="inset"/>
+<text x="50.0" y="146.6" class="th" font-size="11">PART</text>
+<text x="185.0" y="146.6" class="th" font-size="11">CONTENTS</text>
+<text x="524.5" y="146.6" class="th" font-size="11">WHY IT IS THERE</text>
+<text x="50.0" y="184.1" class="t" font-size="13"><tspan class="b">Brief</tspan></text>
+<text x="185.0" y="184.1" class="t" font-size="13">Goal, already done, in progress on disk, open issues,</text>
+<text x="185.0" y="203.6" class="t" font-size="13">settled decisions, abandoned approaches with</text>
+<text x="185.0" y="223.1" class="t" font-size="13">reasons, next step.</text>
+<text x="524.5" y="184.1" class="t" font-size="13">State, not narrative: what is true right now.</text>
+<line x1="40.0" y1="238.9" x2="840.0" y2="238.9" class="rule"/>
+<text x="50.0" y="262.6" class="t" font-size="13"><tspan class="b">Live reads</tspan></text>
+<text x="185.0" y="262.6" class="t" font-size="13"><tspan class="c">git status</tspan>, a bounded diff when the tree is dirty,</text>
+<text x="185.0" y="282.1" class="t" font-size="13">and up to 16 text files read from disk, 48 KB in total.</text>
+<text x="524.5" y="262.6" class="t" font-size="13">The assistant sees actual content, so it has no</text>
+<text x="524.5" y="282.1" class="t" font-size="13">reason to open anything again.</text>
+<line x1="40.0" y1="297.9" x2="840.0" y2="297.9" class="rule"/>
+<text x="50.0" y="321.5" class="t" font-size="13"><tspan class="b">Hand-off</tspan></text>
+<text x="185.0" y="321.5" class="t" font-size="13">"Context refreshed from session lineage. Branch</text>
+<text x="185.0" y="341.0" class="t" font-size="13">main @ abc1234567 (dirty). Next: ..."</text>
+<text x="524.5" y="321.5" class="t" font-size="13">One line that closes the prelude and states the</text>
+<text x="524.5" y="341.0" class="t" font-size="13">next action.</text>
+<line x1="40.0" y1="356.9" x2="840.0" y2="356.9" class="rule"/>
+<text x="50.0" y="380.5" class="t" font-size="13"><tspan class="b">Verbatim tail</tspan></text>
+<text x="185.0" y="380.5" class="t" font-size="13">The last 4 complete rounds, aborted partial replies</text>
+<text x="185.0" y="400.0" class="t" font-size="13">removed, trimmed to 16k tokens with tool pairs kept</text>
+<text x="185.0" y="419.5" class="t" font-size="13">intact.</text>
+<text x="524.5" y="380.5" class="t" font-size="13">Tone, half-finished edits and in-flight detail survive</text>
+<text x="524.5" y="400.0" class="t" font-size="13">exactly.</text>
+<line x1="40.0" y1="435.4" x2="840.0" y2="435.4" class="rule"/>
+<text x="50.0" y="459.0" class="t" font-size="13"><tspan class="b">Seed entry</tspan></text>
+<text x="185.0" y="459.0" class="t" font-size="13">A hidden <tspan class="c">pi-graft.v1</tspan> watermark at the fork's last</text>
+<text x="185.0" y="478.5" class="t" font-size="13">message. The model never reads it.</text>
+<text x="524.5" y="459.0" class="t" font-size="13">The next checkpoint covers only new work.</text>
+<line x1="40.0" y1="494.4" x2="840.0" y2="494.4" class="rule"/>
+<text x="40.0" y="519.5" class="t m" font-size="12.5">From a replay of one real session on an earlier version: 65.6k tokens to 14.6k (78% smaller), compiled in under a second. Live cache-hit</text>
+<text x="40.0" y="538.3" class="t m" font-size="12.5">measurements on real providers are still being collected; the shrink gate is what protects users meanwhile.</text>
+</svg>
