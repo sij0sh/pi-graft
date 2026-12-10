@@ -1,6 +1,6 @@
 {
   "name": "pi-graft",
-  "version": "0.2.21",
+  "version": "0.2.22",
   "type": "module",
   "description": "Layer-3 session continuity for Pi: cache-warm state extraction plus retcon fork-compaction",
   "keywords": [

@@ -9,7 +9,7 @@ import { nativeSummaryReason } from "../src/assemble.ts";
 import { LineageHistory, runCheckpointBuilder } from "../src/builder.ts";
 import { defaultConfig, loadConfig } from "../src/config.ts";
 import { isTruncatedReply } from "../src/extract.ts";
-import { clipSummary, nativeSummaryInput, survivingTailDropCount } from "../src/native-summary.ts";
+import { clipSummary, nativeSummaryInput, stripDecisionIds, survivingTailDropCount } from "../src/native-summary.ts";
 import { loadPiLineage } from "../src/pi-session.ts";
 import { renderCheckpoint } from "../src/render.ts";
 import {
@@ -397,6 +397,26 @@ describe("native summary (brief step 1)", () => {
     assert.ok(out.text.length <= 402);
     assert.ok(out.text.endsWith("…"));
   });
+
+  it("strips summarizer-invented decision ids (ledger owns D#)", () => {
+    const text = [
+      "## Key Decisions",
+      "- **D4** (new): Repair, don't discard, a corrupt fork.",
+      "- D4: Do not close the active fork (20% threshold).",
+      "1. **D2**: Keep the normalizer.",
+      "- See D4 in the ledger; D4 stays mid-line.",
+    ].join("\n");
+    assert.equal(
+      stripDecisionIds(text),
+      [
+        "## Key Decisions",
+        "- Repair, don't discard, a corrupt fork.",
+        "- Do not close the active fork (20% threshold).",
+        "1. Keep the normalizer.",
+        "- See D4 in the ledger; D4 stays mid-line.",
+      ].join("\n"),
+    );
+  });
 });
 
 describe("truncation detection", () => {
@@ -749,6 +769,45 @@ describe("builder agent", () => {
     });
     assert.equal(out.status, "failed");
     assert.match(out.error ?? "", /input token budget/);
+  });
+
+  it("default input token cap scales with rounds (no false failure past 400k)", async () => {
+    const { file } = lineageFixture();
+    let call = 0;
+    const out = await runCheckpointBuilder({
+      cwd: "/repo",
+      sessionFile: file,
+      model: { provider: "p", id: "m", contextWindow: 128_000, maxTokens: 8192, reasoning: false } as never,
+      completion: {
+        async complete() {
+          call += 1;
+          const content =
+            call < 10
+              ? [{ type: "toolCall", id: `r${call}`, name: "read_turns", arguments: { turns: [1, 3] } }]
+              : [
+                  {
+                    type: "toolCall",
+                    id: "s1",
+                    name: "submit_checkpoint",
+                    arguments: { checkpoint: { continuation: { goal: "g", approach: "", next_step: "n" } } },
+                  },
+                ];
+          return {
+            role: "assistant",
+            content,
+            stopReason: "toolUse",
+            usage: { input: 35_000, output: 10, cacheRead: 12_000, cacheWrite: 0 },
+          } as unknown as AssistantMessage;
+        },
+      } as never,
+      coverageStartId: "ca1",
+      coverageEndId: "ca3",
+      hasHumanTurn: true,
+      maxTokens: 6144,
+      gitRunner: async () => "",
+    });
+    assert.equal(out.status, "appended", out.error);
+    assert.ok((out.usage?.input ?? 0) + (out.usage?.cacheRead ?? 0) > 400_000);
   });
 
   it("fails (for the one-shot fallback) when the coverage end is not on disk", async () => {

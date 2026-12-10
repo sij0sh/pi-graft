@@ -136,6 +136,7 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
   (`> compactMaxUncoveredRounds` uncovered rounds); `"off"`. Summary failure:
   brief goes out without it; empty ledger + no summary: no fork. Env
   `PI_GRAFT_NATIVE_SUMMARY` overrides (bench arms).
+  Summary decision labels (`- **D4**: `) stripped: ledger alone owns D# ids.
 - `extract.workerBuilder`: detached record worker runs the builder agent
   (falls back to the one-shot JSON extraction on failure).
 - `compactTakeover: "ledger"`: `session_before_compact` returns a ledger
@@ -229,7 +230,9 @@ Background records + shutdown splice run in a detached `unref()` Node child
   the whole `parentSession` lineage (fork synthetic prefixes flagged, never
   required); output via `submit_checkpoint` tool args (no free-text JSON).
   Refused until the first user turn, every correction/error turn and every
-  turn past the previous coverage end were read. Failure → one-shot
+  turn past the previous coverage end were read. Input-token cap
+  (input+cache) = maxRounds × per-round context ceiling (override
+  `maxInputTokens`): trips only on runaway. Failure → one-shot
   extraction fallback. Truncation = `length` stop, output ≥ effective cap,
   or unclosed JSON (providers may clamp at 4096 and report `stop`) → widen.
 - Record result → `<sessionFile>.graft.ndjson` sidecar (never `*.jsonl`).

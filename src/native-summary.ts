@@ -32,7 +32,15 @@ export type NativeSummarizer = (req: NativeSummaryRequest) => Promise<NativeSumm
 const FOCUS = (maxTokens: number): string =>
   `Keep the whole summary under ~${maxTokens} tokens. Preserve the opening brief, goals, constraints, and all specifics: ` +
   `causes of bugs/incidents (ids, counts), rationale and numeric thresholds behind decisions, decisions about files not ` +
-  `currently being edited, every file the session changed, and every test/verification command with its result (e.g. "npm test → 62/62").`;
+  `currently being edited, every file the session changed, and every test/verification command with its result (e.g. "npm test → 62/62"). ` +
+  `Do not number or label decisions (no D1/D2 ids); state each decision with its rationale.`;
+
+const DECISION_LABEL = /^(\s*(?:[-*]|\d+\.)\s+)(?:\*\*)?D\d+(?:\*\*)?(?:\s*\((?:new|updated)\))?(?:\*\*)?\s*[:—-]\s*/gm;
+
+/** Strips summarizer-invented decision ids (`- **D4** (new): `): the ledger alone owns D# ids. */
+export function stripDecisionIds(text: string): string {
+  return text.replace(DECISION_LABEL, "$1");
+}
 
 /** Clips at ~4 chars/token on a line boundary. */
 export function clipSummary(text: string, maxTokens: number): NativeSummaryResult {
@@ -71,7 +79,7 @@ export function createNativeSummarizer(deps: NativeSummarizerDeps): NativeSummar
       deps.streamSimple,
     );
     if (!text.trim()) throw new Error("native summary was empty");
-    return clipSummary(text, req.maxTokens);
+    return clipSummary(stripDecisionIds(text), req.maxTokens);
   };
 }
 

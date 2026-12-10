@@ -58,7 +58,8 @@ const MAX_MANIFEST_TURNS = 160;
 const MAX_SEARCH_HITS = 10;
 const DEFAULT_MAX_ROUNDS = 16;
 const MAX_DYNAMIC_ROUNDS = 32;
-const DEFAULT_MAX_INPUT_TOKENS = 400_000;
+/** Low chars/token estimate: the per-round token ceiling errs high. */
+const CHARS_PER_TOKEN = 3;
 const MAX_INLINE_PREVIOUS_CHARS = 8_000;
 const MAX_RETRY_TOKENS = 16_384;
 
@@ -410,7 +411,10 @@ export interface BuilderInput {
   maxTokens: number;
   maxLineageDepth?: number;
   maxRounds?: number;
-  /** Cumulative input token cap (input + cacheRead + cacheWrite) before failing to fallback. */
+  /**
+   * Cumulative input token cap (input + cacheRead + cacheWrite) before failing to fallback.
+   * Default: maxRounds × per-round context ceiling (elision budget), so it only trips on runaway.
+   */
   maxInputTokens?: number;
   signal?: AbortSignal;
   gitRunner?: GitRunner;
@@ -500,7 +504,7 @@ export async function runCheckpointBuilder(input: BuilderInput): Promise<Builder
   const reads: Message[] = [];
   const maxRounds =
     input.maxRounds ?? Math.min(MAX_DYNAMIC_ROUNDS, Math.max(DEFAULT_MAX_ROUNDS, history.requiredTurns().length + 8));
-  const maxInputTokens = input.maxInputTokens ?? DEFAULT_MAX_INPUT_TOKENS;
+  const maxInputTokens = input.maxInputTokens ?? maxRounds * Math.ceil(budgetChars / CHARS_PER_TOKEN);
   const gitPromise = probeGitState(input.cwd, input.gitRunner);
 
   for (let round = 0; round < maxRounds; round += 1) {
