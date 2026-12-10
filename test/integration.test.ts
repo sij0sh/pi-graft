@@ -392,7 +392,7 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
     const dep = pkg.dependencies?.retcon ?? "";
     assert.equal(dep.startsWith("file:"), false, "retcon must not be a local file dep");
     assert.ok(
-      /^[\^~]?\d+\.\d+\.\d+/.test(dep) || /^git\+ssh:\/\/.+#.+$/.test(dep),
+      /^[\^~]?\d+\.\d+\.\d+/.test(dep) || /^git\+(ssh|https):\/\/.+#.+$/.test(dep),
       `retcon dep must be semver or a pinned git URL, got ${dep}`,
     );
   });
