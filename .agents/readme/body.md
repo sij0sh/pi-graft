@@ -107,7 +107,7 @@ Touches: `context_with_system snapshot`, `disableContinuation: true`, `6,144-tok
 ### 3. The ledger and its merge
 
 Source: `src/schema.ts`
-Touches: `schemas/pi-graft-entry.v1.json`, `pi-graft.v1`, `remember_plugin.py`
+Touches: `schemas/pi-graft-entry.v1.json`, `pi-graft.v1`, `src/remember-plugin.ts`
 
 **What it does.** The ledger is what survives a session: topics, decisions (with ids and status), pitfalls, invariants, dead ends, key files, and a rolling state - goal, completed, in progress, open issues, next step. It lives in session entries the model never reads.
 

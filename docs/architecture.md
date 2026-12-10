@@ -19,9 +19,10 @@ flowchart TD
     SWT["src/switch.ts (fork switch + auto-dispatch)"]
     GRD["src/guards.ts (thresholds, shrinkage, suppression)"]
     RND["src/render.ts (goal block + ledger summary)"]
-    REM["src/remember.ts (bounded remember checkpoint)"]
-    LIN["src/lineage.ts (adapter over retcon session walkers)"]
-    SLC["src/slices.ts (retcon slice importer)"]
+    REM["src/remember.ts (bounded remember context)"]
+    LIN["src/lineage.ts (lineage fold over Pi session walkers)"]
+    PIS["src/pi-session.ts (Pi JSONL walkers: branch, lineage, slices)"]
+    SLC["src/slices.ts (prior-slice recovery)"]
 
     subgraph LEAF["leaf modules"]
         CFG["src/config.ts"]
@@ -31,8 +32,8 @@ flowchart TD
     end
 
     SCHEMA["schemas/pi-graft-entry.v1.json (wire SSOT)"]
-    REM_PY["remember_plugin.py"]
-    RETCON["retcon (compiler + Pi session walkers)"]
+    REM_PLG["src/remember-plugin.ts (remember Fact-Plugin)"]
+    RETCON["retcon (session compiler)"]
 
     PI --> IDX
     IDX --> CMD
@@ -49,14 +50,17 @@ flowchart TD
     ASM --> REM
     ASM --> LIN
     CMP --> LIN
-    LIN --> RETCON
+    LIN --> PIS
+    PIS --> RETCON
     ASM --> RETCON
     ASM --> SLC
+    SLC --> PIS
     SLC --> RETCON
     EXT --> LEAF
     IDX --> LEAF
     SCH -. mirrors .- SCHEMA
-    REM_PY -. consumes .- SCHEMA
+    REM_PLG --> SCH
+    REM_PLG -. consumes .- SCHEMA
 ```
 
 ## Boundaries

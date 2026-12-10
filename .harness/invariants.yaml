@@ -26,7 +26,7 @@ invariants:
     severity: critical
     enforcement: advisory
     verification: unit
-    statement: "Lifecycle hooks, config loading, and remember checkpoint enrichment fail open without crashing Pi."
+    statement: "Lifecycle hooks, config loading, and remember context enrichment fail open without crashing Pi."
     rationale: "Extension failures or missing optional tools must never block or corrupt an active Pi session."
     code_paths:
       - "src/**"
@@ -36,12 +36,12 @@ invariants:
     severity: critical
     enforcement: advisory
     verification: contract
-    statement: "schemas/pi-graft-entry.v1.json, src/schema.ts, and remember_plugin.py stay aligned on the pi-graft.v1 wire format."
-    rationale: "TypeScript extension and Python remember plugin share the same session entry schema."
+    statement: "schemas/pi-graft-entry.v1.json, src/schema.ts, and src/remember-plugin.ts stay aligned on the pi-graft.v1 wire format."
+    rationale: "The remember Fact-Plugin folds entries with src/schema.ts mergeGraftFields, so it shares the extension reducer."
     code_paths:
       - "schemas/**"
       - "src/schema.ts"
-      - "remember_plugin.py"
+      - "src/remember-plugin.ts"
 
   - id: INV-GRAFT-005
     status: active

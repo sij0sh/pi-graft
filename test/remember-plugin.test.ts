@@ -2,14 +2,9 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
 
-function hasPython(): boolean {
-  const probe = spawnSync("python3", ["--version"], { encoding: "utf8" });
-  return probe.status === 0;
-}
-
 function runPlugin(request: unknown): { status: number; stdout: string; stderr: string } {
-  const plugin = new URL("../remember_plugin.py", import.meta.url);
-  const child = spawnSync("python3", [plugin.pathname], {
+  const plugin = new URL("../src/remember-plugin.ts", import.meta.url);
+  const child = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", plugin.pathname], {
     input: JSON.stringify(request),
     encoding: "utf8",
   });
@@ -35,12 +30,8 @@ function graftPayload(end: string, statement: string, authority: "human" | "assi
   };
 }
 
-describe("remember_plugin.py round-trip", () => {
-  it("emits graft_deltas/graft_items with authority mirror, leads, and checkpoint_hints", () => {
-    if (!hasPython()) {
-      console.log("SKIP remember-plugin test: python3 not available");
-      return;
-    }
+describe("remember-plugin.ts round-trip", () => {
+  it("emits graft_deltas/graft_items with authority mirror, leads, and signals", () => {
     const request = {
       schema_version: 1,
       repo: "/repo",
@@ -98,7 +89,7 @@ describe("remember_plugin.py round-trip", () => {
       schema_version: number;
       tables: { graft_deltas: { columns: Record<string, string>; rows: unknown[] }; graft_items: { columns: Record<string, string>; rows: Array<Record<string, unknown>> } };
       leads: Array<{ category: string }>;
-      checkpoint_hints: { files: string[]; verified_pitfalls: unknown[]; topics: string[] };
+      signals: { paths: string[]; topics: string[] };
     };
     assert.equal(result.schema_version, 1);
     // Two legacy pi-reel.v1 rows plus one canonical pi-graft.v1 row ingested; noise ignored.
@@ -113,17 +104,12 @@ describe("remember_plugin.py round-trip", () => {
     assert.equal(demoted.kind, "pitfall", "non-human invariant downgraded to pitfall");
     assert.equal(byText.get("Canonical graft invariant")?.kind, "invariant", "canonical type ingested");
     assert.ok(result.leads.length >= 2);
-    assert.ok(Array.isArray(result.checkpoint_hints.files));
-    assert.ok(result.checkpoint_hints.files.length <= 16);
-    assert.ok(result.checkpoint_hints.topics.length <= 12);
-    assert.ok((result.checkpoint_hints.verified_pitfalls as unknown[]).length <= 8);
+    assert.deepEqual(result.signals.paths, ["src/api.ts"]);
+    assert.deepEqual(result.signals.topics, ["api"]);
+    assert.equal("checkpoint_hints" in result, false);
   });
 
   it("keeps an explicit assistant invariant from a human-turn entry (TS cleanAuthority parity)", () => {
-    if (!hasPython()) {
-      console.log("SKIP remember-plugin test: python3 not available");
-      return;
-    }
     const payload = { ...graftPayload("a1", "Assistant-labelled rule", "assistant", ["src/x.ts"]), has_human_turn: true };
     const { status, stdout, stderr } = runPlugin({
       schema_version: 1,
@@ -142,10 +128,6 @@ describe("remember_plugin.py round-trip", () => {
   });
 
   it("skips pi-graft/splice-seed watermarks (no duplicate deltas, provenance kept)", () => {
-    if (!hasPython()) {
-      console.log("SKIP remember-plugin test: python3 not available");
-      return;
-    }
     const real = graftPayload("a1", "Original rule", "human", ["src/api.ts"]);
     const seed = { ...real, coverage_end_id: "f1", has_human_turn: false, producer_model: "pi-graft/splice-seed" };
     const { status, stdout, stderr } = runPlugin({
@@ -166,11 +148,48 @@ describe("remember_plugin.py round-trip", () => {
     assert.equal(row?.cite, "cite-1");
   });
 
+  it("marks a superseded decision and keeps human authority", () => {
+    const base = graftPayload("a1", "Rule", "human", []);
+    const d1 = { ...base, decisions: [{ id: "D1", statement: "Use REST", status: "active", paths: ["src/api.ts"] }] };
+    const d2 = { ...base, coverage_end_id: "a2", has_human_turn: false, decisions: [{ id: "D2", statement: "Use gRPC", status: "active", supersedes: "D1", paths: [] }] };
+    const { status, stdout, stderr } = runPlugin({
+      schema_version: 1,
+      parent_sessions: {},
+      entries: [
+        { session: "s1", entry_id: "c1", timestamp: "2026-12-03T00:00:01Z", order: 1, custom_type: "pi-graft.v1", payload: d1, cite: "cite-1" },
+        { session: "s1", entry_id: "c2", timestamp: "2026-12-03T00:00:02Z", order: 2, custom_type: "pi-graft.v1", payload: d2, cite: "cite-2" },
+      ],
+    });
+    assert.equal(status, 0, `plugin failed: ${stderr}`);
+    const rows = (JSON.parse(stdout) as { tables: { graft_items: { rows: Array<Record<string, unknown>> } } }).tables.graft_items.rows;
+    const d1row = rows.find((r) => r.id === "D1");
+    assert.equal(d1row?.status, "superseded");
+    assert.equal(d1row?.authority, "human");
+    assert.equal(d1row?.cite, "cite-2", "status change re-stamps provenance");
+    assert.equal(rows.find((r) => r.id === "D2")?.authority, "assistant");
+  });
+
+  it("keeps signals.paths repo-relative: in-repo absolute paths relativized, outside/agent-state dropped", () => {
+    const payload = {
+      ...graftPayload("a1", "Rule", "human", []),
+      key_files: [
+        { path: "/repo/src/in.ts", role: "target" },
+        { path: "/home/u/.pi/agent/models.json", role: "reference" },
+        { path: ".agents/notes.md", role: "reference" },
+        { path: "../sibling/x.ts", role: "dependency" },
+      ],
+    };
+    const { status, stdout, stderr } = runPlugin({
+      schema_version: 1,
+      repo: { root: "/repo" },
+      parent_sessions: {},
+      entries: [{ session: "s1", entry_id: "c1", timestamp: "2026-12-03T00:00:01Z", order: 1, custom_type: "pi-graft.v1", payload }],
+    });
+    assert.equal(status, 0, `plugin failed: ${stderr}`);
+    assert.deepEqual((JSON.parse(stdout) as { signals: { paths: string[] } }).signals.paths, ["src/in.ts"]);
+  });
+
   it("rejects wrong protocol versions", () => {
-    if (!hasPython()) {
-      console.log("SKIP remember-plugin test: python3 not available");
-      return;
-    }
     const { status } = runPlugin({ schema_version: 999, entries: [], parent_sessions: {} });
     assert.notEqual(status, 0);
   });

@@ -3,7 +3,7 @@
 <desc id="d">3. The ledger and its merge
 
 Source: src/schema.ts
-Touches: schemas/pi-graft-entry.v1.json, pi-graft.v1, remember_plugin.py
+Touches: schemas/pi-graft-entry.v1.json, pi-graft.v1, src/remember-plugin.ts
 
 What it does. The ledger is what survives a session: topics, decisions (with ids and status), pitfalls, invariants, dead ends, key files, and a rolling state - goal, completed, in progress, open issues, next step. It lives in session entries the model never reads.
 
@@ -68,8 +68,8 @@ svg{--bg:#f6f7f9;--surface:#ffffff;--inset:#f0f2f6;--border:#e5e7eb;--ink:#11182
 <text x="52.0" y="101.0" class="pt-neutral mono" font-size="11.5">schemas/pi-graft-entry.v1.json</text>
 <rect x="280.4" y="86.0" width="97.2" height="23.5" rx="11.75" class="pill-neutral"/>
 <text x="290.4" y="101.0" class="pt-neutral mono" font-size="11.5">pi-graft.v1</text>
-<rect x="385.6" y="86.0" width="146.3" height="23.5" rx="11.75" class="pill-neutral"/>
-<text x="395.6" y="101.0" class="pt-neutral mono" font-size="11.5">remember_plugin.py</text>
+<rect x="385.6" y="86.0" width="174.4" height="23.5" rx="11.75" class="pill-neutral"/>
+<text x="395.6" y="101.0" class="pt-neutral mono" font-size="11.5">src/remember-plugin.ts</text>
 <rect x="42.0" y="125.5" width="257.3" height="395.5" rx="8" class="inset"/>
 <text x="56.0" y="148.5" class="label-accent" font-size="10.5">WHAT IT DOES</text>
 <text x="56.0" y="171.2" class="t m" font-size="13">The ledger is what survives a</text>

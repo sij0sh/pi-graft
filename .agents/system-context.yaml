@@ -24,15 +24,15 @@ retcon-compiler:
   sdks: [retcon]
   reviewed: 2026-12-07
 
-remember-checkpoint-cli:
+remember-context-cli:
   kind: host
-  purpose: Optional external Python remember script queried for static graph impact and verified pitfalls during splice assembly; also consumes remember_plugin.py
+  purpose: Optional external Python remember script; `remember context` ContextPacket v1 queried for goal-ranked files and verified pitfalls during splice assembly; runs src/remember-plugin.ts as its Fact-Plugin
   owner: repo-maintainer
   protocol: subprocess-stdio-json
   failure_mode: fail-open
   blast_radius: Enrichment is omitted on timeout or error while fork still compiles from ledger, git, and tail
-  contract_path: remember_plugin.py
-  reviewed: 2026-12-07
+  contract_path: src/remember-plugin.ts
+  reviewed: 2026-12-09
 
 git-cli:
   kind: host

@@ -10,7 +10,7 @@
 ## Decision
 
 - Ship and execute TypeScript source directly (`tsc --noEmit` for typechecking, `node --experimental-strip-types --test` for tests, no `dist/` build step).
-- Guard lifecycle hooks (`session_start`, `turn_end`, `agent_settled`, `session_shutdown`) and external probes (`loadConfig`, `queryRememberCheckpoint`, `probeGitState`, `isContextStale`) to fail open without throwing unhandled rejections to the Pi host.
+- Guard lifecycle hooks (`session_start`, `turn_end`, `agent_settled`, `session_shutdown`) and external probes (`loadConfig`, `queryRememberContext`, `probeGitState`, `isContextStale`) to fail open without throwing unhandled rejections to the Pi host.
 - Fail closed on splice fork switching (`src/index.ts`) when preconditions, shrinkage, or `message-leaf` staleness checks fail, leaving the active session intact for Pi's native compaction.
 
 ## Consequences

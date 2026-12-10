@@ -44,17 +44,19 @@ npm install pi-graft
 
 ### `remember` Fact-Plugin
 
-`remember_plugin.py` (stdlib only) mirrors `pi-graft.v1` entries into
-`graft_deltas` / `graft_items` tables plus `leads` and `checkpoint_hints`.
+`src/remember-plugin.ts` (Node, no deps) mirrors `pi-graft.v1` entries into
+`graft_deltas` / `graft_items` tables plus `leads` and `signals`
+(`paths`, `topics`). It folds with `src/schema.ts` `mergeGraftFields`, so
+supersession and the human-authority lock match the extension exactly.
 
 Register via any one of:
 
 ```bash
-export REMEMBER_PLUGINS='[{"name":"pi-graft","custom_types":["pi-graft.v1"],"command":["python3","~/.pi/agent/extensions/pi-graft/remember_plugin.py"],"tables":["graft_deltas","graft_items"]}]'
+export REMEMBER_PLUGINS='[{"name":"pi-graft","custom_types":["pi-graft.v1"],"command":["node","--experimental-strip-types","--no-warnings","/abs/path/to/pi-graft/src/remember-plugin.ts"],"tables":["graft_deltas","graft_items"]}]'
 ```
 
 ```bash
-remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v1"],"command":["python3","~/.pi/agent/extensions/pi-graft/remember_plugin.py"]}' query "SELECT * FROM graft_items LIMIT 5"
+remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v1"],"command":["node","--experimental-strip-types","--no-warnings","/abs/path/to/pi-graft/src/remember-plugin.ts"]}' query "SELECT * FROM graft_items LIMIT 5"
 ```
 
 ```json
@@ -63,13 +65,14 @@ remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v1"],"command":[
     {
       "name": "pi-graft",
       "custom_types": ["pi-graft.v1"],
-      "command": ["python3", "~/.pi/agent/extensions/pi-graft/remember_plugin.py"]
+      "command": ["node", "--experimental-strip-types", "--no-warnings", "/abs/path/to/pi-graft/src/remember-plugin.ts"]
     }
   ]
 }
 ```
 
-`schemas/pi-graft-entry.v1.json` is the wire SSOT for both TypeScript and Python.
+`schemas/pi-graft-entry.v1.json` is the wire SSOT; extension and plugin share `src/schema.ts`.
+Node refuses type-stripping under `node_modules/`: point `command` at a checkout, not an npm install path.
 
 > **XDG note:** `remember` today reads plugins from `$REMEMBER_PLUGINS`,
 > `--plugin`, and `settings.json` inside the skill repo. Until the 8-line

@@ -67,7 +67,7 @@ export interface SpliceConfig {
   maxRecoveredTokens: number;
   /** Optional path to a `remember` script for static graph impact + verified pitfalls. */
   rememberScript?: string;
-  /** Bounded `remember checkpoint` budget in ms; failures fall open. */
+  /** Bounded `remember context` budget in ms; failures fall open. */
   rememberTimeoutMs: number;
   defaultProvider: string;
   defaultModel: string;

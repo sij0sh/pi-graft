@@ -4,7 +4,7 @@
 
 ## Prerequisites
 
-- **Runtime:** Node `22.19.0` (pinned in [mise.toml](../mise.toml)) and Python `3.11+` (stdlib-only for [remember_plugin.py](../remember_plugin.py)).
+- **Runtime:** Node `22.19.0` (pinned in [mise.toml](../mise.toml)). No Python: the `remember` Fact-Plugin is [src/remember-plugin.ts](../src/remember-plugin.ts).
 - **`retcon` dependency:** pinned to a git tag in [package.json](../package.json) (`"retcon": "git+ssh://git@github.com/sij0sh/retcon.git#vX.Y.Z"`). `retcon` ships only built `dist/` (gitignored), so npm runs its `prepare` script (`tsc -p tsconfig.build.json`) at install time; no prebuilt artifact is needed. Bump the tag when retcon bumps. Switch to a published `retcon` semver range once the name is available on npm.
 - **Credentials:** See [.agents/credentials.yaml](../.agents/credentials.yaml) for `NPM_TOKEN` (npm publish), `GITHUB_SSH_KEY` (git push/tags), and `PI_AUTH_JSON` (live Pi verification).
 
@@ -19,7 +19,7 @@ mise exec -- npm run eval
 
 `npm run check` runs:
 1. `npm run typecheck` (`tsc --noEmit`)
-2. `npm run lint` (`python3 -m py_compile remember_plugin.py` + `npm run arch` boundary enforcement for INV-GRAFT-002/005/006)
+2. `npm run lint` (`npm run arch` boundary enforcement for INV-GRAFT-002/005/006)
 3. `npm run validate` (closed-schema external context, constraints, and env-var closure check)
 4. `npm test` (`node --experimental-strip-types --no-warnings --test test/*.test.ts`)
 
@@ -42,7 +42,7 @@ Before tagging a public release, verify against a live credentialed Pi session (
    ```bash
    npm pack --dry-run
    ```
-   Confirm only the intended `files` (`src`, `schemas`, `remember_plugin.py`, `README.md`, `package.json`, and license/docs if added) are packed, and that `.env*`, `evals/results/`, and `.agents/` are absent.
+   Confirm only the intended `files` (`src`, `schemas`, `README.md`, `package.json`, and license/docs if added) are packed, and that `.env*`, `evals/results/`, and `.agents/` are absent.
 3. **Publish & tag:**
    ```bash
    npm publish

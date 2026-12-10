@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -128,11 +128,18 @@ describe("fork usage + orient paths", () => {
     assert.ok(out.parentApproxTokens !== undefined && out.parentApproxTokens > 0);
   });
 
-  it("drops binaries and directories from orient paths", () => {
-    assert.equal(isReadableOrientPath("src/a.ts"), true);
-    assert.equal(isReadableOrientPath("out/refined-welded-57137.glb"), false);
-    assert.equal(isReadableOrientPath("img/x.PNG"), false);
-    assert.equal(isReadableOrientPath("src/"), false);
+  it("drops binaries, directories, and missing files from orient paths", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pg-orient-"));
+    mkdirSync(join(dir, "src"));
+    writeFileSync(join(dir, "src/a.ts"), "export const a = 1;\n");
+    writeFileSync(join(dir, "src/blob.dat"), Buffer.from([0x41, 0x00, 0x42]));
+    writeFileSync(join(dir, "x.PNG"), "not really a png");
+    assert.equal(isReadableOrientPath(dir, "src/a.ts"), true);
+    assert.equal(isReadableOrientPath(dir, "x.PNG"), false);
+    assert.equal(isReadableOrientPath(dir, "src/blob.dat"), false);
+    assert.equal(isReadableOrientPath(dir, "src/"), false);
+    assert.equal(isReadableOrientPath(dir, "src"), false);
+    assert.equal(isReadableOrientPath(dir, "gone.ts"), false);
   });
 
   it("parent span starts at the latest compaction's first kept entry", () => {

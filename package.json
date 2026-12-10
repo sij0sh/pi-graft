@@ -1,6 +1,6 @@
 {
   "name": "pi-graft",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "type": "module",
   "description": "Layer-3 session continuity for Pi: cache-warm state extraction plus retcon fork-compaction",
   "keywords": [
@@ -12,7 +12,6 @@
   "files": [
     "src",
     "schemas",
-    "remember_plugin.py",
     "README.md"
   ],
   "pi": {
@@ -27,7 +26,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "arch": "node scripts/check-boundaries.mjs",
-    "lint": "python3 -m py_compile remember_plugin.py && npm run arch",
+    "lint": "npm run arch",
     "validate": "node scripts/check-context.mjs .agents/system-context.yaml .agents/constraints.yaml",
     "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
     "check": "npm run typecheck && npm run lint && npm run validate && npm test",
@@ -39,7 +38,7 @@
     "@earendil-works/pi-coding-agent": "*"
   },
   "dependencies": {
-    "retcon": "git+ssh://git@github.com/sij0sh/retcon.git#v0.1.25"
+    "retcon": "git+ssh://git@github.com/sij0sh/retcon.git#v0.1.27"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "^1.7.0",

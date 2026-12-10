@@ -1,17 +1,16 @@
 import { readFile } from "node:fs/promises";
 import type { CustomEntry, SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
+import { tailRounds, type Msg } from "retcon";
 import {
   activeBranch,
   loadPiLineage,
   parsePiSession,
   stripAbortedTail,
-  tailRounds,
   toolCallPaths,
-  type Msg,
   type PiBranch,
   type PiEntry,
   type PiSessionFs,
-} from "retcon";
+} from "./pi-session.ts";
 import {
   isEntryCustomType,
   isGraftEntryV1,
@@ -22,7 +21,7 @@ import {
 import { readSidecar } from "./sidecar.ts";
 
 /**
- * Pi lifecycle adapter over retcon's session walkers (`loadPiLineage`,
+ * Pi lifecycle adapter over the session walkers in `pi-session.ts` (`loadPiLineage`,
  * `activeBranch`): folds `pi-graft.v1` entries across S1..Sn on the active
  * ancestry only, so an entry on an abandoned `/tree` branch never leaks in.
  * Unabsorbed detached-worker records (`<session>.graft.ndjson`) on the live
