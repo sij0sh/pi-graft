@@ -81,11 +81,21 @@ export function renderCheckpoint(
   );
 
   // 4. Decisions (with why)
+  const successor = new Map(
+    reduced.decisions.filter((d) => d.status === "active" && d.supersedes).map((d) => [d.supersedes!, d.id]),
+  );
   list("Settled decisions", [
     ...reduced.decisions
       .filter((d) => d.status === "active")
       .map((d) => `${d.id}: ${d.statement}${d.why ? ` (why: ${d.why})` : ""}`),
     ...(opts.extraDecisions ?? []),
+    // Retired ids as one-liners: every id the session used stays resolvable.
+    ...reduced.decisions
+      .filter((d) => d.status !== "active")
+      .map((d) => {
+        const by = successor.get(d.id);
+        return `${d.id} (${d.status}${by ? ` by ${by}` : ""}): ${d.statement}`;
+      }),
   ]);
 
   // 5. Dead ends

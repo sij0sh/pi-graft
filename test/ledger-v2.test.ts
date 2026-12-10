@@ -22,6 +22,7 @@ import {
   type GraftEntry,
   isGraftEntry,
   looksTruncatedJson,
+  MAX_DECISIONS,
   mergeGraftFields,
   parseGraftDeltaOutput,
   reduceGraftEntries,
@@ -230,6 +231,41 @@ describe("merge (v2)", () => {
     assert.equal(view.critical_context.length, 1);
     assert.equal(view.pitfalls.length, 0);
   });
+
+  it("selectForFork keeps retired ids (rendered as one-liners), active win the cap", () => {
+    const lineage = [
+      v2({
+        decisions: [
+          { id: "D1", statement: "old plan", status: "superseded", paths: [] },
+          { id: "D2", statement: "dropped idea", status: "rejected", paths: [] },
+          { id: "D4", statement: "new plan", why: "W", status: "active", supersedes: "D1", paths: [] },
+        ],
+      }),
+    ];
+    for (const paths of [[], ["src/x.ts"]]) {
+      const view = selectForFork(lineage, paths);
+      assert.deepEqual(
+        view.decisions.map((d) => d.id),
+        ["D1", "D2", "D4"],
+      );
+      const text = renderCheckpoint(view, "fork", {});
+      assert.match(text, /D4: new plan \(why: W\)/);
+      assert.match(text, /D1 \(superseded by D4\): old plan/);
+      assert.match(text, /D2 \(rejected\): dropped idea/);
+    }
+    const many = Array.from({ length: MAX_DECISIONS }, (_, i) => ({
+      id: `D${i + 10}`,
+      statement: `s${i}`,
+      status: "active" as const,
+      paths: [],
+    }));
+    const full = selectForFork(
+      [v2({ decisions: [{ id: "D1", statement: "old", status: "superseded", paths: [] }, ...many] })],
+      [],
+    );
+    assert.equal(full.decisions.length, MAX_DECISIONS);
+    assert.ok(full.decisions.every((d) => d.status === "active"));
+  });
 });
 
 describe("renderCheckpoint", () => {
@@ -414,6 +450,30 @@ describe("native summary (brief step 1)", () => {
         "- Do not close the active fork (20% threshold).",
         "1. Keep the normalizer.",
         "- See D4 in the ledger; D4 stays mid-line.",
+      ].join("\n"),
+    );
+  });
+
+  it("strips bold-wrapped, heading, en-dash, parenthetical and dotted labels", () => {
+    const text = [
+      "- **D4: Repair the fork**",
+      "### D4: Closing policy",
+      "- D4 – en dash text",
+      "- **D4** (revised): revised text",
+      "- D4. dotted text",
+      "- D4.1 stays",
+      "- see D4 here",
+    ].join("\n");
+    assert.equal(
+      stripDecisionIds(text),
+      [
+        "- **Repair the fork**",
+        "### Closing policy",
+        "- en dash text",
+        "- revised text",
+        "- dotted text",
+        "- D4.1 stays",
+        "- see D4 here",
       ].join("\n"),
     );
   });

@@ -1226,8 +1226,8 @@ export function reduceGraftEntries(entries: readonly AnyGraftEntry[]): ReducedGr
 }
 
 /**
- * Fork view. Only pitfalls are path-scoped (`workingPaths`); active
- * decisions, invariants, dead ends, critical context, verification and
+ * Fork view. Only pitfalls are path-scoped (`workingPaths`); decisions
+ * (active, plus retired ones so every issued id stays visible), invariants, dead ends, critical context, verification and
  * modified files are always kept (count caps, newest first) so decisions
  * about files not currently in play survive the fork.
  *
@@ -1238,7 +1238,10 @@ export function selectForFork(lineageIn: readonly AnyGraftEntry[], workingPaths:
   const lineage = lineageIn.map(upgradeEntry);
   const reduced = reduceGraftEntries(lineage);
   const activeDecisions = reduced.decisions.filter((d) => d.status === "active");
-  if (workingPaths.length === 0) return { ...reduced, decisions: activeDecisions };
+  // Retired ids ride first so the tail cap drops them before any active one.
+  const retiredDecisions = reduced.decisions.filter((d) => d.status !== "active");
+  if (workingPaths.length === 0)
+    return { ...reduced, decisions: [...retiredDecisions, ...activeDecisions].slice(-MAX_DECISIONS) };
   const working = new Set(workingPaths.map((p) => p.trim().replace(/^\.\//, "")));
   const overlaps = (paths: readonly string[]): boolean => paths.some((p) => working.has(p.trim().replace(/^\.\//, "")));
 
@@ -1290,7 +1293,7 @@ export function selectForFork(lineageIn: readonly AnyGraftEntry[], workingPaths:
   return {
     ...reduced,
     // Tail-kept caps (`slice(-N)`): reactivated items go last so they survive.
-    decisions: [...activeDecisions, ...reactivated.decisions].slice(-MAX_DECISIONS),
+    decisions: [...retiredDecisions, ...activeDecisions, ...reactivated.decisions].slice(-MAX_DECISIONS),
     pitfalls: [...scoped(reduced.pitfalls), ...reactivated.pitfalls].slice(-MAX_PITFALLS),
     invariants: [...reduced.invariants, ...reactivated.invariants].slice(0, MAX_INVARIANTS),
     dead_ends: [...reduced.dead_ends, ...reactivated.dead_ends].slice(-MAX_DEAD_ENDS),

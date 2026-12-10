@@ -35,11 +35,15 @@ const FOCUS = (maxTokens: number): string =>
   `currently being edited, every file the session changed, and every test/verification command with its result (e.g. "npm test → 62/62"). ` +
   `Do not number or label decisions (no D1/D2 ids); state each decision with its rationale.`;
 
-const DECISION_LABEL = /^(\s*(?:[-*]|\d+\.)\s+)(?:\*\*)?D\d+(?:\*\*)?(?:\s*\((?:new|updated)\))?(?:\*\*)?\s*[:—-]\s*/gm;
+const DECISION_LABEL =
+  /^(\s*(?:[-*+]|\d+\.|#{1,6})\s+)(\*\*)?D\d+(\*\*)?(?:\s*\([a-z ]{1,20}\))?(\*\*)?\s*[:.—–-]\s+/gm;
 
-/** Strips summarizer-invented decision ids (`- **D4** (new): `): the ledger alone owns D# ids. */
+/** Strips summarizer-invented decision ids (`- **D4** (new): `, `### D4: `): the ledger alone owns D# ids. */
 export function stripDecisionIds(text: string): string {
-  return text.replace(DECISION_LABEL, "$1");
+  // `**D4: text**`: bold opened before the id and not closed in the label → keep it open.
+  return text.replace(DECISION_LABEL, (_m, prefix: string, open?: string, close1?: string, close2?: string) =>
+    open && !close1 && !close2 ? `${prefix}**` : prefix,
+  );
 }
 
 /** Clips at ~4 chars/token on a line boundary. */
