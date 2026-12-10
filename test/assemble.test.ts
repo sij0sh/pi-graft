@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { activeParentTokens, compileSplicedFork, isReadableOrientPath } from "../src/assemble.ts";
+import { activeParentTokens, compileSplicedFork, isReadableOrientPath, resolveOrientPath } from "../src/assemble.ts";
 
 const USAGE = {
   input: 12,
@@ -147,6 +147,90 @@ describe("fork usage + orient paths", () => {
     assert.equal(isReadableOrientPath(dir, "src/"), false);
     assert.equal(isReadableOrientPath(dir, "src"), false);
     assert.equal(isReadableOrientPath(dir, "gone.ts"), false);
+  });
+
+  it("resolveOrientPath normalizes multi-repo prefixes by repo alias and drops other repos", () => {
+    const root = mkdtempSync(join(tmpdir(), "pg-multi-"));
+    const repo = join(root, "repo"); // basename is "repo", like retcon-bench clones
+    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "@scope/retcon" }));
+    writeFileSync(join(repo, ".git/config"), '[remote "origin"]\n\turl = git@github.com:org/retcon-alt.git\n');
+    writeFileSync(join(repo, "src/historic.ts"), "export const h = 1;\n");
+    writeFileSync(join(repo, "src/index.ts"), "export const i = 1;\n");
+
+    assert.equal(resolveOrientPath(repo, "src/historic.ts"), "src/historic.ts");
+    assert.equal(resolveOrientPath(repo, "./src/historic.ts"), "src/historic.ts");
+    assert.equal(resolveOrientPath(repo, "retcon/src/historic.ts"), "src/historic.ts");
+    assert.equal(resolveOrientPath(repo, "retcon-alt/src/historic.ts"), "src/historic.ts");
+    assert.equal(resolveOrientPath(repo, "repo/src/historic.ts"), "src/historic.ts");
+    assert.equal(resolveOrientPath(repo, join(repo, "src/historic.ts")), "src/historic.ts");
+    // Other-repo path must NOT mis-resolve onto this repo's src/index.ts
+    assert.equal(resolveOrientPath(repo, "pi-graft/src/index.ts"), undefined);
+    assert.equal(resolveOrientPath(repo, "/etc/passwd"), undefined);
+    assert.equal(resolveOrientPath(repo, "../outside.ts"), undefined);
+  });
+
+  it("native summary receives trimmed middle messages when maxTailTokens cuts the tail", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pg-trim-ns-"));
+    const sessionFile = join(dir, "live.jsonl");
+    const header = { type: "session", version: 3, id: "live", timestamp: new Date().toISOString(), cwd: dir };
+    const big = "x".repeat(4_000);
+    const branch = [
+      msg("u1", null, "user", [{ type: "text", text: "round 1 early detail" }], { timestamp: 10 }),
+      msg("a1", "u1", "assistant", [{ type: "text", text: `r1 ${big}` }], {
+        timestamp: 20,
+        api: "openai-completions",
+        provider: "commandcode",
+        model: "deepseek/deepseek-v4.1-flash",
+        usage: USAGE,
+        stopReason: "stop",
+      }),
+      msg("u2", "a1", "user", [{ type: "text", text: "round 2 middle detail" }], { timestamp: 30 }),
+      msg("a2", "u2", "assistant", [{ type: "text", text: `r2 ${big}` }], {
+        timestamp: 40,
+        api: "openai-completions",
+        provider: "commandcode",
+        model: "deepseek/deepseek-v4.1-flash",
+        usage: USAGE,
+        stopReason: "stop",
+      }),
+      msg("u3", "a2", "user", [{ type: "text", text: "round 3 final" }], { timestamp: 50 }),
+      msg("a3", "u3", "assistant", [{ type: "text", text: "r3 short" }], {
+        timestamp: 60,
+        api: "openai-completions",
+        provider: "commandcode",
+        model: "deepseek/deepseek-v4.1-flash",
+        usage: USAGE,
+        stopReason: "stop",
+      }),
+    ];
+    writeFileSync(sessionFile, [header, ...branch].map((e) => JSON.stringify(e)).join("\n") + "\n");
+
+    let summarizedCount = 0;
+    const out = await compileSplicedFork({
+      cwd: dir,
+      sessionFile,
+      sessionDir: dir,
+      branch,
+      provider: "commandcode",
+      model: "deepseek/deepseek-v4.1-flash",
+      thinking: "low",
+      tailRounds: 4, // would grab all 6 messages pre-trim
+      maxTailTokens: 200, // trims down to only round 3 (2 messages)
+      nativeSummary: {
+        mode: "always",
+        maxTokens: 500,
+        staleRounds: 8,
+        summarize: async (req) => {
+          summarizedCount = req.messages.length;
+          return { text: "summary of r1+r2", rawChars: 16, clipped: false };
+        },
+      },
+    });
+    assert.equal(out.nativeSummary?.status, "ok");
+    assert.equal(out.tailAppended, 2, "only round 3 survives maxTailTokens");
+    assert.equal(summarizedCount, 4, "rounds 1 and 2 are summarized instead of dropped into a gap");
   });
 
   it("parent span starts at the latest compaction's first kept entry", () => {

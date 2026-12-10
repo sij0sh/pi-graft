@@ -49,13 +49,17 @@ import {
 
 const CORRECTION_SIGNALS =
   /\b(no\b|wrong|incorrect|instead|actually|not that|revert|undo|stop\b|should\b|must\b|never\b|always\b|don't\b|do not\b|prefer)/i;
-const MAX_ENTRY_CHARS = 6_000;
+const MAX_ENTRY_CHARS = 4_000;
+const MAX_TOOL_RESULT_CHARS = 2_000;
 const MAX_TOOL_ARG_CHARS = 600;
 const MAX_PREVIEW_CHARS = 140;
 const MAX_REQUIRED_TURNS = 40;
 const MAX_MANIFEST_TURNS = 160;
 const MAX_SEARCH_HITS = 10;
 const DEFAULT_MAX_ROUNDS = 16;
+const MAX_DYNAMIC_ROUNDS = 32;
+const DEFAULT_MAX_INPUT_TOKENS = 400_000;
+const MAX_INLINE_PREVIOUS_CHARS = 8_000;
 const MAX_RETRY_TOKENS = 16_384;
 
 export interface HistoryEntry {
@@ -96,7 +100,10 @@ function textOfContent(content: unknown): string {
 }
 
 function clip(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max)}… [${text.length - max} chars elided]`;
+  if (text.length <= max) return text;
+  const head = Math.floor(max * 0.6);
+  const tail = max - head;
+  return `${text.slice(0, head)}\n… [${text.length - max} chars elided] …\n${text.slice(-tail)}`;
 }
 
 function describe(entry: PiEntry): { role: string; text: string; isError: boolean } | undefined {
@@ -194,6 +201,8 @@ export class LineageHistory {
       if (t.correction || t.error || t.n >= coverageTurn) rest.push(t.n);
     }
     if (firstUser) required.add(firstUser.n);
+    // Orphaned fork (parent session unavailable on disk): Turn 1's opening brief is the only record of prior facts.
+    if (branches.length === 1 && this.turns[0]?.synthetic) required.add(1);
     for (const n of rest.slice(-(MAX_REQUIRED_TURNS - required.size))) required.add(n);
     this.#required = required;
   }
@@ -236,6 +245,15 @@ export class LineageHistory {
     };
   }
 
+  private formatTurn(t: HistoryTurn): string {
+    return t.entries
+      .map((e) => {
+        const cap = e.role === "toolResult" && !e.isError ? MAX_TOOL_RESULT_CHARS : MAX_ENTRY_CHARS;
+        return `[ref=${e.ref}] ${e.role}${e.synthetic ? " (synthetic)" : ""}:\n${clip(e.text, cap)}`;
+      })
+      .join("\n\n");
+  }
+
   readTurns(startTurn: number, count: number, maxChars: number): Record<string, unknown> {
     const start = Math.max(1, Math.min(Math.trunc(startTurn) || 1, this.turns.length));
     const want = Math.max(1, Math.min(Math.trunc(count) || 1, 25));
@@ -244,15 +262,46 @@ export class LineageHistory {
     let n = start;
     for (; n < start + want && n <= this.turns.length; n += 1) {
       const t = this.turns[n - 1]!;
-      const body = t.entries
-        .map((e) => `[ref=${e.ref}] ${e.role}${e.synthetic ? " (synthetic)" : ""}:\n${clip(e.text, MAX_ENTRY_CHARS)}`)
-        .join("\n\n");
+      const body = this.formatTurn(t);
       if (out.length > 0 && chars + body.length > maxChars) break;
       chars += body.length;
       out.push({ turn: n, session: t.entries[0]!.session, text: body });
       for (const e of t.entries) this.#inspected.add(e.ref);
     }
-    return { turns: out, ...(n <= Math.min(this.turns.length, start + want - 1) ? { nextTurn: n } : {}) };
+    return {
+      turns: out,
+      ...(n <= Math.min(this.turns.length, start + want - 1) ? { nextTurn: n } : {}),
+      remainingRequired: this.missingRequired(),
+    };
+  }
+
+  readTurnsByNumbers(turnNumbers: readonly number[], maxChars: number): Record<string, unknown> {
+    const unique = Array.from(
+      new Set(
+        turnNumbers.map((x) => Math.trunc(x)).filter((n) => Number.isFinite(n) && n >= 1 && n <= this.turns.length),
+      ),
+    )
+      .sort((a, b) => a - b)
+      .slice(0, 25);
+    const out: Array<Record<string, unknown>> = [];
+    const skippedByBudget: number[] = [];
+    let chars = 0;
+    for (const n of unique) {
+      const t = this.turns[n - 1]!;
+      const body = this.formatTurn(t);
+      if (out.length > 0 && chars + body.length > maxChars) {
+        skippedByBudget.push(n);
+        continue;
+      }
+      chars += body.length;
+      out.push({ turn: n, session: t.entries[0]!.session, text: body });
+      for (const e of t.entries) this.#inspected.add(e.ref);
+    }
+    return {
+      turns: out,
+      ...(skippedByBudget.length > 0 ? { skippedByBudget } : {}),
+      remainingRequired: this.missingRequired(),
+    };
   }
 
   search(query: string, limit = MAX_SEARCH_HITS): Record<string, unknown> {
@@ -281,8 +330,26 @@ const READ_TOOLS: Tool[] = [
     parameters: { type: "object", properties: {}, additionalProperties: false },
   },
   {
+    name: "read_turns",
+    description:
+      "Batch-read specific 1-based turn numbers (raw entries with [ref=...] ids). Prefer this to fetch all remaining required turns in one call.",
+    parameters: {
+      type: "object",
+      properties: {
+        turns: {
+          type: "array",
+          items: { type: "integer", minimum: 1 },
+          minItems: 1,
+          maxItems: 25,
+        },
+      },
+      required: ["turns"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "read_turn_range",
-    description: "Read whole turns (raw entries with [ref=...] ids) starting at a 1-based turn number.",
+    description: "Read contiguous whole turns (raw entries with [ref=...] ids) starting at a 1-based turn number.",
     parameters: {
       type: "object",
       properties: { start_turn: { type: "integer", minimum: 1 }, count: { type: "integer", minimum: 1, maximum: 25 } },
@@ -327,8 +394,8 @@ Read the session with the read tools (raw entries, oldest session first), then c
 
 ${CHECKPOINT_SHAPE}
 
-${checkpointRules("the [ref=...] ids shown in read_turn_range / search results (tool call ids also work)")}
-9. Before submitting, read every turn the manifest marks "required" (first user turn, corrections, errors, everything since the previous checkpoint). Turns marked "synthetic" are a prior fork's generated brief: prefer the original entries they summarize.`;
+${checkpointRules("the [ref=...] ids shown in read_turns / read_turn_range / search results (tool call ids also work)")}
+9. Before submitting, read every required turn. Batch reads with read_turns (passing all remaining required turn numbers at once) so you finish in as few rounds as possible. Never re-read a turn you already inspected or that was elided. Turns marked "synthetic" are a prior fork's generated brief: prefer original entries when available.`;
 
 export interface BuilderInput {
   cwd: string;
@@ -343,6 +410,8 @@ export interface BuilderInput {
   maxTokens: number;
   maxLineageDepth?: number;
   maxRounds?: number;
+  /** Cumulative input token cap (input + cacheRead + cacheWrite) before failing to fallback. */
+  maxInputTokens?: number;
   signal?: AbortSignal;
   gitRunner?: GitRunner;
   fs?: PiSessionFs;
@@ -385,6 +454,11 @@ function toolResult(call: ToolCall, text: string, isError: boolean): Message {
   } as Message;
 }
 
+function totalInputTokens(usage: ExtractUsage | undefined): number {
+  if (!usage) return 0;
+  return usage.input + usage.cacheRead + usage.cacheWrite;
+}
+
 export async function runCheckpointBuilder(input: BuilderInput): Promise<BuilderResult> {
   const branches = loadPiLineage(input.sessionFile, { maxDepth: input.maxLineageDepth ?? 16, ...(input.fs ?? {}) });
   const history = new LineageHistory(branches, {
@@ -394,14 +468,20 @@ export async function runCheckpointBuilder(input: BuilderInput): Promise<Builder
   if (!history.found) return { status: "failed", error: "coverage end not on disk branch" };
 
   const previous = input.previous ? semanticOf(input.previous.data) : undefined;
-  const pageChars = Math.max(16_000, Math.min(120_000, (input.model.contextWindow || 128_000) * 0.6));
-  const budgetChars = Math.max(60_000, (input.model.contextWindow || 128_000) * 2.4);
+  const previousJson = previous ? previousStateJson(previous) : undefined;
+  const pageChars = Math.max(16_000, Math.min(48_000, (input.model.contextWindow || 128_000) * 0.4));
+  const budgetChars = Math.min(160_000, Math.max(60_000, (input.model.contextWindow || 128_000) * 1.2));
   const tools = [...READ_TOOLS, SUBMIT_TOOL];
+  const prevNote = previousJson
+    ? previousJson.length <= MAX_INLINE_PREVIOUS_CHARS
+      ? `Previous checkpoint (emit ONLY the delta):\n${previousJson}`
+      : "A previous checkpoint exists (call get_previous_checkpoint): emit only the delta."
+    : "No previous checkpoint: everything is new.";
   const messages: Message[] = [
     userText(
-      `Build the checkpoint. Lineage: ${history.sessions.length} session(s), ${history.turns.length} turns. ` +
-        `${previous ? "A previous checkpoint exists (get_previous_checkpoint): emit only the delta." : "No previous checkpoint: everything is new."} ` +
-        `Required turns: ${history.requiredTurns().join(", ") || "(none)"}.`,
+      `Build the checkpoint. Repo root (cwd): ${input.cwd}. Lineage: ${history.sessions.length} session(s), ${history.turns.length} turns.\n` +
+        `Required turns: ${history.requiredTurns().join(", ") || "(none)"}. Call read_turns with these numbers directly.\n` +
+        prevNote,
     ),
   ];
   const baseOptions: ModelsSimpleStreamOptions = {
@@ -418,7 +498,9 @@ export async function runCheckpointBuilder(input: BuilderInput): Promise<Builder
   let truncated = false;
   let textOnly = 0;
   const reads: Message[] = [];
-  const maxRounds = input.maxRounds ?? DEFAULT_MAX_ROUNDS;
+  const maxRounds =
+    input.maxRounds ?? Math.min(MAX_DYNAMIC_ROUNDS, Math.max(DEFAULT_MAX_ROUNDS, history.requiredTurns().length + 8));
+  const maxInputTokens = input.maxInputTokens ?? DEFAULT_MAX_INPUT_TOKENS;
   const gitPromise = probeGitState(input.cwd, input.gitRunner);
 
   for (let round = 0; round < maxRounds; round += 1) {
@@ -519,6 +601,9 @@ export async function runCheckpointBuilder(input: BuilderInput): Promise<Builder
         case "session_manifest":
           result = history.manifest();
           break;
+        case "read_turns":
+          result = history.readTurnsByNumbers(Array.isArray(args.turns) ? (args.turns as number[]) : [], pageChars);
+          break;
         case "read_turn_range":
           result = history.readTurns(Number(args.start_turn), Number(args.count), pageChars);
           break;
@@ -526,7 +611,7 @@ export async function runCheckpointBuilder(input: BuilderInput): Promise<Builder
           result = history.search(String(args.query ?? ""), Number(args.limit) || undefined);
           break;
         case "get_previous_checkpoint":
-          result = previous ? JSON.parse(previousStateJson(previous)) : { none: true };
+          result = previousJson ? JSON.parse(previousJson) : { none: true };
           break;
         default:
           messages.push(toolResult(call, `unknown tool ${call.name}`, true));
@@ -535,6 +620,16 @@ export async function runCheckpointBuilder(input: BuilderInput): Promise<Builder
       const msg = toolResult(call, JSON.stringify(result), false);
       messages.push(msg);
       reads.push(msg);
+    }
+    if (totalInputTokens(usage) >= maxInputTokens) {
+      return {
+        status: "failed",
+        usage,
+        rounds: round + 1,
+        stopReason,
+        truncated,
+        error: `builder exceeded input token budget (${totalInputTokens(usage)} >= ${maxInputTokens})`,
+      };
     }
     elideOldReads(messages, reads, budgetChars);
   }
@@ -579,7 +674,9 @@ function elideOldReads(messages: Message[], reads: Message[], budgetChars: numbe
   while (total > budgetChars && reads.length > 1) {
     const oldest = reads.shift()! as { content: Array<{ type: "text"; text: string }> };
     const before = sizeOf(oldest as Message);
-    oldest.content = [{ type: "text", text: "[elided: re-read if needed]" }];
+    oldest.content = [
+      { type: "text", text: "[already inspected and elided — do NOT re-read; rely on notes already extracted]" },
+    ];
     total -= before - sizeOf(oldest as Message);
   }
 }

@@ -100,7 +100,7 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "workerBuilder": true
   },
   "brief": {
-    "nativeSummary": "fallback",
+    "nativeSummary": "always",
     "nativeSummaryMaxTokens": 2000
   },
   "splice": {
@@ -130,11 +130,12 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
 - Extraction always uses the **session** model/thinking (cache key). No
   extraction model override.
 - `brief.nativeSummary`: Pi's native compaction summary of the parent span
-  (minus the spliced tail) goes into fork Turn 1 under `Earlier context:`.
-  `"fallback"` (default) = only when the ledger is empty, invalid or stale
-  (`> compactMaxUncoveredRounds` uncovered rounds); `"always"` = every fork;
-  `"off"`. Summary failure: brief goes out without it; empty ledger + no
-  summary: no fork. Env `PI_GRAFT_NATIVE_SUMMARY` overrides (bench arms).
+  (minus only the post-trim surviving spliced tail) goes into fork Turn 1 under
+  `Earlier context:`. `"always"` (default) = every fork; `"fallback"` = only
+  when the ledger is empty, legacy (v1-upgraded), or stale
+  (`> compactMaxUncoveredRounds` uncovered rounds); `"off"`. Summary failure:
+  brief goes out without it; empty ledger + no summary: no fork. Env
+  `PI_GRAFT_NATIVE_SUMMARY` overrides (bench arms).
 - `extract.workerBuilder`: detached record worker runs the builder agent
   (falls back to the one-shot JSON extraction on failure).
 - `compactTakeover: "ledger"`: `session_before_compact` returns a ledger

@@ -73,7 +73,7 @@ export function checkpointRules(refNoun: string): string {
 4. Record WHY: causes of bugs/incidents, rationale and thresholds behind decisions, exact ids and numbers go in "why" / "critical_context". Record every file changed in "modified_files" and every test/build/lint run with its result in "verification".
 5. Refs are ${refNoun}. Cite them only when you are sure: an unknown ref drops the whole item. "verified" requires a ref to the tool result that shows it; otherwise use "unverified".
 6. Do NOT record transient typos or generic tool errors as pitfalls; only non-obvious root causes or constraints.
-7. Keep every string concise and factual. Never invent file paths, commands, numbers or outcomes not present in the session.
+7. Keep every string concise and factual. Never invent file paths, commands, numbers or outcomes not present in the session. All file paths must be relative to the session's repo root (e.g. "src/foo.ts"), never prefixed with the repo directory name.
 8. "recover_hints" is OPTIONAL: include it only when the current work returns to something handled much earlier in this session that is no longer visible in detail (files, subsystems, earlier conclusions). Omit it otherwise.`;
 }
 

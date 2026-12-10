@@ -13,14 +13,15 @@ no schema slot for why/causes/changed files/verification; `selectForFork`
 path-filtered decisions; fork-of-fork summarized the prior brief; two
 renderers diverged; detached record worker failed 14/14 (replies cut at 4096
 output tokens with `stop`, so the `length` retry never fired).
-Handoff: `.agents/artifacts/ledgerv2.md`.
+Handoff: `.agents/artifacts/brief-checkpoint-handoff-2026-12-10.md`.
 
 ## Decision
 
-1. **Native-summary fallback** (`brief.nativeSummary`, default `fallback`):
-   Pi's summarizer over the parent span (minus spliced tail) → Turn 1
-   `Earlier context:` when the ledger is empty/invalid/stale; `always` for
-   bench arms. Capped (`nativeSummaryMaxTokens` 2000). Fails closed.
+1. **Native-summary fallback** (`brief.nativeSummary`, default `always`;
+   `fallback` and `off` supported): Pi's summarizer over the parent span (minus
+   only the post-trim surviving spliced tail) → Turn 1 `Earlier context:`.
+   In `fallback` mode, runs when the ledger is empty, legacy (v1-upgraded), or
+   stale. Capped (`nativeSummaryMaxTokens` 2000). Fails closed.
 2. **Schema `pi-graft.v2`** (`schemas/pi-graft-entry.v2.json`): `why`,
    `evidence_refs`, `critical_context`, `modified_files`, `verification`,
    `continuation`. v1 read + upgraded in memory. Code rules: unknown ref →

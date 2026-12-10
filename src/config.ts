@@ -117,7 +117,7 @@ export interface BriefConfig {
 }
 
 export function defaultBriefConfig(): BriefConfig {
-  return { nativeSummary: "fallback", nativeSummaryMaxTokens: 2_000 };
+  return { nativeSummary: "always", nativeSummaryMaxTokens: 2_000 };
 }
 
 export interface GraftConfig {

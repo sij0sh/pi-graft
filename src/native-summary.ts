@@ -1,5 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { generateSummaryWithUsage, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { isEntryCustomType, isSeedEntry, toGraftEntry } from "./schema.ts";
 
 /**
  * Pi native compaction summary for the fork brief (`Earlier context:`).
@@ -29,9 +30,9 @@ export interface NativeSummaryResult {
 export type NativeSummarizer = (req: NativeSummaryRequest) => Promise<NativeSummaryResult>;
 
 const FOCUS = (maxTokens: number): string =>
-  `Keep the whole summary under ~${maxTokens} tokens. Preserve exactly, with their specifics: causes of bugs/incidents ` +
-  `(ids, counts), rationale and thresholds behind decisions, decisions about files not currently being edited, ` +
-  `every file the session changed, and every test/verification command with its result (e.g. "npm test → 62/62").`;
+  `Keep the whole summary under ~${maxTokens} tokens. Preserve the opening brief, goals, constraints, and all specifics: ` +
+  `causes of bugs/incidents (ids, counts), rationale and numeric thresholds behind decisions, decisions about files not ` +
+  `currently being edited, every file the session changed, and every test/verification command with its result (e.g. "npm test → 62/62").`;
 
 /** Clips at ~4 chars/token on a line boundary. */
 export function clipSummary(text: string, maxTokens: number): NativeSummaryResult {
@@ -74,10 +75,106 @@ export function createNativeSummarizer(deps: NativeSummarizerDeps): NativeSummar
   };
 }
 
+type TailMessageKey = { role?: unknown; timestamp?: unknown; toolCallId?: unknown; content?: unknown };
+
+function assistantFingerprint(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined;
+  const parts: string[] = [];
+  for (const b of content as Array<Record<string, unknown>>) {
+    if (b?.type === "text" && typeof b.text === "string" && b.text) parts.push(`t:${b.text}`);
+    else if (b?.type === "toolCall" && typeof b.id === "string") parts.push(`c:${b.id}`);
+  }
+  return parts.length > 0 ? parts.join("|") : undefined;
+}
+
+function sameTailMessage(a: TailMessageKey, b: TailMessageKey): boolean {
+  if (a.role !== b.role) return false;
+  if (a.role === "toolResult" && (a.toolCallId !== undefined || b.toolCallId !== undefined)) {
+    return a.toolCallId === b.toolCallId;
+  }
+  if (a.timestamp === undefined || a.timestamp !== b.timestamp) return false;
+  // Distinguish retcon's synthetic bridgeUser from a real user turn even when timestamps collide.
+  if (a.role === "user" && a.content !== undefined && b.content !== undefined) {
+    return JSON.stringify(a.content) === JSON.stringify(b.content);
+  }
+  // Distinguish retcon's synthetic closing assistant turn and different steps when timestamps collide.
+  if (a.role === "assistant") {
+    const fa = assistantFingerprint(a.content);
+    const fb = assistantFingerprint(b.content);
+    if (fa !== undefined && fb !== undefined) return fa === fb;
+  }
+  return true;
+}
+
+/**
+ * How many trailing messages of `rawTail` actually survived `retcon.prepareTail`.
+ * Walks backwards from the end of `rawTail` to find the earliest real message
+ * present in `preparedTail` (ignoring synthetic bridge/closing turns), so the
+ * native summary covers everything trimmed away with zero gap.
+ */
+export function survivingTailDropCount(
+  rawTail: readonly TailMessageKey[],
+  preparedTail: readonly TailMessageKey[],
+): number {
+  if (rawTail.length === 0 || preparedTail.length === 0) return 0;
+  let cursor = rawTail.length - 1;
+  let earliest = -1;
+  for (let j = preparedTail.length - 1; j >= 0 && cursor >= 0; j -= 1) {
+    const kept = preparedTail[j]!;
+    for (let i = cursor; i >= 0; i -= 1) {
+      if (sameTailMessage(rawTail[i]!, kept)) {
+        earliest = i;
+        cursor = i - 1;
+        break;
+      }
+    }
+  }
+  if (earliest >= 0) return rawTail.length - earliest;
+  return Math.min(rawTail.length, preparedTail.length);
+}
+
+function messageRole(msg: unknown): string | undefined {
+  return msg && typeof msg === "object" && typeof (msg as { role?: unknown }).role === "string"
+    ? (msg as { role: string }).role
+    : undefined;
+}
+
+function messageText(msg: unknown): string {
+  if (!msg || typeof msg !== "object") return "";
+  const content = (msg as { content?: unknown }).content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter(
+      (b): b is { type: "text"; text: string } =>
+        Boolean(b) &&
+        typeof b === "object" &&
+        (b as { type?: unknown }).type === "text" &&
+        typeof (b as { text?: unknown }).text === "string",
+    )
+    .map((b) => b.text)
+    .join("\n");
+}
+
+function hasSeedEntry(entries: readonly SessionEntry[]): boolean {
+  for (const e of entries) {
+    if (e.type !== "custom") continue;
+    const custom = e as { customType?: unknown; data?: unknown };
+    if (typeof custom.customType !== "string" || !isEntryCustomType(custom.customType)) continue;
+    const data = toGraftEntry(custom.data);
+    if (data && isSeedEntry(data)) return true;
+  }
+  return false;
+}
+
 /**
  * Input span for the summary: message entries after the latest compaction
  * (its summary rides as `previousSummary`), minus the last `dropTail`
  * messages that the fork replays verbatim.
+ *
+ * On a forked session without a subsequent compaction, Turn 1's opening brief
+ * is promoted into `previousSummary` (activating Pi's update-summary prompt)
+ * and retcon's synthetic orientation reads before the next user turn are skipped.
  */
 export function nativeSummaryInput(
   branch: readonly SessionEntry[],
@@ -94,10 +191,27 @@ export function nativeSummaryInput(
     if (typeof c.summary === "string" && c.summary.trim()) previousSummary = c.summary;
     break;
   }
-  const msgs = branch
-    .slice(start)
-    .filter((e) => e.type === "message")
-    .map((e) => (e as { message: unknown }).message);
+  const slice = branch.slice(start);
+  const msgs = slice.filter((e) => e.type === "message").map((e) => (e as { message: unknown }).message);
+
+  if (!previousSummary && hasSeedEntry(slice) && msgs.length > 0 && messageRole(msgs[0]) === "user") {
+    const openingBrief = messageText(msgs[0]).trim();
+    let nextUserIdx = -1;
+    for (let i = 1; i < msgs.length; i += 1) {
+      if (messageRole(msgs[i]) === "user") {
+        nextUserIdx = i;
+        break;
+      }
+    }
+    if (openingBrief && nextUserIdx > 0) {
+      const liveMsgs = msgs.slice(nextUserIdx);
+      const kept = dropTail > 0 ? liveMsgs.slice(0, Math.max(0, liveMsgs.length - dropTail)) : liveMsgs;
+      if (kept.length > 0) {
+        return { messages: kept as SummaryMessages, previousSummary: openingBrief };
+      }
+    }
+  }
+
   const kept = dropTail > 0 ? msgs.slice(0, Math.max(0, msgs.length - dropTail)) : msgs;
   return { messages: kept as SummaryMessages, ...(previousSummary ? { previousSummary } : {}) };
 }

@@ -9,7 +9,7 @@ import { nativeSummaryReason } from "../src/assemble.ts";
 import { LineageHistory, runCheckpointBuilder } from "../src/builder.ts";
 import { defaultConfig, loadConfig } from "../src/config.ts";
 import { isTruncatedReply } from "../src/extract.ts";
-import { clipSummary, nativeSummaryInput } from "../src/native-summary.ts";
+import { clipSummary, nativeSummaryInput, survivingTailDropCount } from "../src/native-summary.ts";
 import { loadPiLineage } from "../src/pi-session.ts";
 import { renderCheckpoint } from "../src/render.ts";
 import {
@@ -282,12 +282,38 @@ describe("renderCheckpoint", () => {
 
 describe("native summary (brief step 1)", () => {
   it("reason by mode and ledger state", () => {
-    const fresh = { entries: 2, empty: false, uncoveredRounds: 1 };
+    const fresh = { entries: 2, empty: false, uncoveredRounds: 1, hasLegacyEntry: false };
     assert.equal(nativeSummaryReason("off", { entries: 0, empty: true, uncoveredRounds: 0 }, 8), undefined);
     assert.equal(nativeSummaryReason("fallback", fresh, 8), undefined);
     assert.equal(nativeSummaryReason("fallback", { ...fresh, entries: 0 }, 8), "empty_ledger");
+    assert.equal(nativeSummaryReason("fallback", { ...fresh, hasLegacyEntry: true }, 8), "legacy_ledger");
     assert.equal(nativeSummaryReason("fallback", { ...fresh, uncoveredRounds: 9 }, 8), "stale_ledger");
     assert.equal(nativeSummaryReason("always", fresh, 8), "always");
+  });
+
+  it("survivingTailDropCount drops only post-trim real messages, ignoring bridge/closing synthetics", () => {
+    const raw = [
+      { role: "user", timestamp: 1, content: [{ type: "text", text: "turn 1" }] },
+      { role: "assistant", timestamp: 2, content: [{ type: "text", text: "step 1" }] },
+      { role: "toolResult", toolCallId: "c1", timestamp: 3, content: [{ type: "text", text: "res 1" }] },
+      { role: "assistant", timestamp: 4, content: [{ type: "text", text: "step 2" }] },
+      { role: "toolResult", toolCallId: "c2", timestamp: 5, content: [{ type: "text", text: "res 2" }] },
+      { role: "assistant", timestamp: 6, content: [{ type: "text", text: "done" }] },
+    ];
+    assert.equal(survivingTailDropCount(raw, []), 0);
+    // Single-round overflow: bridgeUser shares timestamp 4 with step 2, followed by step 2..done
+    const trimmed = [
+      { role: "user", timestamp: 4, content: [{ type: "text", text: "[Earlier in this turn: turn 1]" }] },
+      { role: "assistant", timestamp: 4, content: [{ type: "text", text: "step 2" }] },
+      { role: "toolResult", toolCallId: "c2", timestamp: 5, content: [{ type: "text", text: "res 2" }] },
+      { role: "assistant", timestamp: 6, content: [{ type: "text", text: "done" }] },
+      { role: "assistant", timestamp: 7, content: [{ type: "text", text: "Continuing." }] },
+    ];
+    assert.equal(survivingTailDropCount(raw, trimmed), 3);
+    // Duplicate-timestamp fixture: bridgeUser still does not false-match real user turn 1
+    const sameTsRaw = raw.map((m) => ({ ...m, timestamp: 1 }));
+    const sameTsTrimmed = trimmed.map((m) => ({ ...m, timestamp: 1 }));
+    assert.equal(survivingTailDropCount(sameTsRaw, sameTsTrimmed), 3);
   });
 
   it("input starts after the latest compaction and drops the verbatim tail", () => {
@@ -307,6 +333,60 @@ describe("native summary (brief step 1)", () => {
     assert.deepEqual(
       (out.messages as Array<{ content: string }>).map((x) => x.content),
       ["a0", "u1", "a1"],
+    );
+  });
+
+  it("promotes a forked session's opening brief to previousSummary and skips synthetic orientation reads", () => {
+    const m = (id: string, role: string, content: unknown) =>
+      ({ type: "message", id, message: { role, content } }) as unknown as SessionEntry;
+    const seed = {
+      type: "custom",
+      id: "seed1",
+      customType: ENTRY_CUSTOM_TYPE,
+      data: v2({ coverage_end_id: "a_tail", producer_model: "pi-graft/splice-seed", has_human_turn: false }),
+    } as unknown as SessionEntry;
+    const branch = [
+      m("u0", "user", [{ type: "text", text: "Opening brief: 20% shutdown threshold unsafe" }]),
+      m("a_orient", "assistant", [{ type: "text", text: "reading files" }]),
+      m("t_orient", "toolResult", [{ type: "text", text: "huge file contents" }]),
+      m("a_close", "assistant", [{ type: "text", text: "Context refreshed from session lineage." }]),
+      m("u_tail", "user", "spliced tail question"),
+      m("a_tail", "assistant", "spliced tail answer"),
+      seed,
+      m("u_live1", "user", "live turn 1"),
+      m("a_live1", "assistant", "live answer 1"),
+      m("u_live2", "user", "surviving tail"),
+      m("a_live2", "assistant", "surviving answer"),
+    ];
+    const out = nativeSummaryInput(branch, 2);
+    assert.equal(out.previousSummary, "Opening brief: 20% shutdown threshold unsafe");
+    assert.deepEqual(
+      (out.messages as Array<{ content: unknown }>).map((x) => x.content),
+      ["spliced tail question", "spliced tail answer", "live turn 1", "live answer 1"],
+    );
+
+    // If dropTail covers all post-prefix messages, fall back instead of emitting empty messages
+    const allDropped = nativeSummaryInput(branch, 6);
+    assert.equal(allDropped.previousSummary, undefined);
+    assert.equal(allDropped.messages.length, 4);
+
+    // A later compaction still wins over the fork opening brief
+    const compacted = [
+      ...branch,
+      {
+        type: "compaction",
+        id: "c2",
+        summary: "COMPACT_SUMMARY",
+        firstKeptEntryId: "u_live1",
+      } as unknown as SessionEntry,
+      m("u_live3", "user", "after compact"),
+      m("a_live3", "assistant", "after compact answer"),
+    ];
+    const outCompacted = nativeSummaryInput(compacted, 2);
+    assert.equal(outCompacted.previousSummary, "COMPACT_SUMMARY");
+    assert.deepEqual(
+      (outCompacted.messages as Array<{ content: unknown }>).map((x) => x.content),
+      ["live turn 1", "live answer 1", "surviving tail", "surviving answer"],
     );
   });
 
@@ -341,16 +421,16 @@ describe("truncation detection", () => {
 
 describe("config: brief", () => {
   it("defaults and env override", async () => {
-    assert.deepEqual(defaultConfig().brief, { nativeSummary: "fallback", nativeSummaryMaxTokens: 2000 });
+    assert.deepEqual(defaultConfig().brief, { nativeSummary: "always", nativeSummaryMaxTokens: 2000 });
     assert.equal(defaultConfig().splice.compactTakeover, "ledger");
     assert.equal(defaultConfig().extract.workerBuilder, true);
-    process.env.PI_GRAFT_NATIVE_SUMMARY = "always";
+    process.env.PI_GRAFT_NATIVE_SUMMARY = "fallback";
     try {
       const cfg = await loadConfig({
         cwd: mkdtempSync(join(tmpdir(), "pg-cfg-")),
         isProjectTrusted: () => false,
       } as never);
-      assert.equal(cfg.brief.nativeSummary, "always");
+      assert.equal(cfg.brief.nativeSummary, "fallback");
     } finally {
       delete process.env.PI_GRAFT_NATIVE_SUMMARY;
     }
@@ -586,6 +666,89 @@ describe("builder agent", () => {
       ],
     );
     assert.deepEqual(out.refs, { rejected: 0, downgraded: 1 });
+  });
+
+  it("orphaned fork (missing parentSession) requires Turn 1 opening brief, and read_turns batches + clips head/tail", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pg-orphan-"));
+    const longTestLog = `${"ok line\n".repeat(400)}FINAL SUMMARY: 62/62 pass`;
+    const file = writeSession(
+      dir,
+      "orphan.jsonl",
+      chain("o", [
+        ["ou1", { role: "user", content: text("Opening brief: keep normalizer, 20% threshold unsafe") }],
+        ["oa1", { role: "assistant", content: text("Context refreshed."), stopReason: "stop" }],
+      ]).concat([
+        {
+          type: "custom",
+          id: "seed",
+          parentId: "oa1",
+          timestamp: "2026-12-10T00:01:00Z",
+          customType: ENTRY_CUSTOM_TYPE,
+          data: v2({ coverage_end_id: "oa1", producer_model: "pi-graft/splice-seed", has_human_turn: false }),
+        },
+        {
+          type: "message",
+          id: "ou2",
+          parentId: "seed",
+          timestamp: "2026-12-10T00:02:00Z",
+          message: { role: "user", content: text("Run tests") },
+        },
+        {
+          type: "message",
+          id: "ot2",
+          parentId: "ou2",
+          timestamp: "2026-12-10T00:03:00Z",
+          message: {
+            role: "toolResult",
+            toolCallId: "c_test",
+            toolName: "bash",
+            content: text(longTestLog),
+            isError: false,
+          },
+        },
+      ]),
+      join(dir, "missing-parent.jsonl"),
+    );
+    const h = new LineageHistory(loadPiLineage(file), { coverageStartId: "oa1", coverageEndId: "ot2" });
+    assert.deepEqual(h.requiredTurns(), [1, 2]);
+    const res = h.readTurnsByNumbers([1, 2], 40_000) as {
+      turns: Array<{ turn: number; text: string }>;
+      remainingRequired: number[];
+    };
+    assert.deepEqual(
+      res.turns.map((t) => t.turn),
+      [1, 2],
+    );
+    assert.deepEqual(res.remainingRequired, []);
+    assert.match(res.turns[1]!.text, /FINAL SUMMARY: 62\/62 pass/, "tail of long toolResult preserved");
+    assert.match(res.turns[1]!.text, /chars elided/);
+  });
+
+  it("builder enforces input token budget cap and supports read_turns", async () => {
+    const { file } = lineageFixture();
+    const out = await runCheckpointBuilder({
+      cwd: "/repo",
+      sessionFile: file,
+      model: { provider: "p", id: "m", contextWindow: 100_000, maxTokens: 8192, reasoning: false } as never,
+      completion: {
+        async complete() {
+          return {
+            role: "assistant",
+            content: [{ type: "toolCall", id: "r1", name: "read_turns", arguments: { turns: [1, 3] } }],
+            stopReason: "toolUse",
+            usage: { input: 500, output: 10, cacheRead: 600, cacheWrite: 0 },
+          } as unknown as AssistantMessage;
+        },
+      } as never,
+      coverageStartId: "ca1",
+      coverageEndId: "ca3",
+      hasHumanTurn: true,
+      maxTokens: 6144,
+      maxInputTokens: 1_000,
+      gitRunner: async () => "",
+    });
+    assert.equal(out.status, "failed");
+    assert.match(out.error ?? "", /input token budget/);
   });
 
   it("fails (for the one-shot fallback) when the coverage end is not on disk", async () => {

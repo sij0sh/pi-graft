@@ -34,18 +34,27 @@ export type LineageFs = PiSessionFs;
 
 export interface StoredLineageEntry extends StoredGraftEntry {
   sourceFile: string | null;
+  /** True when the entry on disk/branch was schema v1 and upgraded in memory. */
+  upgradedFromV1?: boolean;
 }
 
 function isOwnEntry(entry: { type: string; customType?: unknown }): boolean {
   return entry.type === "custom" && isEntryCustomType(entry.customType as string);
 }
 
-function graftEntryOf(entry: PiEntry | SessionEntry): StoredGraftEntry | undefined {
+function graftEntryOf(entry: PiEntry | SessionEntry): (StoredGraftEntry & { upgradedFromV1?: boolean }) | undefined {
   if (entry.type !== "custom") return undefined;
   const custom = entry as CustomEntry;
   if (!isEntryCustomType(custom.customType)) return undefined;
+  const rawVersion = (custom.data as { schema_version?: unknown } | null | undefined)?.schema_version;
   const data = toGraftEntry(custom.data);
-  return data ? { entryId: custom.id, timestamp: custom.timestamp, data } : undefined;
+  if (!data) return undefined;
+  return {
+    entryId: custom.id,
+    timestamp: custom.timestamp,
+    data,
+    ...(rawVersion === 1 ? { upgradedFromV1: true } : {}),
+  };
 }
 
 function collectEntries(
@@ -66,6 +75,8 @@ export interface LineageEntries {
   entries: StoredLineageEntry[];
   lastCoverageEndId: string | null;
   uncoveredRounds: number;
+  /** True when the active reduction span (from latest seed onward) contains a v1-upgraded entry. */
+  hasLegacyEntry: boolean;
   /** Parsed active branches S1..Sn as read from disk (reuse instead of re-parsing). */
   branches: PiBranch[];
 }
@@ -103,6 +114,15 @@ export function loadLineageEntries(
 
   const lastCoverageEndId = entries.length > 0 ? entries[entries.length - 1]!.data.coverage_end_id : null;
   const uncovered = entriesAfterId(liveBranch, lastCoverageEndId).filter((e) => !isOwnEntry(e as never));
+  let seedIdx = -1;
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    if (isSeedEntry(entries[i]!.data)) {
+      seedIdx = i;
+      break;
+    }
+  }
+  const activeEntries = seedIdx >= 0 ? entries.slice(seedIdx) : entries;
+  const hasLegacyEntry = activeEntries.some((e) => e.upgradedFromV1 === true);
   return {
     lineageFiles: [
       ...ancestors.map((a) => a.file),
@@ -111,6 +131,7 @@ export function loadLineageEntries(
     entries,
     lastCoverageEndId,
     uncoveredRounds: countCompletedRounds(uncovered),
+    hasLegacyEntry,
     branches: lineage,
   };
 }
