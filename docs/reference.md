@@ -207,7 +207,8 @@ One reduced checkpoint, two consumers: fork Turn 1 and the
   toolResult ref, else `unverified`. Decision ids stable across the lineage
   (a reused id for a new statement gets a fresh id).
 - Fork selection path-filters nothing: all items kept (count caps). Pitfalls
-  touching working paths win the cap over off-scope ones.
+  touching working paths, global ones and threshold/limit ones win the cap
+  over off-scope ones.
 - v1 entries read and upgraded in memory; nothing rewrites session files.
 
 ## Detached worker

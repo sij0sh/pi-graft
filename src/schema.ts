@@ -1236,6 +1236,9 @@ export function reduceGraftEntries(entries: readonly AnyGraftEntry[]): ReducedGr
  * Path-anchored reactivation: walk full S1..Sn lineage and recover items
  * evicted by MAX_* caps whenever `workingPaths` touches one of their paths.
  */
+/** Pitfall statements about a numeric threshold/limit (e.g. "20% splice threshold"). */
+const THRESHOLD_PITFALL = /\d\s*%|\b(threshold|limit)s?\b/i;
+
 export function selectForFork(lineageIn: readonly AnyGraftEntry[], workingPaths: readonly string[]): ReducedGraft {
   const lineage = lineageIn.map(upgradeEntry);
   const reduced = reduceGraftEntries(lineage);
@@ -1289,8 +1292,10 @@ export function selectForFork(lineageIn: readonly AnyGraftEntry[], workingPaths:
     }
   }
   // Pitfalls: all kept; off-scope ride first so the tail cap drops them
-  // before in-scope (empty paths count as in scope) or reactivated ones.
-  const inScope = (p: LedgerPitfall): boolean => p.paths.length === 0 || overlaps(p.paths);
+  // before in-scope (empty paths and threshold/limit pitfalls count as in
+  // scope: they constrain the session, not the file they cite) or reactivated ones.
+  const inScope = (p: LedgerPitfall): boolean =>
+    p.paths.length === 0 || overlaps(p.paths) || THRESHOLD_PITFALL.test(p.statement);
   return {
     ...reduced,
     // Tail-kept caps (`slice(-N)`): reactivated items go last so they survive.

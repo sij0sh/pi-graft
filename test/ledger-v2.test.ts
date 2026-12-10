@@ -241,6 +241,24 @@ describe("merge (v2)", () => {
     assert.ok(view.pitfalls.some((p) => p.statement === "20% shutdown threshold"));
   });
 
+  it("selectForFork: off-scope threshold pitfalls rank with in-scope", () => {
+    // Reactivated in-scope pitfall pushes the view past the cap; the
+    // threshold pitfall (off-scope path) must survive, plain off-scope drops.
+    const th = { statement: "Closing above the 20% splice threshold creates another fork", paths: ["src/config.ts"] };
+    const cur = Array.from({ length: MAX_PITFALLS - 2 }, (_, i) => ({
+      statement: `cur ${i}`,
+      paths: ["src/current.ts"],
+    }));
+    const lineage = [
+      v2({ pitfalls: [{ statement: "old cur", paths: ["src/current.ts"] }] }),
+      v2({ pitfalls: [th, { statement: "off", paths: ["src/other.ts"] }, ...cur] }),
+    ];
+    const view = selectForFork(lineage, ["src/current.ts"]);
+    assert.ok(view.pitfalls.some((p) => p.statement === "old cur"));
+    assert.ok(view.pitfalls.some((p) => p.statement === th.statement));
+    assert.ok(!view.pitfalls.some((p) => p.statement === "off"));
+  });
+
   it("selectForFork keeps retired ids (rendered as one-liners), active win the cap", () => {
     const lineage = [
       v2({
