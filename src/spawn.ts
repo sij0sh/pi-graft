@@ -93,9 +93,13 @@ export function appendJobLog(fileName: string, event: Record<string, unknown>): 
   try {
     const dir = jobsDir();
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    appendFileSync(join(dir, fileName), `${JSON.stringify({ ts: new Date().toISOString(), pid: process.pid, ...event })}\n`, {
-      mode: 0o600,
-    });
+    appendFileSync(
+      join(dir, fileName),
+      `${JSON.stringify({ ts: new Date().toISOString(), pid: process.pid, ...event })}\n`,
+      {
+        mode: 0o600,
+      },
+    );
   } catch {
     // best-effort
   }

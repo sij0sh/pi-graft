@@ -3,19 +3,19 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { buildLedgerCompaction, handleBeforeCompact } from "../src/compact.ts";
-import { buildGoalBlock, renderLedgerSummary } from "../src/render.ts";
+import { type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { seedFork } from "../src/assemble.ts";
-import { uncoveredWindow } from "../src/lineage.ts";
+import { buildLedgerCompaction, handleBeforeCompact } from "../src/compact.ts";
 import { defaultConfig } from "../src/config.ts";
+import { uncoveredWindow } from "../src/lineage.ts";
+import { buildGoalBlock, renderLedgerSummary } from "../src/render.ts";
 import {
   ENTRY_CUSTOM_TYPE,
-  SEED_PRODUCER,
   findLatestEntry,
-  reduceGraftEntries,
   type GraftEntry,
   type GraftEntryV1,
+  reduceGraftEntries,
+  SEED_PRODUCER,
 } from "../src/schema.ts";
 
 function msg(id: string, role: string, ts = "2026-12-03T10:00:00Z"): SessionEntry {
@@ -55,10 +55,21 @@ function data(overrides: Partial<GraftEntryV1> = {}): GraftEntryV1 {
 }
 
 function graft(id: string, d: GraftEntryV1, ts = "2026-12-03T10:00:01Z"): SessionEntry {
-  return { type: "custom", id, parentId: null, timestamp: ts, customType: ENTRY_CUSTOM_TYPE, data: d } as unknown as SessionEntry;
+  return {
+    type: "custom",
+    id,
+    parentId: null,
+    timestamp: ts,
+    customType: ENTRY_CUSTOM_TYPE,
+    data: d,
+  } as unknown as SessionEntry;
 }
 
-function event(branchEntries: SessionEntry[], reason: "manual" | "threshold" | "overflow" = "threshold", customInstructions?: string) {
+function event(
+  branchEntries: SessionEntry[],
+  reason: "manual" | "threshold" | "overflow" = "threshold",
+  customInstructions?: string,
+) {
   return {
     type: "session_before_compact" as const,
     reason,
@@ -87,7 +98,16 @@ describe("session_before_compact ledger takeover", () => {
     assert.equal(res.compaction.firstKeptEntryId, "keep-me");
     assert.equal(res.compaction.tokensBefore, 150_000);
     const s = res.compaction.summary;
-    for (const needle of ["ship feature", "bug #12 unresolved", "D1: use sqlite", "never touch prod", "regex parser", "run tests", "focus on db", "Edited: src/a.ts"]) {
+    for (const needle of [
+      "ship feature",
+      "bug #12 unresolved",
+      "D1: use sqlite",
+      "never touch prod",
+      "regex parser",
+      "run tests",
+      "focus on db",
+      "Edited: src/a.ts",
+    ]) {
       assert.ok(s.includes(needle), `summary missing ${needle}`);
     }
     assert.equal((res.compaction.details as { producer: string }).producer, "pi-graft");
@@ -124,10 +144,21 @@ describe("session_before_compact ledger takeover", () => {
   });
 
   it("ledger delta window tolerates a native CompactionEntry on the branch", () => {
-    const compaction = { type: "compaction", id: "c1", parentId: null, timestamp: "2026-12-03T10:00:02Z", summary: "s", firstKeptEntryId: "a1", tokensBefore: 1 } as unknown as SessionEntry;
+    const compaction = {
+      type: "compaction",
+      id: "c1",
+      parentId: null,
+      timestamp: "2026-12-03T10:00:02Z",
+      summary: "s",
+      firstKeptEntryId: "a1",
+      tokensBefore: 1,
+    } as unknown as SessionEntry;
     const branch = [msg("u1", "user"), msg("a1", "assistant"), graft("g1", data()), compaction, msg("u2", "user")];
     const win = uncoveredWindow(branch, findLatestEntry(branch));
-    assert.deepEqual(win.entries.map((e) => e.id), ["c1", "u2"]);
+    assert.deepEqual(
+      win.entries.map((e) => e.id),
+      ["c1", "u2"],
+    );
   });
 });
 
@@ -153,7 +184,12 @@ describe("fork seeding", () => {
     const dir = mkdtempSync(join(tmpdir(), "pg-seed-"));
     const sm = SessionManager.create("/repo", dir);
     sm.appendMessage({ role: "user", content: [{ type: "text", text: "synthetic turn 1" }], timestamp: 1 } as never);
-    sm.appendMessage({ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2, stopReason: "stop" } as never);
+    sm.appendMessage({
+      role: "assistant",
+      content: [{ type: "text", text: "ok" }],
+      timestamp: 2,
+      stopReason: "stop",
+    } as never);
     const file = sm.getSessionFile()!;
     const reduced = reduceGraftEntries([data({ recover_hints: { paths: ["src/old.ts"], topics: [], queries: [] } })]);
     assert.ok(reduced.recover_hints);
@@ -177,10 +213,22 @@ describe("fork seeding", () => {
       has_human_turn: true,
       invariants: [{ statement: "asst-inv", paths: [], authority: "assistant" }],
     });
-    const seed = { ...reduceGraftEntries([parent]), schema_version: 2, coverage_start_id: null, coverage_end_id: "f1", has_human_turn: false, git_head: null, dirty_files: [], producer_model: SEED_PRODUCER } as GraftEntry;
+    const seed = {
+      ...reduceGraftEntries([parent]),
+      schema_version: 2,
+      coverage_start_id: null,
+      coverage_end_id: "f1",
+      has_human_turn: false,
+      git_head: null,
+      dirty_files: [],
+      producer_model: SEED_PRODUCER,
+    } as GraftEntry;
     const once = reduceGraftEntries([parent]);
     const twice = reduceGraftEntries([parent, seed]);
     assert.deepEqual(twice, once);
-    assert.equal(twice.pitfalls.some((p) => p.statement === "asst-inv"), false);
+    assert.equal(
+      twice.pitfalls.some((p) => p.statement === "asst-inv"),
+      false,
+    );
   });
 });

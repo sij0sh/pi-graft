@@ -66,7 +66,8 @@ export function loadPiBranch(file: string, opts: { leafId?: string } & PiSession
   }
   const { header, entries } = parsePiSession(text);
   const branch = activeBranch(entries, opts.leafId);
-  const parent = typeof header?.parentSession === "string" && header.parentSession.trim() ? header.parentSession.trim() : null;
+  const parent =
+    typeof header?.parentSession === "string" && header.parentSession.trim() ? header.parentSession.trim() : null;
   return { file, header, parentSession: parent, entries: branch, leafId: branch.at(-1)?.id ?? null };
 }
 

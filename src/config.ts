@@ -1,14 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  CONFIG_DIR_NAME,
-  getAgentDir,
-  type ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import { CONFIG_DIR_NAME, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 
 /** Must cover reasoning_content + the JSON delta (DeepSeek truncated mid-object at 2_048). */
 export const DEFAULT_MAX_TOKENS = 6_144;
-
 
 export interface ModelPair {
   provider: string;
@@ -134,7 +129,12 @@ export interface GraftConfig {
 }
 
 export function defaultConfig(): GraftConfig {
-  return { extract: defaultExtractConfig(), splice: defaultSpliceConfig(), brief: defaultBriefConfig(), deprecations: [] };
+  return {
+    extract: defaultExtractConfig(),
+    splice: defaultSpliceConfig(),
+    brief: defaultBriefConfig(),
+    deprecations: [],
+  };
 }
 
 function parsePositiveInt(value: unknown, label: string): number {
@@ -176,11 +176,7 @@ function parseBool(value: unknown, label: string): boolean {
   return value;
 }
 
-function mergeExtractConfig(
-  base: ExtractConfig,
-  raw: Record<string, unknown>,
-  sourceLabel: string,
-): ExtractConfig {
+function mergeExtractConfig(base: ExtractConfig, raw: Record<string, unknown>, sourceLabel: string): ExtractConfig {
   const next: ExtractConfig = { ...base };
   const allowed = new Set([
     "enabled",
@@ -205,11 +201,13 @@ function mergeExtractConfig(
       `${sourceLabel}.midSessionThresholdPercent`,
     );
   }
-  if (raw.minNewRounds !== undefined) next.minNewRounds = parsePositiveInt(raw.minNewRounds, `${sourceLabel}.minNewRounds`);
+  if (raw.minNewRounds !== undefined)
+    next.minNewRounds = parsePositiveInt(raw.minNewRounds, `${sourceLabel}.minNewRounds`);
   if (raw.notifyOnExtract !== undefined) {
     next.notifyOnExtract = parseBool(raw.notifyOnExtract, `${sourceLabel}.notifyOnExtract`);
   }
-  if (raw.workerBuilder !== undefined) next.workerBuilder = parseBool(raw.workerBuilder, `${sourceLabel}.workerBuilder`);
+  if (raw.workerBuilder !== undefined)
+    next.workerBuilder = parseBool(raw.workerBuilder, `${sourceLabel}.workerBuilder`);
   return next;
 }
 
@@ -299,10 +297,7 @@ function mergeSpliceConfig(
     next.shrinkageRatio = parseRatio(raw.shrinkageRatio, `${sourceLabel}.shrinkageRatio`);
   }
   if (raw.suppressedBypassTokens !== undefined) {
-    next.suppressedBypassTokens = parsePositiveInt(
-      raw.suppressedBypassTokens,
-      `${sourceLabel}.suppressedBypassTokens`,
-    );
+    next.suppressedBypassTokens = parsePositiveInt(raw.suppressedBypassTokens, `${sourceLabel}.suppressedBypassTokens`);
   }
   if (raw.idleTailRounds !== undefined) {
     next.idleTailRounds = parsePositiveInt(raw.idleTailRounds, `${sourceLabel}.idleTailRounds`);
@@ -387,16 +382,20 @@ function applyExtractEnvOverrides(
   env: NodeJS.ProcessEnv = process.env,
 ): ExtractConfig {
   const next: ExtractConfig = { ...config };
-  const enabledEnv = env.PI_GRAFT_EXTRACT_ENABLED?.trim().toLowerCase()
-    ?? env.PI_GRAFT_LEDGER_ENABLED?.trim().toLowerCase()
-    ?? env.PI_REEL_LEDGER_ENABLED?.trim().toLowerCase()
-    ?? env.PI_LEDGER_ENABLED?.trim().toLowerCase();
+  const enabledEnv =
+    env.PI_GRAFT_EXTRACT_ENABLED?.trim().toLowerCase() ??
+    env.PI_GRAFT_LEDGER_ENABLED?.trim().toLowerCase() ??
+    env.PI_REEL_LEDGER_ENABLED?.trim().toLowerCase() ??
+    env.PI_LEDGER_ENABLED?.trim().toLowerCase();
   if (enabledEnv === "0" || enabledEnv === "false") next.enabled = false;
   else if (enabledEnv === "1" || enabledEnv === "true") next.enabled = true;
   for (const name of [
-    "PI_GRAFT_LEDGER_PROVIDER", "PI_GRAFT_LEDGER_MODEL",
-    "PI_REEL_LEDGER_PROVIDER", "PI_REEL_LEDGER_MODEL",
-    "PI_LEDGER_PROVIDER", "PI_LEDGER_MODEL",
+    "PI_GRAFT_LEDGER_PROVIDER",
+    "PI_GRAFT_LEDGER_MODEL",
+    "PI_REEL_LEDGER_PROVIDER",
+    "PI_REEL_LEDGER_MODEL",
+    "PI_LEDGER_PROVIDER",
+    "PI_LEDGER_MODEL",
   ]) {
     if (env[name]?.trim()) deprecations.push(`${name} is ignored (extraction runs on the session model)`);
   }
@@ -405,8 +404,8 @@ function applyExtractEnvOverrides(
 
 function applySpliceEnvOverrides(config: SpliceConfig, env: NodeJS.ProcessEnv = process.env): SpliceConfig {
   const next: SpliceConfig = { ...config };
-  const enabledEnv = env.PI_GRAFT_SPLICE_ENABLED?.trim().toLowerCase()
-    ?? env.PI_REEL_SPLICE_ENABLED?.trim().toLowerCase();
+  const enabledEnv =
+    env.PI_GRAFT_SPLICE_ENABLED?.trim().toLowerCase() ?? env.PI_REEL_SPLICE_ENABLED?.trim().toLowerCase();
   if (enabledEnv === "0" || enabledEnv === "false") next.enabled = false;
   else if (enabledEnv === "1" || enabledEnv === "true") next.enabled = true;
   return next;
@@ -450,7 +449,10 @@ function applyConfigRaw(
   let next = config;
   if (raw.ledger !== undefined) {
     if (!isRecord(raw.ledger)) throw new Error(`${sourcePath}.ledger must be an object`);
-    next = { ...next, extract: mergeLegacyLedgerConfig(next.extract, raw.ledger, `${sourcePath}.ledger`, deprecations) };
+    next = {
+      ...next,
+      extract: mergeLegacyLedgerConfig(next.extract, raw.ledger, `${sourcePath}.ledger`, deprecations),
+    };
   }
   if (raw.extract !== undefined) {
     if (!isRecord(raw.extract)) throw new Error(`${sourcePath}.extract must be an object`);
@@ -485,9 +487,7 @@ async function readConfigWithLegacyFallback(
   return { raw: legacy, sourcePath: legacy !== undefined ? legacyPath : primaryPath };
 }
 
-export async function loadConfig(
-  ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">,
-): Promise<GraftConfig> {
+export async function loadConfig(ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">): Promise<GraftConfig> {
   let config = defaultConfig();
   const globalPaths = {
     primary: join(getAgentDir(), "pi-graft.json"),

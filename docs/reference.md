@@ -20,6 +20,7 @@ One pipeline, one extension: **extract → record → compile → switch**.
 **Prior-slice recovery.** A checkpoint may carry `recover_hints` (paths,
 topics, queries) when work returns to an earlier slice (a span between
 compactions/forks across the `parentSession` lineage). The next fork then:
+
 - re-reads matching files **live** (never replays old tool results);
 - adds tool-free conclusions plus recorded decisions/dead ends from the top
   1-2 matching slices to the Turn-4 primer as unverified hypotheses
@@ -171,13 +172,13 @@ absent; `/reel` aliases `/graft`.
 
 ## Triggers
 
-| Event | Action |
-| --- | --- |
-| `agent_settled` | ≥ `splice.idleThresholdPercent` → splice; else ≥ `extract.idleThresholdPercent` + `minNewRounds` → record-only (detached worker) |
-| `turn_end` | ≥ `splice.midSessionThresholdPercent` → stop run, splice, resume; else ≥ `extract.midSessionThresholdPercent` → record-only once per 10% band (detached worker) |
-| `session_shutdown` | freeze job → detached worker: record + write-only fork for `pi --continue`; Pi exits immediately |
-| `session_before_compact` | refresh (non-overflow) + ledger summary |
-| `context_with_system` | observe only: snapshot of the transcript as sent (prefix anchor) + cache-TTL stamp |
+| Event                    | Action                                                                                                                                                          |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent_settled`          | ≥ `splice.idleThresholdPercent` → splice; else ≥ `extract.idleThresholdPercent` + `minNewRounds` → record-only (detached worker)                                |
+| `turn_end`               | ≥ `splice.midSessionThresholdPercent` → stop run, splice, resume; else ≥ `extract.midSessionThresholdPercent` → record-only once per 10% band (detached worker) |
+| `session_shutdown`       | freeze job → detached worker: record + write-only fork for `pi --continue`; Pi exits immediately                                                                |
+| `session_before_compact` | refresh (non-overflow) + ledger summary                                                                                                                         |
+| `context_with_system`    | observe only: snapshot of the transcript as sent (prefix anchor) + cache-TTL stamp                                                                              |
 
 Guards: no extraction while a tool call is unresolved, no headroom
 (`tokens + prompt + maxTokens ≥ window`), or nothing new. Forks get a

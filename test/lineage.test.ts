@@ -2,25 +2,17 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
-  ENTRY_CUSTOM_TYPE,
-  SEED_PRODUCER,
-} from "../src/schema.ts";
-import {
   endsMidTask,
-  runTookOver,
   extractTailMessages,
   findLatestParentEntry,
   hasUnresolvedToolCalls,
   loadLineageEntries,
+  runTookOver,
   uncoveredWindow,
 } from "../src/lineage.ts";
+import { ENTRY_CUSTOM_TYPE, SEED_PRODUCER } from "../src/schema.ts";
 
-function msg(
-  id: string,
-  parentId: string | null,
-  role: string,
-  text = "t",
-): SessionEntry {
+function msg(id: string, parentId: string | null, role: string, text = "t"): SessionEntry {
   return {
     type: "message",
     id,
@@ -34,12 +26,7 @@ function msg(
   } as unknown as SessionEntry;
 }
 
-function custom(
-  id: string,
-  parentId: string | null,
-  customType: string,
-  data: unknown,
-): SessionEntry {
+function custom(id: string, parentId: string | null, customType: string, data: unknown): SessionEntry {
   return {
     type: "custom",
     id,
@@ -77,15 +64,30 @@ describe("active-branch walk excludes abandoned /tree branches", () => {
       { type: "session", id: "p", timestamp: "t", cwd: "/x" },
       { type: "message", id: "u1", parentId: null, timestamp: "t", message: { role: "user", content: "start" } },
       { type: "message", id: "a1", parentId: "u1", timestamp: "t", message: { role: "assistant", content: [] } },
-      { type: "custom", id: "c-main", parentId: "a1", timestamp: "2026-12-03T00:00:01Z", customType: ENTRY_CUSTOM_TYPE, data: graftData("a1") },
-      { type: "custom", id: "c-tree", parentId: "u1", timestamp: "2026-12-03T00:00:02Z", customType: ENTRY_CUSTOM_TYPE, data: graftData("u1") },
+      {
+        type: "custom",
+        id: "c-main",
+        parentId: "a1",
+        timestamp: "2026-12-03T00:00:01Z",
+        customType: ENTRY_CUSTOM_TYPE,
+        data: graftData("a1"),
+      },
+      {
+        type: "custom",
+        id: "c-tree",
+        parentId: "u1",
+        timestamp: "2026-12-03T00:00:02Z",
+        customType: ENTRY_CUSTOM_TYPE,
+        data: graftData("u1"),
+      },
       { type: "message", id: "u2", parentId: "c-main", timestamp: "t", message: { role: "user", content: "continue" } },
       { type: "message", id: "a2", parentId: "u2", timestamp: "t", message: { role: "assistant", content: [] } },
-    ].map((l) => JSON.stringify(l)).join("\n");
-    const found = await findLatestParentEntry(
-      { parentSession: "/s/p.jsonl" } as never,
-      { readText: async () => lines },
-    );
+    ]
+      .map((l) => JSON.stringify(l))
+      .join("\n");
+    const found = await findLatestParentEntry({ parentSession: "/s/p.jsonl" } as never, {
+      readText: async () => lines,
+    });
     assert.equal(found?.entryId, "c-main");
   });
 });
@@ -101,7 +103,10 @@ describe("uncoveredWindow", () => {
     ];
     const latest = { entryId: "c1", timestamp: "t", data: graftData("a1") as never };
     const win = uncoveredWindow(branch, latest);
-    assert.deepEqual(win.entries.map((e) => e.id), ["u2", "a2"]);
+    assert.deepEqual(
+      win.entries.map((e) => e.id),
+      ["u2", "a2"],
+    );
     assert.equal(win.coverageStartId, "a1");
     assert.equal(win.coverageEndId, "a2");
     assert.equal(win.rounds, 1);
@@ -115,19 +120,44 @@ describe("S1..Sn inheritance via loadLineageEntries", () => {
   it("walks header.parentSession oldest-first and counts uncovered rounds", () => {
     const s1line = [
       JSON.stringify({ type: "session", id: "s1", timestamp: "t", cwd: "/x", parentSession: null }),
-      JSON.stringify({ type: "message", id: "u1", parentId: null, timestamp: "t", message: { role: "user", content: [{ type: "text", text: "hi" }] } }),
-      JSON.stringify({ type: "message", id: "a1", parentId: "u1", timestamp: "t", message: { role: "assistant", content: [{ type: "text", text: "yo" }] } }),
-      JSON.stringify({ type: "custom", id: "c1", parentId: "a1", timestamp: "2026-12-03T00:00:01Z", customType: ENTRY_CUSTOM_TYPE, data: graftData("a1") }),
+      JSON.stringify({
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "t",
+        message: { role: "user", content: [{ type: "text", text: "hi" }] },
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "t",
+        message: { role: "assistant", content: [{ type: "text", text: "yo" }] },
+      }),
+      JSON.stringify({
+        type: "custom",
+        id: "c1",
+        parentId: "a1",
+        timestamp: "2026-12-03T00:00:01Z",
+        customType: ENTRY_CUSTOM_TYPE,
+        data: graftData("a1"),
+      }),
     ].join("\n");
     const s2line = [
       JSON.stringify({ type: "session", id: "s2", timestamp: "t", cwd: "/x", parentSession: "/s/s1.jsonl" }),
-      JSON.stringify({ type: "message", id: "u2", parentId: null, timestamp: "t", message: { role: "user", content: [{ type: "text", text: "next" }] } }),
+      JSON.stringify({
+        type: "message",
+        id: "u2",
+        parentId: null,
+        timestamp: "t",
+        message: { role: "user", content: [{ type: "text", text: "next" }] },
+      }),
     ].join("\n");
-    const files = new Map([["/s/s1.jsonl", s1line], ["/s/s2.jsonl", s2line]]);
-    const liveBranch: SessionEntry[] = [
-      msg("u9", null, "user", "live"),
-      msg("a9", "u9", "assistant", "live-done"),
-    ];
+    const files = new Map([
+      ["/s/s1.jsonl", s1line],
+      ["/s/s2.jsonl", s2line],
+    ]);
+    const liveBranch: SessionEntry[] = [msg("u9", null, "user", "live"), msg("a9", "u9", "assistant", "live-done")];
     const out = loadLineageEntries("/s/s2.jsonl", liveBranch, {
       maxLineageDepth: 16,
       existsSync: (p) => files.has(p),
@@ -167,7 +197,10 @@ describe("tail extraction", () => {
       msg("a2", "u2", "assistant", "done"),
     ];
     const last = extractTailMessages(entries, 1);
-    assert.deepEqual(last.messages.map((m) => m.role), ["user", "assistant"]);
+    assert.deepEqual(
+      last.messages.map((m) => m.role),
+      ["user", "assistant"],
+    );
     assert.deepEqual(last.touchedPaths, []);
     const both = extractTailMessages(entries, 2);
     assert.equal(both.messages.length, 5);
@@ -182,7 +215,12 @@ describe("tail extraction drops an aborted live-edge reply", () => {
       ...(msg("a2", "u2", "assistant", "partial") as object),
       message: { role: "assistant", content: [{ type: "text", text: "partial" }], stopReason: "aborted", timestamp: 1 },
     } as unknown as SessionEntry;
-    const branch = [msg("u1", null, "user", "1"), msg("a1", "u1", "assistant", "2"), msg("u2", "a1", "user", "3"), aborted];
+    const branch = [
+      msg("u1", null, "user", "1"),
+      msg("a1", "u1", "assistant", "2"),
+      msg("u2", "a1", "user", "3"),
+      aborted,
+    ];
     const tail = extractTailMessages(branch, 4);
     assert.equal(tail.messages.length, 3);
     assert.ok(!tail.messages.some((m) => m.stopReason === "aborted"));
@@ -200,18 +238,37 @@ describe("tail extraction skips the splice-seed synthetic prefix", () => {
       msg("a1", "u1", "assistant", "real reply"),
     ];
     const tail = extractTailMessages(branch, 4);
-    assert.deepEqual(tail.messages.map((m) => (m.content as Array<{ text: string }>)[0]!.text), ["real ask", "real reply"]);
+    assert.deepEqual(
+      tail.messages.map((m) => (m.content as Array<{ text: string }>)[0]!.text),
+      ["real ask", "real reply"],
+    );
   });
 });
 
 describe("abort bookkeeping", () => {
   const m = (id: string, role: string, stopReason?: string) =>
-    ({ type: "message", id, parentId: null, timestamp: "t", message: { role, content: [], ...(stopReason ? { stopReason } : {}) } }) as unknown as SessionEntry;
-  const custom = { type: "custom", id: "c", parentId: null, timestamp: "t", customType: "x", data: {} } as unknown as SessionEntry;
+    ({
+      type: "message",
+      id,
+      parentId: null,
+      timestamp: "t",
+      message: { role, content: [], ...(stopReason ? { stopReason } : {}) },
+    }) as unknown as SessionEntry;
+  const custom = {
+    type: "custom",
+    id: "c",
+    parentId: null,
+    timestamp: "t",
+    customType: "x",
+    data: {},
+  } as unknown as SessionEntry;
 
   it("runTookOver: only the aborted turn (plus non-messages) after the abort point is ours", () => {
     assert.equal(runTookOver([m("a", "assistant", "toolUse"), m("b", "assistant", "aborted"), custom], "a"), false);
-    assert.equal(runTookOver([m("a", "assistant"), m("b", "assistant", "aborted"), m("c", "assistant", "stop")], "a"), true);
+    assert.equal(
+      runTookOver([m("a", "assistant"), m("b", "assistant", "aborted"), m("c", "assistant", "stop")], "a"),
+      true,
+    );
     assert.equal(runTookOver([m("a", "assistant"), m("u", "user")], "a"), true);
     assert.equal(runTookOver([m("a", "assistant")], "missing"), true);
   });

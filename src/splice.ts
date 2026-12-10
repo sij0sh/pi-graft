@@ -1,16 +1,12 @@
-import { dirname } from "node:path";
 import { rmSync } from "node:fs";
-import type {
-  ExtensionAPI,
-  ExtensionCommandContext,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import { dirname } from "node:path";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { compileSplicedFork } from "./assemble.ts";
 import type { AutoTrigger, RecordOutcome, RecordReason } from "./commands.ts";
-import { defaultBriefConfig, type BriefConfig, type ModelPair, type SpliceConfig } from "./config.ts";
-import type { NativeSummarizer } from "./native-summary.ts";
+import { type BriefConfig, defaultBriefConfig, type ModelPair, type SpliceConfig } from "./config.ts";
 import { checkPreconditions, nextSuppressionFloor, passesAlignedShrinkage, type TriggerKind } from "./guards.ts";
 import { endsMidTask, hasUnresolvedToolCalls, lastMessageEntryId, loadLineageEntries, runTookOver } from "./lineage.ts";
+import type { NativeSummarizer } from "./native-summary.ts";
 import { isEmptyReduced, reduceGraftEntries } from "./schema.ts";
 import { appendJobLog, type WorkerSpliceJob } from "./spawn.ts";
 import {
@@ -140,7 +136,14 @@ export function createSpliceRunner(env: SpliceEnv) {
     config: SpliceConfig,
     extra: Record<string, unknown> = {},
   ): boolean => {
-    log({ sessionId: sessionIdOf(ctx), trigger, outcome: ok ? "forked" : "failed", reason, tokens: currentTokens, ...extra });
+    log({
+      sessionId: sessionIdOf(ctx),
+      trigger,
+      outcome: ok ? "forked" : "failed",
+      reason,
+      tokens: currentTokens,
+      ...extra,
+    });
     if (ok) {
       state.consecutiveAutoFailures = 0;
       state.autoFailureNotified = false;
@@ -320,7 +323,8 @@ export function createSpliceRunner(env: SpliceEnv) {
       const loaded = loadLineageEntries(paths.file, freshBranch, {
         maxLineageDepth: config.maxLineageDepth,
       });
-      const ledgerEmpty = loaded.entries.length === 0 || isEmptyReduced(reduceGraftEntries(loaded.entries.map((e) => e.data)));
+      const ledgerEmpty =
+        loaded.entries.length === 0 || isEmptyReduced(reduceGraftEntries(loaded.entries.map((e) => e.data)));
       // Empty ledger: only a native summary can carry the context over.
       if (trigger !== "manual" && ledgerEmpty && !summarize) return done(false, "empty_ledger");
       const anchorMessageId = lastMessageEntryId(freshBranch);
@@ -356,7 +360,11 @@ export function createSpliceRunner(env: SpliceEnv) {
         return done(false, "empty_ledger", ns);
       }
       if (result.nativeSummary?.status === "failed" && trigger === "manual") {
-        notify(ctx, `pi-graft: native summary failed (${result.nativeSummary.error}); brief uses the ledger only`, "warning");
+        notify(
+          ctx,
+          `pi-graft: native summary failed (${result.nativeSummary.error}); brief uses the ledger only`,
+          "warning",
+        );
       }
 
       if (opts.dry) {
@@ -375,13 +383,19 @@ export function createSpliceRunner(env: SpliceEnv) {
         notify(ctx, "pi-graft: tail overflow — forked without verbatim tail to preserve shrinkage", "warning");
       }
       if (trigger !== "manual" && currentTokens !== null) {
-        if (!passesAlignedShrinkage(currentTokens, result.parentApproxTokens, result.approxTokens, config.shrinkageRatio)) {
+        if (
+          !passesAlignedShrinkage(currentTokens, result.parentApproxTokens, result.approxTokens, config.shrinkageRatio)
+        ) {
           rmSync(result.fork, { force: true });
           if (!state.shrinkageNotified) {
             state.shrinkageNotified = true;
             notify(ctx, NO_SHRINKAGE_NOTICE, "warning");
           }
-          return done(false, "no_shrinkage", { parentApproxTokens: result.parentApproxTokens, approxTokens: result.approxTokens, ...ns });
+          return done(false, "no_shrinkage", {
+            parentApproxTokens: result.parentApproxTokens,
+            approxTokens: result.approxTokens,
+            ...ns,
+          });
         }
       }
       // Shutdown: leave the fork on disk for the next `pi --continue`.
@@ -402,7 +416,9 @@ export function createSpliceRunner(env: SpliceEnv) {
         return done(false, "switch_failed");
       }
       const before = currentTokens !== null ? `${currentTokens}` : "?";
-      const recovered = result.recoveredSlices?.length ? `, recovered ${result.recoveredSlices.length} prior slice(s)` : "";
+      const recovered = result.recoveredSlices?.length
+        ? `, recovered ${result.recoveredSlices.length} prior slice(s)`
+        : "";
       notify(ctx, `pi-splice: forked (${trigger}) ${before} -> ~${result.approxTokens} tok${recovered}`, "info");
       return done(true, "forked", { approxTokens: result.approxTokens, ...ns });
     } catch (error) {

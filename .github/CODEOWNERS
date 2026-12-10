@@ -1,0 +1,8 @@
+# Protect guardrail, runtime, linter, boundary, and CI configurations.
+/mise.toml @sij0sh
+/mise.lock @sij0sh
+/biome.json @sij0sh
+/knip.json @sij0sh
+/scripts/check-boundaries.mjs @sij0sh
+/.github/workflows/ @sij0sh
+/.agents/foundation.json @sij0sh

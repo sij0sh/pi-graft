@@ -411,7 +411,12 @@ function recordResult(opts, s, outcome, flight, durationMs) {
 }
 
 function strip(p, base) {
-  return p.startsWith(base) ? p.slice(base.length).replace(/^[\\/]+/, "").replace(/[\\/]/g, "_") : "session.jsonl";
+  return p.startsWith(base)
+    ? p
+        .slice(base.length)
+        .replace(/^[\\/]+/, "")
+        .replace(/[\\/]/g, "_")
+    : "session.jsonl";
 }
 
 function writeSummary(opts, records) {
@@ -467,7 +472,9 @@ function main() {
   }
 
   const flight = preflight(opts);
-  console.log(`pi ${flight.piVersion} | sha ${flight.gitSha} | model: ${opts.model ?? (flight.modelAvailable ? "default" : "none")} | live=${opts.live}`);
+  console.log(
+    `pi ${flight.piVersion} | sha ${flight.gitSha} | model: ${opts.model ?? (flight.modelAvailable ? "default" : "none")} | live=${opts.live}`,
+  );
   if (opts.live && !flight.modelAvailable) {
     console.error("LIVE run requested but no model is available (login or set provider env first).");
     process.exit(2);
@@ -519,7 +526,9 @@ function main() {
     console.log(`${outcome.status.toUpperCase()} ${s.name} — ${outcome.reason} (${runDir})`);
   }
   writeSummary(opts, records);
-  console.log(`\n${records.length - failed - skipped} passed, ${failed} failed, ${skipped} skipped. Results: ${opts.results}`);
+  console.log(
+    `\n${records.length - failed - skipped} passed, ${failed} failed, ${skipped} skipped. Results: ${opts.results}`,
+  );
   if (failed > 0 || (opts.strict && skipped > 0)) process.exit(1);
 }
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -9,13 +9,12 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { createGraftExtension, type GraftDependencies } from "../src/index.ts";
 import { defaultConfig } from "../src/config.ts";
+import { createGraftExtension, type GraftDependencies } from "../src/index.ts";
 import { lastMessageEntryId } from "../src/lineage.ts";
-import { ENTRY_CUSTOM_TYPE, isGraftEntry, type GraftEntryV1 } from "../src/schema.ts";
+import { ENTRY_CUSTOM_TYPE, type GraftEntryV1, isGraftEntry } from "../src/schema.ts";
 import { appendSidecar, sidecarPathFor, writeWorkerFailure } from "../src/sidecar.ts";
 import type { WorkerJob } from "../src/spawn.ts";
-import { existsSync } from "node:fs";
 
 // ---------------------------------------------------------------------------
 // Fake Pi host driving the REAL unified pipeline: extract -> record -> compile -> switch.
@@ -53,7 +52,7 @@ function createFakeHost(): FakeHost {
   const order: string[] = [];
   const sessionDir = mkdtempSync(join(tmpdir(), "pi-graft-int-"));
   const sessionFile = join(sessionDir, "live.jsonl");
-  let sessionId = "session-1";
+  const sessionId = "session-1";
 
   const pi = {
     on(event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) {
@@ -119,9 +118,7 @@ function createFakeHost(): FakeHost {
     isProjectTrusted: () => false,
     modelRegistry: {
       find: (provider: string, id: string) =>
-        provider === "commandcode" && id === "test-model"
-          ? { provider: "commandcode", id: "test-model" }
-          : undefined,
+        provider === "commandcode" && id === "test-model" ? { provider: "commandcode", id: "test-model" } : undefined,
     },
     sessionManager,
     getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 50 }),
@@ -145,15 +142,23 @@ function pushTurn(host: FakeHost, userId: string, userText: string, asstId: stri
 
 function annotatorCompletion(calls: string[] = []) {
   return {
-    complete: async () => (calls.push("extract"),
-      ({
+    complete: async () => (
+      calls.push("extract"),
+      {
         role: "assistant",
         content: [
           {
             type: "text",
             text: JSON.stringify({
               topics: ["api-safety"],
-              decisions: [{ id: "D1", statement: "Keep request validation in middleware", status: "active", paths: ["src/api.ts"] }],
+              decisions: [
+                {
+                  id: "D1",
+                  statement: "Keep request validation in middleware",
+                  status: "active",
+                  paths: ["src/api.ts"],
+                },
+              ],
               pitfalls: [],
               invariants: [
                 { statement: "Never mutate req.body in src/api.ts", paths: ["src/api.ts"], authority: "human" },
@@ -172,7 +177,8 @@ function annotatorCompletion(calls: string[] = []) {
         ],
         stopReason: "stop",
         usage: { input: 10, output: 10, cacheRead: 990, cacheWrite: 0 },
-      }) as unknown),
+      } as unknown
+    ),
   };
 }
 
@@ -189,10 +195,7 @@ type Compile = NonNullable<GraftDependencies["compile"]>;
 type SwitchFork = NonNullable<GraftDependencies["switchToFork"]>;
 
 async function invokeSplice(host: FakeHost, args = ""): Promise<void> {
-  const entry =
-    host.commands.get("splice") ??
-    host.commands.get("fork-compact") ??
-    host.commands.get("/splice");
+  const entry = host.commands.get("splice") ?? host.commands.get("fork-compact") ?? host.commands.get("/splice");
   assert.ok(entry, "splice command must be registered");
   await entry(args, host.cmdCtx);
 }
@@ -235,7 +238,11 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
           id: "f-u1",
           parentId: null,
           timestamp: new Date().toISOString(),
-          message: { role: "user", content: [{ type: "text", text: `Goal: Harden API\nInvariant: ${inv}` }], timestamp: 1 },
+          message: {
+            role: "user",
+            content: [{ type: "text", text: `Goal: Harden API\nInvariant: ${inv}` }],
+            timestamp: 1,
+          },
         };
         writeFileSync(forkPath, `${JSON.stringify(header)}\n${JSON.stringify(turn1)}\n`, "utf8");
         return {
@@ -273,7 +280,10 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
     assert.equal(host.appended[0]!.customType, ENTRY_CUSTOM_TYPE);
     assert.equal(isGraftEntry(host.appended[0]!.data), true);
     const payload = host.appended[0]!.data as { invariants: Array<{ statement: string; authority: string }> };
-    assert.ok(payload.invariants.some((i) => /never mutate req\.body/i.test(i.statement)), "fresh invariant from correction");
+    assert.ok(
+      payload.invariants.some((i) => /never mutate req\.body/i.test(i.statement)),
+      "fresh invariant from correction",
+    );
     assert.equal(compileCalls.length, 1);
     assert.equal(compileCalls[0]!.atAppends, 1, "compile saw the ledger append");
 
@@ -288,7 +298,10 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
 
     // Fork Turn 1 carries the fresh invariant; header stamps parentSession.
     const forkText = readFileSync(forkPath, "utf8");
-    const lines = forkText.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+    const lines = forkText
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
     const header = lines.find((l) => l.type === "session") as { parentSession?: string } | undefined;
     assert.ok(header);
     assert.equal(header.parentSession, host.sessionFile);
@@ -299,7 +312,6 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
     assert.match(firstUser.message.content.map((b) => b.text).join("\n"), /never mutate req\.body/i);
     // Prefix is a compacted goal block, not a verbatim copy of the tail.
     assert.doesNotMatch(firstUser.message.content.map((b) => b.text).join("\n"), /Added basic validation\./);
-
   });
 
   it("disabled extraction still splices without calling a model", async () => {
@@ -313,7 +325,16 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
         compiles += 1;
         const fork = join(host.sessionDir, "f2.jsonl");
         writeFileSync(fork, "", "utf8");
-        return { fork, approxTokens: 1, messageCount: 0, files: [], gitRepo: false, tailAppended: 0, thinkingStripped: false, tailGuard: { engaged: false, droppedToEmpty: false } };
+        return {
+          fork,
+          approxTokens: 1,
+          messageCount: 0,
+          files: [],
+          gitRepo: false,
+          tailAppended: 0,
+          thinkingStripped: false,
+          tailGuard: { engaged: false, droppedToEmpty: false },
+        };
       }) as unknown as Compile,
       switchToFork: (async () => true) as unknown as SwitchFork,
     })(host.pi);
@@ -331,7 +352,15 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
       loadConfig: async () => graftConfig({ spliceEnabled: false, extractEnabled: false }),
       compile: (async () => {
         compiles += 1;
-        return { fork: "/tmp/never.jsonl", approxTokens: 1, messageCount: 0, files: [], gitRepo: false, tailAppended: 0, thinkingStripped: false };
+        return {
+          fork: "/tmp/never.jsonl",
+          approxTokens: 1,
+          messageCount: 0,
+          files: [],
+          gitRepo: false,
+          tailAppended: 0,
+          thinkingStripped: false,
+        };
       }) as unknown as Compile,
       switchToFork: (async () => true) as unknown as SwitchFork,
     });
@@ -387,7 +416,8 @@ describe("detached worker wiring", () => {
     })(host.pi);
     pushTurn(host, "u1", "hi", "a1", "yo");
     pushTurn(host, "u2", "more", "a2", "ok");
-    for (const h of host.handlers.get("context_with_system") ?? []) h({ messages: [{ role: "system", content: "S", timestamp: 0 }] }, host.ctx);
+    for (const h of host.handlers.get("context_with_system") ?? [])
+      h({ messages: [{ role: "system", content: "S", timestamp: 0 }] }, host.ctx);
     await fire(host, "turn_end");
     assert.equal(jobs.length, 1);
     const job = jobs[0]!;
@@ -412,9 +442,20 @@ describe("detached worker wiring", () => {
     })(host.pi);
     pushTurn(host, "u1", "hi", "a1", "yo");
     const entry = {
-      schema_version: 1, coverage_start_id: null, coverage_end_id: "a1", has_human_turn: true, git_head: null,
-      dirty_files: [], producer_model: "w/m", topics: [], decisions: [], pitfalls: [], invariants: [], dead_ends: [],
-      key_files: [], rolling_state: { goal: "bg", completed: [], in_progress: [], open_issues: [], next_step: "" },
+      schema_version: 1,
+      coverage_start_id: null,
+      coverage_end_id: "a1",
+      has_human_turn: true,
+      git_head: null,
+      dirty_files: [],
+      producer_model: "w/m",
+      topics: [],
+      decisions: [],
+      pitfalls: [],
+      invariants: [],
+      dead_ends: [],
+      key_files: [],
+      rolling_state: { goal: "bg", completed: [], in_progress: [], open_issues: [], next_step: "" },
     } as unknown as GraftEntryV1;
     appendSidecar(host.sessionFile, entry);
     await fire(host, "agent_settled");
@@ -508,13 +549,28 @@ describe("detached worker wiring", () => {
     pushTurn(host, "u7", "more6", "a7", "ok6");
     pushTurn(host, "u8", "more7", "a8", "ok7");
     await fire(host, "turn_end");
-    assert.equal(notices.filter((n) => /background extraction failed/.test(n.text)).length, 1, "notifies once per failure streak");
+    assert.equal(
+      notices.filter((n) => /background extraction failed/.test(n.text)).length,
+      1,
+      "notifies once per failure streak",
+    );
 
     // 4) Once a sidecar entry is absorbed at 55%, recordedMidBand advances to 50 and blocks another spawn in band 50.
     const entry = {
-      schema_version: 1, coverage_start_id: null, coverage_end_id: "a8", has_human_turn: true, git_head: null,
-      dirty_files: [], producer_model: "w/m", topics: [], decisions: [], pitfalls: [], invariants: [], dead_ends: [],
-      key_files: [], rolling_state: { goal: "bg", completed: [], in_progress: [], open_issues: [], next_step: "" },
+      schema_version: 1,
+      coverage_start_id: null,
+      coverage_end_id: "a8",
+      has_human_turn: true,
+      git_head: null,
+      dirty_files: [],
+      producer_model: "w/m",
+      topics: [],
+      decisions: [],
+      pitfalls: [],
+      invariants: [],
+      dead_ends: [],
+      key_files: [],
+      rolling_state: { goal: "bg", completed: [], in_progress: [], open_issues: [], next_step: "" },
     } as unknown as GraftEntryV1;
     appendSidecar(host.sessionFile, entry);
     pushTurn(host, "u9", "more8", "a9", "ok8");

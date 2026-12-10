@@ -13,11 +13,13 @@ import { clipSummary, nativeSummaryInput } from "../src/native-summary.ts";
 import { loadPiLineage } from "../src/pi-session.ts";
 import { renderCheckpoint } from "../src/render.ts";
 import {
-  ENTRY_CUSTOM_TYPE,
-  ENTRY_SCHEMA_VERSION,
   applyRefRules,
   buildRefIndex,
+  ENTRY_CUSTOM_TYPE,
+  ENTRY_SCHEMA_VERSION,
   emptyReduced,
+  type GraftDeltaFields,
+  type GraftEntry,
   isGraftEntry,
   looksTruncatedJson,
   mergeGraftFields,
@@ -25,8 +27,6 @@ import {
   reduceGraftEntries,
   selectForFork,
   toGraftEntry,
-  type GraftDeltaFields,
-  type GraftEntry,
 } from "../src/schema.ts";
 
 function v2(overrides: Partial<GraftEntry> = {}): GraftEntry {
@@ -94,7 +94,9 @@ describe("pi-graft.v2 wire format", () => {
       JSON.stringify({
         continuation: { goal: "ship", approach: "bisect", next_step: "push" },
         rolling_state: { completed: [], in_progress: [], open_issues: [] },
-        decisions: [{ id: "D3", statement: "keep normalizer", why: "b1c4698 is the durable fix", status: "active", paths: [] }],
+        decisions: [
+          { id: "D3", statement: "keep normalizer", why: "b1c4698 is the durable fix", status: "active", paths: [] },
+        ],
         critical_context: [{ text: "3 shutdown workers raced on 95be5410", refs: [] }],
         verification: [{ text: "suite", status: "verified", command: "npm test", result: "62/62", refs: ["call_npm"] }],
         modified_files: [{ path: "./src/historic.ts", change: "in-file ancestry check", refs: [] }],
@@ -103,7 +105,9 @@ describe("pi-graft.v2 wire format", () => {
     assert.equal(d.decisions[0]!.why, "b1c4698 is the durable fix");
     assert.equal(d.modified_files![0]!.path, "src/historic.ts");
     assert.equal(d.continuation!.approach, "bisect");
-    const legacy = parseGraftDeltaOutput(JSON.stringify({ rolling_state: { goal: "g1", next_step: "n1", completed: [] } }));
+    const legacy = parseGraftDeltaOutput(
+      JSON.stringify({ rolling_state: { goal: "g1", next_step: "n1", completed: [] } }),
+    );
     assert.deepEqual(legacy.continuation, { goal: "g1", approach: "", next_step: "n1" });
   });
 });
@@ -113,7 +117,9 @@ describe("evidence refs (code rules)", () => {
 
   it("canonicalizes tool call ids and keeps verified with a toolResult ref", () => {
     const { delta: out, report } = applyRefRules(
-      delta({ verification: [{ text: "suite", status: "verified", command: "npm test", result: "62/62", refs: ["call_npm"] }] }),
+      delta({
+        verification: [{ text: "suite", status: "verified", command: "npm test", result: "62/62", refs: ["call_npm"] }],
+      }),
       index,
     );
     assert.deepEqual(out.verification![0]!.refs, ["t1"]);
@@ -128,29 +134,59 @@ describe("evidence refs (code rules)", () => {
           { text: "claimed", status: "verified", refs: ["a1"] },
           { text: "ghost", status: "verified", refs: ["nope"] },
         ],
-        critical_context: [{ text: "invented", refs: ["missing"] }, { text: "real", refs: ["u1"] }],
+        critical_context: [
+          { text: "invented", refs: ["missing"] },
+          { text: "real", refs: ["u1"] },
+        ],
         decisions: [{ id: "D1", statement: "s", status: "active", paths: [], evidence_refs: ["bogus"] }],
       }),
       index,
     );
-    assert.deepEqual(out.verification!.map((v) => [v.text, v.status]), [["claimed", "unverified"]]);
-    assert.deepEqual(out.critical_context!.map((c) => c.text), ["real"]);
+    assert.deepEqual(
+      out.verification!.map((v) => [v.text, v.status]),
+      [["claimed", "unverified"]],
+    );
+    assert.deepEqual(
+      out.critical_context!.map((c) => c.text),
+      ["real"],
+    );
     assert.equal(out.decisions.length, 0);
     assert.deepEqual(report, { rejected: 3, downgraded: 1 });
   });
 
   it("without an index: refs kept, verified always downgraded", () => {
-    const { delta: out } = applyRefRules(delta({ verification: [{ text: "x", status: "verified", refs: ["call_npm"] }] }), undefined);
+    const { delta: out } = applyRefRules(
+      delta({ verification: [{ text: "x", status: "verified", refs: ["call_npm"] }] }),
+      undefined,
+    );
     assert.equal(out.verification![0]!.status, "unverified");
   });
 });
 
 describe("merge (v2)", () => {
   it("keeps decision ids stable: a reused id for a new statement gets a fresh id", () => {
-    const first = mergeGraftFields(undefined, delta({ decisions: [{ id: "D1", statement: "A", status: "active", paths: [] }] }), true);
-    const next = mergeGraftFields(first, delta({ decisions: [{ id: "D1", statement: "B", status: "active", paths: [], why: "w" }] }), true);
-    assert.deepEqual(next.decisions.map((d) => [d.id, d.statement]), [["D1", "A"], ["D2", "B"]]);
-    const retired = mergeGraftFields(next, delta({ decisions: [{ id: "D1", statement: "", status: "superseded", paths: [] }] }), true);
+    const first = mergeGraftFields(
+      undefined,
+      delta({ decisions: [{ id: "D1", statement: "A", status: "active", paths: [] }] }),
+      true,
+    );
+    const next = mergeGraftFields(
+      first,
+      delta({ decisions: [{ id: "D1", statement: "B", status: "active", paths: [], why: "w" }] }),
+      true,
+    );
+    assert.deepEqual(
+      next.decisions.map((d) => [d.id, d.statement]),
+      [
+        ["D1", "A"],
+        ["D2", "B"],
+      ],
+    );
+    const retired = mergeGraftFields(
+      next,
+      delta({ decisions: [{ id: "D1", statement: "", status: "superseded", paths: [] }] }),
+      true,
+    );
     assert.equal(retired.decisions.find((d) => d.id === "D1")!.status, "superseded");
   });
 
@@ -213,7 +249,20 @@ describe("renderCheckpoint", () => {
 
   it("fork mode follows the canonical section order", () => {
     const text = renderCheckpoint(reduced, "fork", { earlierContext: "EARLY" });
-    const order = ["G", "Approach: AP", "Next step: NX", "Earlier context:\nEARLY", "Critical context:", "D3: DEC (why: WHY)", "Abandoned", "[verified] `npm test` → 62/62", "src/historic.ts — CH", "Open issues", "Invariants:", "Pitfalls:"];
+    const order = [
+      "G",
+      "Approach: AP",
+      "Next step: NX",
+      "Earlier context:\nEARLY",
+      "Critical context:",
+      "D3: DEC (why: WHY)",
+      "Abandoned",
+      "[verified] `npm test` → 62/62",
+      "src/historic.ts — CH",
+      "Open issues",
+      "Invariants:",
+      "Pitfalls:",
+    ];
     let at = -1;
     for (const marker of order) {
       const i = text.indexOf(marker);
@@ -242,7 +291,8 @@ describe("native summary (brief step 1)", () => {
   });
 
   it("input starts after the latest compaction and drops the verbatim tail", () => {
-    const m = (id: string, role: string) => ({ type: "message", id, message: { role, content: id } }) as unknown as SessionEntry;
+    const m = (id: string, role: string) =>
+      ({ type: "message", id, message: { role, content: id } }) as unknown as SessionEntry;
     const branch = [
       m("u0", "user"),
       m("a0", "assistant"),
@@ -254,7 +304,10 @@ describe("native summary (brief step 1)", () => {
     ];
     const out = nativeSummaryInput(branch, 2);
     assert.equal(out.previousSummary, "PREV");
-    assert.deepEqual((out.messages as Array<{ content: string }>).map((x) => x.content), ["a0", "u1", "a1"]);
+    assert.deepEqual(
+      (out.messages as Array<{ content: string }>).map((x) => x.content),
+      ["a0", "u1", "a1"],
+    );
   });
 
   it("clips to the token budget on a line boundary", () => {
@@ -269,7 +322,12 @@ describe("native summary (brief step 1)", () => {
 describe("truncation detection", () => {
   const model = { maxTokens: 8192, provider: "p", id: "m" } as never;
   const reply = (text: string, output: number, stopReason = "stop") =>
-    ({ role: "assistant", content: [{ type: "text", text }], usage: { output }, stopReason }) as unknown as AssistantMessage;
+    ({
+      role: "assistant",
+      content: [{ type: "text", text }],
+      usage: { output },
+      stopReason,
+    }) as unknown as AssistantMessage;
 
   it("flags provider clamps that still report stop", () => {
     assert.equal(looksTruncatedJson('{"a": [1, 2, {"b": "x'), true);
@@ -288,7 +346,10 @@ describe("config: brief", () => {
     assert.equal(defaultConfig().extract.workerBuilder, true);
     process.env.PI_GRAFT_NATIVE_SUMMARY = "always";
     try {
-      const cfg = await loadConfig({ cwd: mkdtempSync(join(tmpdir(), "pg-cfg-")), isProjectTrusted: () => false } as never);
+      const cfg = await loadConfig({
+        cwd: mkdtempSync(join(tmpdir(), "pg-cfg-")),
+        isProjectTrusted: () => false,
+      } as never);
       assert.equal(cfg.brief.nativeSummary, "always");
     } finally {
       delete process.env.PI_GRAFT_NATIVE_SUMMARY;
@@ -300,7 +361,14 @@ describe("config: brief", () => {
 
 function writeSession(dir: string, name: string, entries: object[], parentSession?: string): string {
   const file = join(dir, name);
-  const header = { type: "session", version: 3, id: name, timestamp: "2026-12-10T00:00:00Z", cwd: "/repo", ...(parentSession ? { parentSession } : {}) };
+  const header = {
+    type: "session",
+    version: 3,
+    id: name,
+    timestamp: "2026-12-10T00:00:00Z",
+    cwd: "/repo",
+    ...(parentSession ? { parentSession } : {}),
+  };
   writeFileSync(file, [header, ...entries].map((e) => JSON.stringify(e)).join("\n") + "\n");
   return file;
 }
@@ -308,7 +376,13 @@ function writeSession(dir: string, name: string, entries: object[], parentSessio
 function chain(prefix: string, specs: Array<[string, Record<string, unknown>]>): object[] {
   let parent: string | null = null;
   return specs.map(([id, message], i) => {
-    const e = { type: "message", id, parentId: parent, timestamp: `2026-12-10T00:00:${String(i).padStart(2, "0")}Z`, message };
+    const e = {
+      type: "message",
+      id,
+      parentId: parent,
+      timestamp: `2026-12-10T00:00:${String(i).padStart(2, "0")}Z`,
+      message,
+    };
     parent = id;
     void prefix;
     return e;
@@ -324,8 +398,27 @@ function lineageFixture(): { file: string } {
     "parent.jsonl",
     chain("p", [
       ["pu1", { role: "user", content: text("Fix duplicate forks in retcon") }],
-      ["pa1", { role: "assistant", content: [...text("Checking."), { type: "toolCall", id: "call_log", name: "bash", arguments: { command: "grep 95be5410" } }], stopReason: "toolUse" }],
-      ["pt1", { role: "toolResult", toolCallId: "call_log", toolName: "bash", content: text("3 shutdown workers on 95be5410"), isError: false }],
+      [
+        "pa1",
+        {
+          role: "assistant",
+          content: [
+            ...text("Checking."),
+            { type: "toolCall", id: "call_log", name: "bash", arguments: { command: "grep 95be5410" } },
+          ],
+          stopReason: "toolUse",
+        },
+      ],
+      [
+        "pt1",
+        {
+          role: "toolResult",
+          toolCallId: "call_log",
+          toolName: "bash",
+          content: text("3 shutdown workers on 95be5410"),
+          isError: false,
+        },
+      ],
       ["pa2", { role: "assistant", content: text("Cause: 3 shutdown workers raced."), stopReason: "stop" }],
     ]),
   );
@@ -344,10 +437,44 @@ function lineageFixture(): { file: string } {
         customType: ENTRY_CUSTOM_TYPE,
         data: v2({ coverage_end_id: "ca1", producer_model: "pi-graft/splice-seed", has_human_turn: false }),
       },
-      { type: "message", id: "cu2", parentId: "seed", timestamp: "2026-12-10T00:02:00Z", message: { role: "user", content: text("No, don't close early: 20% threshold is unsafe") } },
-      { type: "message", id: "ca2", parentId: "cu2", timestamp: "2026-12-10T00:03:00Z", message: { role: "assistant", content: [{ type: "toolCall", id: "call_test", name: "bash", arguments: { command: "npm test" } }], stopReason: "toolUse" } },
-      { type: "message", id: "ct2", parentId: "ca2", timestamp: "2026-12-10T00:04:00Z", message: { role: "toolResult", toolCallId: "call_test", toolName: "bash", content: text("62/62 pass"), isError: false } },
-      { type: "message", id: "ca3", parentId: "ct2", timestamp: "2026-12-10T00:05:00Z", message: { role: "assistant", content: text("Tests pass."), stopReason: "stop" } },
+      {
+        type: "message",
+        id: "cu2",
+        parentId: "seed",
+        timestamp: "2026-12-10T00:02:00Z",
+        message: { role: "user", content: text("No, don't close early: 20% threshold is unsafe") },
+      },
+      {
+        type: "message",
+        id: "ca2",
+        parentId: "cu2",
+        timestamp: "2026-12-10T00:03:00Z",
+        message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call_test", name: "bash", arguments: { command: "npm test" } }],
+          stopReason: "toolUse",
+        },
+      },
+      {
+        type: "message",
+        id: "ct2",
+        parentId: "ca2",
+        timestamp: "2026-12-10T00:04:00Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call_test",
+          toolName: "bash",
+          content: text("62/62 pass"),
+          isError: false,
+        },
+      },
+      {
+        type: "message",
+        id: "ca3",
+        parentId: "ct2",
+        timestamp: "2026-12-10T00:05:00Z",
+        message: { role: "assistant", content: text("Tests pass."), stopReason: "stop" },
+      },
     ]),
     parent,
   );
@@ -373,7 +500,14 @@ describe("builder agent", () => {
     const { file } = lineageFixture();
     const contexts: Context[] = [];
     const script: Array<(ctx: Context) => AssistantMessage["content"]> = [
-      () => [{ type: "toolCall", id: "s0", name: "submit_checkpoint", arguments: { checkpoint: { continuation: { goal: "g", approach: "", next_step: "n" } } } }],
+      () => [
+        {
+          type: "toolCall",
+          id: "s0",
+          name: "submit_checkpoint",
+          arguments: { checkpoint: { continuation: { goal: "g", approach: "", next_step: "n" } } },
+        },
+      ],
       () => [{ type: "toolCall", id: "m1", name: "session_manifest", arguments: {} }],
       () => [{ type: "toolCall", id: "r1", name: "read_turn_range", arguments: { start_turn: 1, count: 25 } }],
       () => [
@@ -390,7 +524,16 @@ describe("builder agent", () => {
                 { text: "suite", status: "verified", command: "npm test", result: "62/62", refs: ["call_test"] },
                 { text: "lint", status: "verified", command: "npm run lint", refs: ["ca3"] },
               ],
-              decisions: [{ id: "D1", statement: "never close early", why: "20% shutdown threshold unsafe", status: "active", paths: [], evidence_refs: ["cu2"] }],
+              decisions: [
+                {
+                  id: "D1",
+                  statement: "never close early",
+                  why: "20% shutdown threshold unsafe",
+                  status: "active",
+                  paths: [],
+                  evidence_refs: ["cu2"],
+                },
+              ],
             },
           },
         },
@@ -401,7 +544,12 @@ describe("builder agent", () => {
       async complete(_model: unknown, context: Context) {
         contexts.push(structuredClone(context));
         const content = script[call++]!(context);
-        return { role: "assistant", content, stopReason: "toolUse", usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0 } } as unknown as AssistantMessage;
+        return {
+          role: "assistant",
+          content,
+          stopReason: "toolUse",
+          usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0 },
+        } as unknown as AssistantMessage;
       },
     };
     const out = await runCheckpointBuilder({
@@ -418,7 +566,11 @@ describe("builder agent", () => {
     assert.equal(out.status, "appended", out.error);
     assert.equal(out.rounds, 4);
     // First premature submit was refused with the missing turns.
-    const firstResult = contexts[1]!.messages.at(-1) as { role: string; isError: boolean; content: Array<{ text: string }> };
+    const firstResult = contexts[1]!.messages.at(-1) as {
+      role: string;
+      isError: boolean;
+      content: Array<{ text: string }>;
+    };
     assert.equal(firstResult.role, "toolResult");
     assert.equal(firstResult.isError, true);
     assert.match(firstResult.content[0]!.text, /Read required turns first/);
@@ -426,10 +578,13 @@ describe("builder agent", () => {
     assert.equal(isGraftEntry(e), true);
     assert.equal(e.coverage_end_id, "ca3");
     assert.equal(e.decisions[0]!.why, "20% shutdown threshold unsafe");
-    assert.deepEqual(e.verification.map((v) => [v.command, v.status, v.refs]), [
-      ["npm test", "verified", ["ct2"]],
-      ["npm run lint", "unverified", ["ca3"]],
-    ]);
+    assert.deepEqual(
+      e.verification.map((v) => [v.command, v.status, v.refs]),
+      [
+        ["npm test", "verified", ["ct2"]],
+        ["npm run lint", "unverified", ["ca3"]],
+      ],
+    );
     assert.deepEqual(out.refs, { rejected: 0, downgraded: 1 });
   });
 
@@ -439,7 +594,11 @@ describe("builder agent", () => {
       cwd: "/repo",
       sessionFile: file,
       model: { provider: "p", id: "m" } as never,
-      completion: { complete: async () => { throw new Error("must not be called"); } } as never,
+      completion: {
+        complete: async () => {
+          throw new Error("must not be called");
+        },
+      } as never,
       coverageStartId: null,
       coverageEndId: "not-there",
       hasHumanTurn: true,

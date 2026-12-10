@@ -1,4 +1,5 @@
 #!/usr/bin/env -S node --experimental-strip-types --no-warnings
+import { randomUUID } from "node:crypto";
 /**
  * Offline compaction stress harness over real (old) Pi sessions.
  *
@@ -16,9 +17,8 @@
  *     [--work <dir>] [--report <file.md>] [--max-annotations N] [--every N] <session.jsonl>...
  */
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
 import {
   buildSessionContext,
   buildSessionProjection,
@@ -26,20 +26,16 @@ import {
   DEFAULT_COMPACTION_SETTINGS,
   estimateTokens,
   ModelRegistry,
-  SessionManager,
   type SessionEntry,
+  SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { hasOrphanedToolResult } from "retcon";
-import { createRegistryCompletion, extractState } from "../src/extract.ts";
-import { defaultConfig } from "../src/config.ts";
-import { hasUnresolvedToolCalls, lastMessageEntryId, uncoveredWindow } from "../src/lineage.ts";
-import {
-  ENTRY_CUSTOM_TYPE,
-  SEED_PRODUCER,
-  findLatestEntry,
-} from "../src/schema.ts";
-import { buildLedgerCompaction } from "../src/compact.ts";
 import { compileSplicedFork } from "../src/assemble.ts";
+import { buildLedgerCompaction } from "../src/compact.ts";
+import { defaultConfig } from "../src/config.ts";
+import { createRegistryCompletion, extractState } from "../src/extract.ts";
+import { hasUnresolvedToolCalls, lastMessageEntryId, uncoveredWindow } from "../src/lineage.ts";
+import { ENTRY_CUSTOM_TYPE, findLatestEntry, SEED_PRODUCER } from "../src/schema.ts";
 
 // prepareCompaction is not re-exported from the package root.
 const compactionModule = (await import(
@@ -71,7 +67,9 @@ const maxAnnotations = Number(opt("--max-annotations") ?? "60");
 const everyRounds = Number(opt("--every") ?? "6");
 const sessions = argv.map((p) => resolve(p));
 if (sessions.length === 0) {
-  console.error("usage: stress-compact.ts [--work dir] [--report file.md] [--max-annotations N] [--every N] <session.jsonl>...");
+  console.error(
+    "usage: stress-compact.ts [--work dir] [--report file.md] [--max-annotations N] [--every N] <session.jsonl>...",
+  );
   process.exit(2);
 }
 
@@ -122,9 +120,15 @@ const isTurnBoundary = (branch: SessionEntry[], i: number): boolean => {
 };
 const lastModel = (entries: SessionEntry[]): { provider: string; model: string } => {
   for (let i = entries.length - 1; i >= 0; i -= 1) {
-    const e = entries[i] as unknown as { type: string; provider?: string; modelId?: string; message?: { provider?: string; model?: string } };
+    const e = entries[i] as unknown as {
+      type: string;
+      provider?: string;
+      modelId?: string;
+      message?: { provider?: string; model?: string };
+    };
     if (e.type === "model_change" && e.provider && e.modelId) return { provider: e.provider, model: e.modelId };
-    if (e.type === "message" && e.message?.provider && e.message.model) return { provider: e.message.provider, model: e.message.model };
+    if (e.type === "message" && e.message?.provider && e.message.model)
+      return { provider: e.message.provider, model: e.message.model };
   }
   return { provider, model: modelId };
 };
@@ -178,11 +182,28 @@ async function backfill(
         customType: ENTRY_CUSTOM_TYPE,
         data: res.entry,
       } as unknown as SessionEntry);
-      log.push({ atIndex: i, rounds: window.rounds, promptTokens, cacheRead: res.usage?.cacheRead ?? 0, ms: Date.now() - t0, ok: true });
-      process.stdout.write(`  recorded @${i} (${window.rounds} rounds, ${promptTokens} prompt tok) ${Date.now() - t0}ms\n`);
+      log.push({
+        atIndex: i,
+        rounds: window.rounds,
+        promptTokens,
+        cacheRead: res.usage?.cacheRead ?? 0,
+        ms: Date.now() - t0,
+        ok: true,
+      });
+      process.stdout.write(
+        `  recorded @${i} (${window.rounds} rounds, ${promptTokens} prompt tok) ${Date.now() - t0}ms\n`,
+      );
     } else {
       const msg = res.error ?? res.status;
-      log.push({ atIndex: i, rounds: window.rounds, promptTokens, cacheRead: res.usage?.cacheRead ?? 0, ms: Date.now() - t0, ok: false, error: msg });
+      log.push({
+        atIndex: i,
+        rounds: window.rounds,
+        promptTokens,
+        cacheRead: res.usage?.cacheRead ?? 0,
+        ms: Date.now() - t0,
+        ok: false,
+        error: msg,
+      });
       process.stdout.write(`  extraction FAILED @${i}: ${msg}\n`);
     }
   }
@@ -223,8 +244,19 @@ interface CutResult {
   entriesBeforeCut: number;
   contextTokensBefore: number;
   native: { tokensBefore: number; summaryTokens: number; keptTokens: number; after: number; summary: string };
-  ledger: { entries: number; summaryTokens: number; keptTokens: number; after: number; summary: string; uncovered?: number } | { deferred: true; reason: string };
-  fork: (ReturnType<typeof analyzeFork> & { approxTokens: number; compileMs: number; tailAppended: number; tailGuard: unknown; files: number; shrinkOk: boolean }) | { error: string };
+  ledger:
+    | { entries: number; summaryTokens: number; keptTokens: number; after: number; summary: string; uncovered?: number }
+    | { deferred: true; reason: string };
+  fork:
+    | (ReturnType<typeof analyzeFork> & {
+        approxTokens: number;
+        compileMs: number;
+        tailAppended: number;
+        tailGuard: unknown;
+        files: number;
+        shrinkOk: boolean;
+      })
+    | { error: string };
   annotations: Annotation[];
 }
 
@@ -318,10 +350,18 @@ for (const src of sessions) {
         shrinkOk: compiled.approxTokens < contextTokensBefore * spliceCfg.shrinkageRatio,
       };
     } catch (error) {
-      forkRes = { error: error instanceof Error ? error.stack ?? error.message : String(error) };
+      forkRes = { error: error instanceof Error ? (error.stack ?? error.message) : String(error) };
     }
 
-    cuts.push({ cut: n + 1, entriesBeforeCut: ci, contextTokensBefore, native: nativeRes, ledger: ledgerRes, fork: forkRes, annotations });
+    cuts.push({
+      cut: n + 1,
+      entriesBeforeCut: ci,
+      contextTokensBefore,
+      native: nativeRes,
+      ledger: ledgerRes,
+      fork: forkRes,
+      annotations,
+    });
     // Continue from the real compaction for the next cut (native state is what really happened).
   }
   results.push({ session: src, cwd, cuts });
@@ -342,26 +382,44 @@ for (const r of results) {
   for (const c of r.cuts) {
     const okAnn = c.annotations.filter((a) => a.ok).length;
     lines.push(`### Cut #${c.cut} (before native compaction @ entry ${c.entriesBeforeCut})`, "");
-    lines.push(`Ledger backfill: ${okAnn}/${c.annotations.length} annotations ok, ${c.annotations.reduce((n, a) => n + a.ms, 0)} ms total`, "");
+    lines.push(
+      `Ledger backfill: ${okAnn}/${c.annotations.length} annotations ok, ${c.annotations.reduce((n, a) => n + a.ms, 0)} ms total`,
+      "",
+    );
     lines.push("| variant | before | summary/prefix | kept/tail | after | reduction |", "|---|---|---|---|---|---|");
-    lines.push(`| native (Pi) | ${c.native.tokensBefore} | ${c.native.summaryTokens} | ${c.native.keptTokens} | ${c.native.after} | ${pct(c.native.after, c.native.tokensBefore)} |`);
+    lines.push(
+      `| native (Pi) | ${c.native.tokensBefore} | ${c.native.summaryTokens} | ${c.native.keptTokens} | ${c.native.after} | ${pct(c.native.after, c.native.tokensBefore)} |`,
+    );
     if ("deferred" in c.ledger) lines.push(`| ledger | — | deferred: ${c.ledger.reason} | | | |`);
-    else lines.push(`| ledger | ${c.contextTokensBefore} | ${c.ledger.summaryTokens} | ${c.ledger.keptTokens} | ${c.ledger.after} | ${pct(c.ledger.after, c.contextTokensBefore)} |`);
+    else
+      lines.push(
+        `| ledger | ${c.contextTokensBefore} | ${c.ledger.summaryTokens} | ${c.ledger.keptTokens} | ${c.ledger.after} | ${pct(c.ledger.after, c.contextTokensBefore)} |`,
+      );
     if ("error" in c.fork) lines.push(`| retcon fork | ${c.contextTokensBefore} | error | | | |`);
-    else lines.push(`| retcon fork | ${c.contextTokensBefore} | ${c.fork.approxTokens} (retcon) | tail ${c.fork.tailAppended} msgs | ${c.fork.tokens} (Pi est.) | ${pct(c.fork.tokens, c.contextTokensBefore)} |`);
+    else
+      lines.push(
+        `| retcon fork | ${c.contextTokensBefore} | ${c.fork.approxTokens} (retcon) | tail ${c.fork.tailAppended} msgs | ${c.fork.tokens} (Pi est.) | ${pct(c.fork.tokens, c.contextTokensBefore)} |`,
+      );
     lines.push("");
     if (!("error" in c.fork)) {
       const f = c.fork;
       lines.push("Fork state:", "");
-      lines.push(`- entries ${f.entries}, messages ${f.messages}, files read ${f.files}, compile ${f.compileMs} ms, tailGuard ${JSON.stringify(f.tailGuard)}`);
-      lines.push(`- seed present: ${f.seedPresent}; covers last msg: ${f.seedCoversLastMessage}; first ledger window msgs: ${f.firstLedgerWindowMessages}`);
-      lines.push(`- unresolved tool calls: ${f.unresolvedToolCalls}; orphaned results: ${f.orphanedToolResults}; ends on: ${f.endsOn}; no double-user: ${f.noDoubleUser}`);
+      lines.push(
+        `- entries ${f.entries}, messages ${f.messages}, files read ${f.files}, compile ${f.compileMs} ms, tailGuard ${JSON.stringify(f.tailGuard)}`,
+      );
+      lines.push(
+        `- seed present: ${f.seedPresent}; covers last msg: ${f.seedCoversLastMessage}; first ledger window msgs: ${f.firstLedgerWindowMessages}`,
+      );
+      lines.push(
+        `- unresolved tool calls: ${f.unresolvedToolCalls}; orphaned results: ${f.orphanedToolResults}; ends on: ${f.endsOn}; no double-user: ${f.noDoubleUser}`,
+      );
       lines.push(`- shrinkage gate (<${spliceCfg.shrinkageRatio}×): ${f.shrinkOk ? "pass" : "FAIL"}`, "");
     } else {
       lines.push("```", c.fork.error, "```", "");
     }
     const failed = c.annotations.filter((a) => !a.ok);
-    if (failed.length) lines.push(`Annotation failures: ${failed.map((a) => `@${a.atIndex}: ${a.error}`).join("; ")}`, "");
+    if (failed.length)
+      lines.push(`Annotation failures: ${failed.map((a) => `@${a.atIndex}: ${a.error}`).join("; ")}`, "");
     lines.push("<details><summary>Native summary</summary>", "", "```", c.native.summary, "```", "</details>", "");
     if (!("deferred" in c.ledger)) {
       lines.push("<details><summary>Ledger summary</summary>", "", "```", c.ledger.summary, "```", "</details>", "");

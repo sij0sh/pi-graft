@@ -6,10 +6,7 @@ import { describe, it } from "node:test";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { defaultConfig, loadConfig } from "../src/config.ts";
 
-function trustedProject(
-  raw: unknown,
-  fileName = "pi-graft.json",
-): { cwd: string; isProjectTrusted: () => boolean } {
+function trustedProject(raw: unknown, fileName = "pi-graft.json"): { cwd: string; isProjectTrusted: () => boolean } {
   const cwd = mkdtempSync(join(tmpdir(), "pi-graft-config-test-"));
   mkdirSync(join(cwd, CONFIG_DIR_NAME), { recursive: true });
   writeFileSync(join(cwd, CONFIG_DIR_NAME, fileName), `${JSON.stringify(raw)}\n`);
@@ -26,9 +23,7 @@ describe("splice.model config", () => {
   });
 
   it("project pi-graft.json splice.model wins over the builtin default", async () => {
-    const config = await loadConfig(
-      trustedProject({ splice: { model: { provider: "A", id: "a" } } }),
-    );
+    const config = await loadConfig(trustedProject({ splice: { model: { provider: "A", id: "a" } } }));
     assert.deepEqual(config.splice.model, { provider: "A", id: "a" });
   });
 
@@ -45,16 +40,11 @@ describe("splice.model config", () => {
   });
 
   it("non-object splice.model throws", async () => {
-    await assert.rejects(
-      loadConfig(trustedProject({ splice: { model: "A/a" } })),
-      /splice\.model must be an object/,
-    );
+    await assert.rejects(loadConfig(trustedProject({ splice: { model: "A/a" } })), /splice\.model must be an object/);
   });
 
   it("legacy pi-reel.json is still loaded when pi-graft.json is absent", async () => {
-    const config = await loadConfig(
-      trustedProject({ splice: { model: { provider: "A", id: "a" } } }, "pi-reel.json"),
-    );
+    const config = await loadConfig(trustedProject({ splice: { model: { provider: "A", id: "a" } } }, "pi-reel.json"));
     assert.deepEqual(config.splice.model, { provider: "A", id: "a" });
   });
 
@@ -87,7 +77,9 @@ describe("extract config", () => {
 
   it("legacy ledger block remaps enabled/maxTokens/notifyOnAnnotate and flags ignored keys", async () => {
     const c = await loadConfig(
-      trustedProject({ ledger: { enabled: false, maxTokens: 999, notifyOnAnnotate: true, model: { provider: "A", id: "a" } } }),
+      trustedProject({
+        ledger: { enabled: false, maxTokens: 999, notifyOnAnnotate: true, model: { provider: "A", id: "a" } },
+      }),
     );
     assert.equal(c.extract.enabled, false);
     assert.equal(c.extract.maxTokens, 999);

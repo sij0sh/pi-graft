@@ -11,7 +11,12 @@ function runPlugin(request: unknown): { status: number; stdout: string; stderr: 
   return { status: child.status ?? 1, stdout: String(child.stdout ?? ""), stderr: String(child.stderr ?? "") };
 }
 
-function graftPayload(end: string, statement: string, authority: "human" | "assistant", paths: string[]): Record<string, unknown> {
+function graftPayload(
+  end: string,
+  statement: string,
+  authority: "human" | "assistant",
+  paths: string[],
+): Record<string, unknown> {
   return {
     schema_version: 1,
     coverage_start_id: null,
@@ -87,7 +92,10 @@ describe("remember-plugin.ts round-trip", () => {
     assert.equal(status, 0, `plugin failed: ${stderr}`);
     const result = JSON.parse(stdout) as {
       schema_version: number;
-      tables: { graft_deltas: { columns: Record<string, string>; rows: unknown[] }; graft_items: { columns: Record<string, string>; rows: Array<Record<string, unknown>> } };
+      tables: {
+        graft_deltas: { columns: Record<string, string>; rows: unknown[] };
+        graft_items: { columns: Record<string, string>; rows: Array<Record<string, unknown>> };
+      };
       leads: Array<{ category: string }>;
       signals: { paths: string[]; topics: string[] };
     };
@@ -110,18 +118,31 @@ describe("remember-plugin.ts round-trip", () => {
   });
 
   it("keeps an explicit assistant invariant from a human-turn entry (TS cleanAuthority parity)", () => {
-    const payload = { ...graftPayload("a1", "Assistant-labelled rule", "assistant", ["src/x.ts"]), has_human_turn: true };
+    const payload = {
+      ...graftPayload("a1", "Assistant-labelled rule", "assistant", ["src/x.ts"]),
+      has_human_turn: true,
+    };
     const { status, stdout, stderr } = runPlugin({
       schema_version: 1,
       repo: "/repo",
       parent_sessions: {},
-      entries: [{
-        recording_id: "r1", session: "s1", entry_id: "c1", timestamp: "2026-12-03T00:00:01Z", order: 1,
-        custom_type: "pi-graft.v1", payload, cite: "c", ref: "r",
-      }],
+      entries: [
+        {
+          recording_id: "r1",
+          session: "s1",
+          entry_id: "c1",
+          timestamp: "2026-12-03T00:00:01Z",
+          order: 1,
+          custom_type: "pi-graft.v1",
+          payload,
+          cite: "c",
+          ref: "r",
+        },
+      ],
     });
     assert.equal(status, 0, `plugin failed: ${stderr}`);
-    const rows = (JSON.parse(stdout) as { tables: { graft_items: { rows: Array<Record<string, unknown>> } } }).tables.graft_items.rows;
+    const rows = (JSON.parse(stdout) as { tables: { graft_items: { rows: Array<Record<string, unknown>> } } }).tables
+      .graft_items.rows;
     const row = rows.find((r) => r.text === "Assistant-labelled rule");
     assert.equal(row?.kind, "invariant");
     assert.equal(row?.authority, "assistant");
@@ -135,12 +156,36 @@ describe("remember-plugin.ts round-trip", () => {
       repo: "/repo",
       parent_sessions: { s2: "s1" },
       entries: [
-        { recording_id: "r1", session: "s1", entry_id: "c1", timestamp: "2026-12-03T00:00:01Z", order: 1, custom_type: "pi-graft.v1", payload: real, cite: "cite-1", ref: "ref-1" },
-        { recording_id: "r1", session: "s2", entry_id: "seed", timestamp: "2026-12-03T00:00:02Z", order: 2, custom_type: "pi-graft.v1", payload: seed, cite: "cite-seed", ref: "ref-seed" },
+        {
+          recording_id: "r1",
+          session: "s1",
+          entry_id: "c1",
+          timestamp: "2026-12-03T00:00:01Z",
+          order: 1,
+          custom_type: "pi-graft.v1",
+          payload: real,
+          cite: "cite-1",
+          ref: "ref-1",
+        },
+        {
+          recording_id: "r1",
+          session: "s2",
+          entry_id: "seed",
+          timestamp: "2026-12-03T00:00:02Z",
+          order: 2,
+          custom_type: "pi-graft.v1",
+          payload: seed,
+          cite: "cite-seed",
+          ref: "ref-seed",
+        },
       ],
     });
     assert.equal(status, 0, `plugin failed: ${stderr}`);
-    const tables = (JSON.parse(stdout) as { tables: { graft_deltas: { rows: unknown[] }; graft_items: { rows: Array<Record<string, unknown>> } } }).tables;
+    const tables = (
+      JSON.parse(stdout) as {
+        tables: { graft_deltas: { rows: unknown[] }; graft_items: { rows: Array<Record<string, unknown>> } };
+      }
+    ).tables;
     assert.equal(tables.graft_deltas.rows.length, 1);
     const row = tables.graft_items.rows.find((r) => r.text === "Original rule");
     assert.equal(row?.kind, "invariant");
@@ -151,17 +196,39 @@ describe("remember-plugin.ts round-trip", () => {
   it("marks a superseded decision and keeps human authority", () => {
     const base = graftPayload("a1", "Rule", "human", []);
     const d1 = { ...base, decisions: [{ id: "D1", statement: "Use REST", status: "active", paths: ["src/api.ts"] }] };
-    const d2 = { ...base, coverage_end_id: "a2", has_human_turn: false, decisions: [{ id: "D2", statement: "Use gRPC", status: "active", supersedes: "D1", paths: [] }] };
+    const d2 = {
+      ...base,
+      coverage_end_id: "a2",
+      has_human_turn: false,
+      decisions: [{ id: "D2", statement: "Use gRPC", status: "active", supersedes: "D1", paths: [] }],
+    };
     const { status, stdout, stderr } = runPlugin({
       schema_version: 1,
       parent_sessions: {},
       entries: [
-        { session: "s1", entry_id: "c1", timestamp: "2026-12-03T00:00:01Z", order: 1, custom_type: "pi-graft.v1", payload: d1, cite: "cite-1" },
-        { session: "s1", entry_id: "c2", timestamp: "2026-12-03T00:00:02Z", order: 2, custom_type: "pi-graft.v1", payload: d2, cite: "cite-2" },
+        {
+          session: "s1",
+          entry_id: "c1",
+          timestamp: "2026-12-03T00:00:01Z",
+          order: 1,
+          custom_type: "pi-graft.v1",
+          payload: d1,
+          cite: "cite-1",
+        },
+        {
+          session: "s1",
+          entry_id: "c2",
+          timestamp: "2026-12-03T00:00:02Z",
+          order: 2,
+          custom_type: "pi-graft.v1",
+          payload: d2,
+          cite: "cite-2",
+        },
       ],
     });
     assert.equal(status, 0, `plugin failed: ${stderr}`);
-    const rows = (JSON.parse(stdout) as { tables: { graft_items: { rows: Array<Record<string, unknown>> } } }).tables.graft_items.rows;
+    const rows = (JSON.parse(stdout) as { tables: { graft_items: { rows: Array<Record<string, unknown>> } } }).tables
+      .graft_items.rows;
     const d1row = rows.find((r) => r.id === "D1");
     assert.equal(d1row?.status, "superseded");
     assert.equal(d1row?.authority, "human");
@@ -183,7 +250,16 @@ describe("remember-plugin.ts round-trip", () => {
       schema_version: 1,
       repo: { root: "/repo" },
       parent_sessions: {},
-      entries: [{ session: "s1", entry_id: "c1", timestamp: "2026-12-03T00:00:01Z", order: 1, custom_type: "pi-graft.v1", payload }],
+      entries: [
+        {
+          session: "s1",
+          entry_id: "c1",
+          timestamp: "2026-12-03T00:00:01Z",
+          order: 1,
+          custom_type: "pi-graft.v1",
+          payload,
+        },
+      ],
     });
     assert.equal(status, 0, `plugin failed: ${stderr}`);
     assert.deepEqual((JSON.parse(stdout) as { signals: { paths: string[] } }).signals.paths, ["src/in.ts"]);

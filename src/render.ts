@@ -75,7 +75,10 @@ export function renderCheckpoint(
   if (opts.earlierContext?.trim()) block("Earlier context", opts.earlierContext.trim());
 
   // 3. Critical context
-  list("Critical context", reduced.critical_context.map((x) => x.text));
+  list(
+    "Critical context",
+    reduced.critical_context.map((x) => x.text),
+  );
 
   // 4. Decisions (with why)
   list("Settled decisions", [
@@ -104,7 +107,10 @@ export function renderCheckpoint(
   );
 
   // 7. Modified files
-  list("Modified files", reduced.modified_files.map((m) => (m.change ? `${m.path} — ${m.change}` : m.path)));
+  list(
+    "Modified files",
+    reduced.modified_files.map((m) => (m.change ? `${m.path} — ${m.change}` : m.path)),
+  );
 
   // 8. Open issues
   list("Open issues (unresolved)", rs.open_issues);
@@ -119,7 +125,10 @@ export function renderCheckpoint(
   list("Pitfalls", [...reduced.pitfalls.map((p) => p.statement), ...(opts.extraPitfalls ?? [])]);
 
   if (!fork) {
-    list("Key files", reduced.key_files.map((k) => `${k.path} [${k.role}]`));
+    list(
+      "Key files",
+      reduced.key_files.map((k) => `${k.path} [${k.role}]`),
+    );
     if (opts.fileOps) {
       const fmt = (label: string, paths: Iterable<string> | undefined): string | undefined => {
         const files = paths ? [...paths].sort().slice(0, MAX_FILE_OPS) : [];
@@ -127,9 +136,11 @@ export function renderCheckpoint(
       };
       list(
         "Files touched in compacted span",
-        [fmt("Edited", opts.fileOps.edited), fmt("Written", opts.fileOps.written), fmt("Read", opts.fileOps.read)].filter(
-          (x): x is string => Boolean(x),
-        ),
+        [
+          fmt("Edited", opts.fileOps.edited),
+          fmt("Written", opts.fileOps.written),
+          fmt("Read", opts.fileOps.read),
+        ].filter((x): x is string => Boolean(x)),
       );
     }
     if (opts.uncoveredRounds && opts.uncoveredRounds > 0) {
@@ -144,7 +155,11 @@ export function renderCheckpoint(
 }
 
 /** Fork Turn 1 goal block: thin wrapper over `renderCheckpoint(…, "fork")`. */
-export function buildGoalBlock(goal: string, reduced: ReducedGraft, opts: Omit<CheckpointRenderOptions, "goal"> = {}): string {
+export function buildGoalBlock(
+  goal: string,
+  reduced: ReducedGraft,
+  opts: Omit<CheckpointRenderOptions, "goal"> = {},
+): string {
   return renderCheckpoint(reduced, "fork", { ...opts, goal });
 }
 

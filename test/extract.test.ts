@@ -5,9 +5,9 @@ import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-wor
 import { defaultConfig } from "../src/config.ts";
 import {
   buildExtractionPrompt,
+  type CompletionInterface,
   extractState,
   reconcileWireMessages,
-  type CompletionInterface,
 } from "../src/extract.ts";
 import { createGraftExtension } from "../src/index.ts";
 import { uncoveredWindow } from "../src/lineage.ts";
@@ -61,7 +61,10 @@ function recordingCompletion(replies: unknown[]) {
 }
 
 function baseInput(branch: SessionEntry[], completion: CompletionInterface, previous?: StoredGraftEntry) {
-  const projection = [SYSTEM, ...branch.filter((e) => e.type === "message").map((e) => (e as never as { message: unknown }).message)];
+  const projection = [
+    SYSTEM,
+    ...branch.filter((e) => e.type === "message").map((e) => (e as never as { message: unknown }).message),
+  ];
   return {
     cwd: "/repo",
     model: { provider: "anthropic", id: "claude-x" } as never,
@@ -146,7 +149,11 @@ describe("extraction retry + gates", () => {
 
   it("a tool-call reply is retried with the call withheld", async () => {
     const branch = [msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y")];
-    const toolReply = { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "read", arguments: {} }], stopReason: "toolUse" };
+    const toolReply = {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "c1", name: "read", arguments: {} }],
+      stopReason: "toolUse",
+    };
     const { completion, calls } = recordingCompletion([toolReply, reply(JSON.stringify(DELTA))]);
     const out = await extractState(baseInput(branch, completion));
     assert.equal(out.status, "appended");
@@ -204,7 +211,10 @@ describe("extraction retry + gates", () => {
   it("no headroom: never calls the model", async () => {
     const branch = [msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y")];
     const { completion, calls } = recordingCompletion([]);
-    const out = await extractState({ ...baseInput(branch, completion), usage: { tokens: 199_000, contextWindow: 200_000 } });
+    const out = await extractState({
+      ...baseInput(branch, completion),
+      usage: { tokens: 199_000, contextWindow: 200_000 },
+    });
     assert.equal(out.status, "no_headroom");
     assert.equal(calls.length, 0);
   });
@@ -308,7 +318,10 @@ function fakeHost(opts: { completion?: CompletionInterface; enabled?: boolean; u
       getSessionId: () => "s1",
       getHeader: () => null,
       buildSessionProjection: () => ({
-        messages: [SYSTEM, ...branch.filter((e) => e.type === "message").map((e) => (e as never as { message: unknown }).message)],
+        messages: [
+          SYSTEM,
+          ...branch.filter((e) => e.type === "message").map((e) => (e as never as { message: unknown }).message),
+        ],
       }),
     },
     getContextUsage: () => ({ tokens: 1_000, contextWindow: 200_000, percent: opts.usage?.percent ?? 0.5 }),
@@ -356,7 +369,10 @@ describe("/annotate + /graft", () => {
     const { completion, calls } = recordingCompletion([reply(JSON.stringify(DELTA))]);
     const host = fakeHost({ completion });
     host.branch.push(msg("u1", null, "user", "x", 10), msg("a1", "u1", "assistant", "y", 11));
-    const wire = [{ ...SYSTEM, content: "transformed prompt" }, (host.branch[0] as never as { message: unknown }).message];
+    const wire = [
+      { ...SYSTEM, content: "transformed prompt" },
+      (host.branch[0] as never as { message: unknown }).message,
+    ];
     for (const h of host.handlers.get("context_with_system") ?? []) {
       assert.equal(h({ type: "context_with_system", messages: wire }, host.ctx), undefined);
     }
@@ -374,7 +390,11 @@ describe("/annotate + /graft", () => {
       id: "a1",
       parentId: "u1",
       timestamp: "t",
-      message: { role: "assistant", content: [{ type: "toolCall", id: "t1", name: "read", arguments: {} }], timestamp: 2 },
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "t1", name: "read", arguments: {} }],
+        timestamp: 2,
+      },
     } as unknown as SessionEntry);
     await host.commands.get("annotate")!("", host.ctx);
     assert.equal(calls.length, 0);
@@ -428,8 +448,19 @@ describe("stale context guards", () => {
   const STALE = "Context is stale after session replacement";
   function staleCtx(): ExtensionContext {
     const err = new Error(STALE);
-    const ctx = { cwd: "/repo", isIdle: () => { throw err; }, isProjectTrusted: () => false, ui: { notify: () => {} } };
-    Object.defineProperty(ctx, "sessionManager", { get() { throw err; } });
+    const ctx = {
+      cwd: "/repo",
+      isIdle: () => {
+        throw err;
+      },
+      isProjectTrusted: () => false,
+      ui: { notify: () => {} },
+    };
+    Object.defineProperty(ctx, "sessionManager", {
+      get() {
+        throw err;
+      },
+    });
     return ctx as unknown as ExtensionContext;
   }
 

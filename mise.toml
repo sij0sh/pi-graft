@@ -1,20 +1,25 @@
 [tools]
 node = "22.19.0"
+gitleaks = "8.24.3"
+
+[settings]
+lockfile = true
 
 [tasks.setup]
 run = "npm install"
 
-[tasks.test]
-run = "npm test"
+[tasks.arch]
+run = "npm run arch"
 
 [tasks.lint]
 run = "npm run lint"
 
-[tasks.arch]
-run = "npm run arch"
+[tasks.test]
+run = "npm test"
 
-[tasks.validate]
-run = "npm run validate"
+[tasks.secrets]
+run = "gitleaks detect --no-banner --redact"
 
 [tasks.check]
+depends = ["secrets"]
 run = "npm run check"

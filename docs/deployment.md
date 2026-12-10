@@ -6,7 +6,7 @@
 
 - **Runtime:** Node `22.19.0` (pinned in [mise.toml](../mise.toml)). No Python: the `remember` Fact-Plugin is [src/remember-plugin.ts](../src/remember-plugin.ts).
 - **`retcon` dependency:** pinned to a git tag in [package.json](../package.json) (`"retcon": "git+ssh://git@github.com/sij0sh/retcon.git#vX.Y.Z"`). `retcon` ships only built `dist/` (gitignored), so npm runs its `prepare` script (`tsc -p tsconfig.build.json`) at install time; no prebuilt artifact is needed. Bump the tag when retcon bumps. Switch to a published `retcon` semver range once the name is available on npm.
-- **Credentials:** See [.agents/credentials.yaml](../.agents/credentials.yaml) for `NPM_TOKEN` (npm publish), `GITHUB_SSH_KEY` (git push/tags), and `PI_AUTH_JSON` (live Pi verification).
+- **Credentials:** `NPM_TOKEN` (npm publish), `GITHUB_SSH_KEY` (git push/tags), and `~/.pi/agent/auth.json` via `/login` (live Pi verification).
 
 ## Pre-Publish Verification
 
@@ -18,9 +18,10 @@ mise exec -- npm run eval
 ```
 
 `npm run check` runs:
+
 1. `npm run typecheck` (`tsc --noEmit`)
-2. `npm run lint` (`npm run arch` boundary enforcement for INV-GRAFT-002/005/006)
-3. `npm run validate` (closed-schema external context, constraints, and env-var closure check)
+2. `npm run lint` (`biome check .` + `npm run arch` boundary enforcement)
+3. `npm run knip` (unused files, dependencies, and exports)
 4. `npm test` (`node --experimental-strip-types --no-warnings --test test/*.test.ts`)
 
 ## Live-Pi Verification Gate
@@ -28,6 +29,7 @@ mise exec -- npm run eval
 Before tagging a public release, verify against a live credentialed Pi session (`~/.pi/agent/auth.json` via `/login`):
 
 1. Run live evals against real Pi sessions:
+
    ```bash
    mise exec -- npm run eval:live
    ```
@@ -39,11 +41,14 @@ Before tagging a public release, verify against a live credentialed Pi session (
    - Set `dependencies.retcon` in [package.json](../package.json) to the target git tag (`git+ssh://git@github.com/sij0sh/retcon.git#vX.Y.Z`) or a published semver range.
    - Regenerate `package-lock.json` (`mise exec -- npm install`) and re-run `mise exec -- npm run check`.
 2. **Verify package tarball contents:**
+
    ```bash
    npm pack --dry-run
    ```
+
    Confirm only the intended `files` (`src`, `schemas`, `README.md`, `package.json`, and license/docs if added) are packed, and that `.env*`, `evals/results/`, and `.agents/` are absent.
 3. **Publish & tag:**
+
    ```bash
    npm publish
    git tag -a "v$(node -p 'require(\"./package.json\").version')" -m "Release v..."

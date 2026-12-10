@@ -1,8 +1,4 @@
-import type {
-  ExtensionAPI,
-  ExtensionCommandContext,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ExtractUsage } from "./extract.ts";
 import { uncoveredWindow } from "./lineage.ts";
 import { findLatestEntry, type GraftEntry, type StoredGraftEntry } from "./schema.ts";
@@ -87,7 +83,7 @@ export function registerCommands(pi: ExtensionAPI, host: CommandHost): void {
   });
 
   const graftStatusHandler = async (_args: string, cmdCtx: ExtensionContext): Promise<void> => {
-    let branch;
+    let branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>;
     try {
       if (isContextStale(cmdCtx)) return;
       host.absorb?.(cmdCtx);

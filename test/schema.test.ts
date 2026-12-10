@@ -5,14 +5,14 @@ import {
   ENTRY_CUSTOM_TYPE,
   ENTRY_SCHEMA_VERSION,
   findLatestEntry,
+  type GraftDeltaFields,
+  type GraftEntryV1,
   isGraftEntryV1,
   mergeGraftFields,
   parseGraftDeltaOutput,
+  type ReducedGraft,
   reduceGraftEntries,
   selectForFork,
-  type GraftDeltaFields,
-  type GraftEntryV1,
-  type ReducedGraft,
 } from "../src/schema.ts";
 
 function baseEntry(overrides: Partial<GraftEntryV1> = {}): GraftEntryV1 {
@@ -138,22 +138,14 @@ describe("pi-graft.v1 schema validation (legacy read)", () => {
 
 describe("human-authority lock", () => {
   it("demotes assistant invariants to pitfalls without a human turn (fresh)", () => {
-    const merged = mergeGraftFields(
-      undefined,
-      delta({ invariants: ["Assistant claim"] }),
-      false,
-    );
+    const merged = mergeGraftFields(undefined, delta({ invariants: ["Assistant claim"] }), false);
     assert.equal(merged.invariants.length, 0);
     assert.equal(merged.pitfalls.length, 1);
     assert.equal(merged.pitfalls[0]!.statement, "Assistant claim");
   });
 
   it("keeps assistant invariants when a human turn is present", () => {
-    const merged = mergeGraftFields(
-      undefined,
-      delta({ invariants: ["Assistant claim"] }),
-      true,
-    );
+    const merged = mergeGraftFields(undefined, delta({ invariants: ["Assistant claim"] }), true);
     assert.equal(merged.invariants.length, 1);
     assert.equal(merged.invariants[0]!.authority, "human");
     assert.equal(merged.pitfalls.length, 0);
@@ -210,16 +202,29 @@ describe("uniform paths + selectForFork reactivation", () => {
 describe("selectForFork latest-status reactivation", () => {
   const paths = ["src/api.ts"];
   const filler = (n: number) =>
-    Array.from({ length: n }, (_, i) => ({ id: `F${i}`, statement: `filler ${i}`, status: "active" as const, paths: [] }));
+    Array.from({ length: n }, (_, i) => ({
+      id: `F${i}`,
+      statement: `filler ${i}`,
+      status: "active" as const,
+      paths: [],
+    }));
 
   it("never resurrects a decision superseded before eviction", () => {
     const d1 = { id: "D1", statement: "old way", status: "active" as const, paths };
     const s1 = baseEntry({ decisions: [d1] });
-    const s2 = baseEntry({ decisions: [{ ...d1, status: "superseded" }, { id: "D2", statement: "new way", status: "active", paths }] });
+    const s2 = baseEntry({
+      decisions: [
+        { ...d1, status: "superseded" },
+        { id: "D2", statement: "new way", status: "active", paths },
+      ],
+    });
     // s3 evicts D1 past MAX_DECISIONS (24).
     const s3 = baseEntry({ decisions: [{ id: "D2", statement: "new way", status: "active", paths }, ...filler(24)] });
     const forked = selectForFork([s1, s2, s3], paths);
-    assert.equal(forked.decisions.some((d) => d.id === "D1"), false);
+    assert.equal(
+      forked.decisions.some((d) => d.id === "D1"),
+      false,
+    );
   });
 
   it("reactivates each evicted item once across many snapshots", () => {
@@ -231,17 +236,28 @@ describe("selectForFork latest-status reactivation", () => {
   });
 });
 
-
 describe("recover_hints", () => {
   const rs = { goal: "g", completed: [], in_progress: [], open_issues: [], next_step: "n" };
 
   it("parses, normalizes and omits empty hints", () => {
-    const parsed = parseGraftDeltaOutput(JSON.stringify({
-      rolling_state: rs,
-      recover_hints: { paths: ["./src/a.ts", "src/a.ts"], topics: ["Billing"], queries: ["why did we drop the cache?"] },
-    }));
-    assert.deepEqual(parsed.recover_hints, { paths: ["src/a.ts"], topics: ["billing"], queries: ["why did we drop the cache?"] });
-    const empty = parseGraftDeltaOutput(JSON.stringify({ rolling_state: rs, recover_hints: { paths: [], topics: [], queries: [] } }));
+    const parsed = parseGraftDeltaOutput(
+      JSON.stringify({
+        rolling_state: rs,
+        recover_hints: {
+          paths: ["./src/a.ts", "src/a.ts"],
+          topics: ["Billing"],
+          queries: ["why did we drop the cache?"],
+        },
+      }),
+    );
+    assert.deepEqual(parsed.recover_hints, {
+      paths: ["src/a.ts"],
+      topics: ["billing"],
+      queries: ["why did we drop the cache?"],
+    });
+    const empty = parseGraftDeltaOutput(
+      JSON.stringify({ rolling_state: rs, recover_hints: { paths: [], topics: [], queries: [] } }),
+    );
     assert.equal("recover_hints" in empty, false);
   });
 
@@ -257,11 +273,18 @@ describe("recover_hints", () => {
   });
 
   it("latest record wins; hints are never accumulated", () => {
-    const hinted = baseEntry({ coverage_end_id: "a1", recover_hints: { paths: ["src/old.ts"], topics: [], queries: [] } });
+    const hinted = baseEntry({
+      coverage_end_id: "a1",
+      recover_hints: { paths: ["src/old.ts"], topics: [], queries: [] },
+    });
     const later = baseEntry({ coverage_end_id: "a2" });
     assert.deepEqual(reduceGraftEntries([hinted]).recover_hints?.paths, ["src/old.ts"]);
     assert.equal(reduceGraftEntries([hinted, later]).recover_hints, undefined);
-    const merged = mergeGraftFields(reduceGraftEntries([hinted]), delta({ recover_hints: { paths: ["src/b.ts"], topics: [], queries: [] } }), true);
+    const merged = mergeGraftFields(
+      reduceGraftEntries([hinted]),
+      delta({ recover_hints: { paths: ["src/b.ts"], topics: [], queries: [] } }),
+      true,
+    );
     assert.deepEqual(merged.recover_hints?.paths, ["src/b.ts"]);
   });
 });
@@ -275,13 +298,15 @@ describe("phase-gate retirement and global pitfall slots", () => {
         decisions: [{ id: "D1", statement: "Investigate only before patching", status: "active", paths: [] }],
       }),
     ]);
-    const parsed = parseGraftDeltaOutput(JSON.stringify({
-      rolling_state: rs,
-      decisions: [
-        { id: "D1", status: "superseded" },
-        { id: "D99", status: "superseded" },
-      ],
-    }));
+    const parsed = parseGraftDeltaOutput(
+      JSON.stringify({
+        rolling_state: rs,
+        decisions: [
+          { id: "D1", status: "superseded" },
+          { id: "D99", status: "superseded" },
+        ],
+      }),
+    );
     const merged = mergeGraftFields(prev, parsed, true);
     assert.equal(merged.decisions.length, 1);
     assert.equal(merged.decisions[0]!.id, "D1");
@@ -307,6 +332,9 @@ describe("phase-gate retirement and global pitfall slots", () => {
     assert.ok(merged.pitfalls.some((p) => p.statement === "global oom hazard"));
     assert.ok(merged.pitfalls.some((p) => p.statement === "global lock quirk"));
     assert.ok(merged.pitfalls.some((p) => p.statement === "scoped-15"));
-    assert.equal(merged.pitfalls.some((p) => p.statement === "scoped-0"), false);
+    assert.equal(
+      merged.pitfalls.some((p) => p.statement === "scoped-0"),
+      false,
+    );
   });
 });

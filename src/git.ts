@@ -1,5 +1,4 @@
-import { execFile } from "node:child_process";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -52,10 +51,7 @@ export function parsePorcelainDirtyFiles(stdout: string): string[] {
  * Deterministically collects `git_head` and `dirty_files` at annotation time.
  * Never throws: returns `{ git_head: null, dirty_files: [] }` outside git repos.
  */
-export async function probeGitState(
-  cwd: string,
-  runGit: GitRunner = defaultGitRunner,
-): Promise<GitState> {
+export async function probeGitState(cwd: string, runGit: GitRunner = defaultGitRunner): Promise<GitState> {
   let git_head: string | null = null;
   let dirty_files: string[] = [];
 

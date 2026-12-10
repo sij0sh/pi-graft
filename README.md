@@ -240,13 +240,13 @@ Touches: `src/slices.ts`, `recover_hints`, `parentSession`, `800-token primer`
 
 Every part is either derived from the notes, read live at compile time, or copied verbatim from your conversation. Nothing here is a paraphrase of a paraphrase.
 
-| Part | Contents | Why it is there |
-|---|---|---|
-| **Brief** | Goal, already done, in progress on disk, open issues, settled decisions, abandoned approaches with reasons, next step. | State, not narrative: what is true right now. |
-| **Live reads** | `git status`, a bounded diff when the tree is dirty, and up to 16 text files read from disk, 48 KB in total. | The assistant sees actual content, so it has no reason to open anything again. |
-| **Hand-off** | "Context refreshed from session lineage. Branch main @ abc1234567 (dirty). Next: ..." | One line that closes the prelude and states the next action. |
-| **Verbatim tail** | The last 4 complete rounds, aborted partial replies removed, trimmed to 16k tokens with tool pairs kept intact. | Tone, half-finished edits and in-flight detail survive exactly. |
-| **Seed entry** | A hidden `pi-graft.v2` watermark at the fork's last message. The model never reads it. | The next checkpoint covers only new work. |
+| Part              | Contents                                                                                                               | Why it is there                                                                |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| **Brief**         | Goal, already done, in progress on disk, open issues, settled decisions, abandoned approaches with reasons, next step. | State, not narrative: what is true right now.                                  |
+| **Live reads**    | `git status`, a bounded diff when the tree is dirty, and up to 16 text files read from disk, 48 KB in total.           | The assistant sees actual content, so it has no reason to open anything again. |
+| **Hand-off**      | "Context refreshed from session lineage. Branch main @ abc1234567 (dirty). Next: ..."                                  | One line that closes the prelude and states the next action.                   |
+| **Verbatim tail** | The last 4 complete rounds, aborted partial replies removed, trimmed to 16k tokens with tool pairs kept intact.        | Tone, half-finished edits and in-flight detail survive exactly.                |
+| **Seed entry**    | A hidden `pi-graft.v2` watermark at the fork's last message. The model never reads it.                                 | The next checkpoint covers only new work.                                      |
 
 From a replay of one real session on an earlier version: 65.6k tokens to 14.6k (78% smaller), compiled in under a second. Live cache-hit measurements on real providers are still being collected; the shrink gate is what protects users meanwhile.
 
@@ -262,11 +262,11 @@ The pipeline on one page, then the thresholds that start it and the switches tha
 
 **Triggers (defaults)**
 
-| Situation | Take notes | Fork |
-|---|---|---|
-| Assistant finished a task | From **10%** of the window, after 2 new rounds | From **20%** |
-| Assistant still working | From **45%**, once per 10-point band | From **70%**: the run stops, forks, and resumes |
-| You quit Pi | Only if the cache is under 4.5 minutes old | From **20%**: the fork waits for `pi --continue` |
+| Situation                 | Take notes                                     | Fork                                             |
+| ------------------------- | ---------------------------------------------- | ------------------------------------------------ |
+| Assistant finished a task | From **10%** of the window, after 2 new rounds | From **20%**                                     |
+| Assistant still working   | From **45%**, once per 10-point band           | From **70%**: the run stops, forks, and resumes  |
+| You quit Pi               | Only if the cache is under 4.5 minutes old     | From **20%**: the fork waits for `pi --continue` |
 
 Brakes: no automatic fork within 2 rounds of the last one, none during a tool call, never twice on the same leaf. A fork is used only if it is at least 15% smaller; otherwise it is deleted and triggers wait for 8,000 more tokens.
 
@@ -278,14 +278,14 @@ Brakes: no automatic fork within 2 rounds of the last one, none during a tool ca
 
 **Commands and settings**
 
-| Control | Effect |
-|---|---|
-| `/splice [focus]` | Record, compile and switch now. `/fork-compact` is an alias. |
-| `/splice --dry` | Compile and report the size, then delete the fork. No switch. |
-| `/annotate --force` | Record a checkpoint now, and report the share of tokens served from cache. |
-| `/graft` (alias `/reel`) | Print the latest notes: goal, next step, counts, uncovered rounds. |
-| `~/.pi/agent/pi-graft.json` | Thresholds, tail size, shrink gate. A missing file means defaults. |
-| `.pi/pi-graft.json` | Project override, read only after the project is trusted. |
+| Control                     | Effect                                                                     |
+| --------------------------- | -------------------------------------------------------------------------- |
+| `/splice [focus]`           | Record, compile and switch now. `/fork-compact` is an alias.               |
+| `/splice --dry`             | Compile and report the size, then delete the fork. No switch.              |
+| `/annotate --force`         | Record a checkpoint now, and report the share of tokens served from cache. |
+| `/graft` (alias `/reel`)    | Print the latest notes: goal, next step, counts, uncovered rounds.         |
+| `~/.pi/agent/pi-graft.json` | Thresholds, tail size, shrink gate. A missing file means defaults.         |
+| `.pi/pi-graft.json`         | Project override, read only after the project is trusted.                  |
 
 Invalid values throw and get reported rather than silently falling back. `compactTakeover: "native"` leaves Pi's own summarizer in charge.
 

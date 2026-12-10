@@ -7,3 +7,4 @@ __pycache__/
 evals/results/
 .agents/artifacts/
 .agents/plans/
+.agents/readme/

@@ -1,35 +1,24 @@
-import { dirname, join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { compileSplicedFork } from "./assemble.ts";
-import {
-  AUTO_DISPATCH_ARG,
-  cacheRatio,
-  registerCommands,
-  type RecordOutcome,
-  type RecordReason,
-} from "./commands.ts";
+import { AUTO_DISPATCH_ARG, cacheRatio, type RecordOutcome, type RecordReason, registerCommands } from "./commands.ts";
 import { handleBeforeCompact } from "./compact.ts";
 import { loadConfig as defaultLoadConfig, type GraftConfig, type ModelPair } from "./config.ts";
 import {
+  type CompletionInterface,
   createRegistryCompletion,
+  type ExtractResult,
   extractState,
   reconcileWireMessages,
-  type CompletionInterface,
-  type ExtractResult,
 } from "./extract.ts";
 import type { GitRunner } from "./git.ts";
-import {
-  findLatestParentEntry,
-  hasUnresolvedToolCalls,
-  uncoveredWindow,
-  type LineageFileReader,
-} from "./lineage.ts";
+import { findLatestParentEntry, hasUnresolvedToolCalls, type LineageFileReader, uncoveredWindow } from "./lineage.ts";
 import { createNativeSummarizer, type NativeSummarizer } from "./native-summary.ts";
-import { buildRefIndex, findLatestEntry, refIndexToRows, ENTRY_CUSTOM_TYPE, type StoredGraftEntry } from "./schema.ts";
+import { buildRefIndex, ENTRY_CUSTOM_TYPE, findLatestEntry, refIndexToRows, type StoredGraftEntry } from "./schema.ts";
 import { absorbSidecar, clearWorkerFailure, consumeWorkerFailure, isPidAlive } from "./sidecar.ts";
 import { spawnDetachedWorker, WORKER_ENV, type WorkerExtractJob, type WorkerJob } from "./spawn.ts";
-import { createSpliceRunner, defaultGetPiDefaults, safe, type SpliceState } from "./splice.ts";
+import { createSpliceRunner, defaultGetPiDefaults, type SpliceState, safe } from "./splice.ts";
 import { isContextStale, switchToFork } from "./switch.ts";
 
 /**
@@ -276,7 +265,11 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       } catch (error) {
         if (manual || !configErrorReported) {
           configErrorReported = true;
-          notify(ctx, `pi-graft: invalid config (${error instanceof Error ? error.message : String(error)})`, "warning");
+          notify(
+            ctx,
+            `pi-graft: invalid config (${error instanceof Error ? error.message : String(error)})`,
+            "warning",
+          );
         }
         return { status: "skipped", reason: "invalid_config" };
       }
@@ -348,11 +341,14 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
         }
         if (process.env.PI_GRAFT_DEBUG) {
           // Opt-in telemetry for cache verification (`pi -p` drops UI notices).
-          console.error(`[pi-graft] extract ${JSON.stringify({ reason, status: result.status, usage: result.usage, coldRisk: result.coldRisk, error: result.error })}`);
+          console.error(
+            `[pi-graft] extract ${JSON.stringify({ reason, status: result.status, usage: result.usage, coldRisk: result.coldRisk, error: result.error })}`,
+          );
         }
         if (result.status !== "appended" || !result.entry) {
           if (result.status === "failed") lastFailedLeafId = window.coverageEndId;
-          if (result.status === "failed" && manual) notify(ctx, `pi-graft: extraction failed (${result.error})`, "warning");
+          if (result.status === "failed" && manual)
+            notify(ctx, `pi-graft: extraction failed (${result.error})`, "warning");
           return { status: "skipped", reason: result.status, error: result.error };
         }
         // The session may have moved on while the model replied.
@@ -372,7 +368,8 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
         if (config.extract.notifyOnExtract && !manual) {
           notify(ctx, `pi-graft: recorded (${reason}; ${cacheRatio(result.usage)})`, "info");
         }
-        if (result.coldRisk) notify(ctx, "pi-graft: extraction prefix could not be anchored (cache:cold-risk)", "warning");
+        if (result.coldRisk)
+          notify(ctx, "pi-graft: extraction prefix could not be anchored (cache:cold-risk)", "warning");
         return { status: "appended", entry: result.entry, usage: result.usage, coldRisk: result.coldRisk };
       })();
 
@@ -420,7 +417,11 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     });
 
     /** Freezes the extraction half of a job (same inputs as `runRecord`). */
-    const freezeExtract = async (ctx: ExtensionContext, config: GraftConfig, budgetMs: number): Promise<WorkerExtractJob> => {
+    const freezeExtract = async (
+      ctx: ExtensionContext,
+      config: GraftConfig,
+      budgetMs: number,
+    ): Promise<WorkerExtractJob> => {
       const off = noExtract(config, budgetMs);
       if (!config.extract.enabled || !ctx.model) return off;
       const branch = ctx.sessionManager.getBranch();
@@ -491,7 +492,9 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
 
     /** Shutdown: freeze and hand off to a detached worker so Pi exits immediately. */
     const onShutdown = async (ctx: ExtensionContext): Promise<void> => {
-      const sessionFile = spawnWorker ? safe(() => (isContextStale(ctx) ? undefined : ctx.sessionManager.getSessionFile?.())) : undefined;
+      const sessionFile = spawnWorker
+        ? safe(() => (isContextStale(ctx) ? undefined : ctx.sessionManager.getSessionFile?.()))
+        : undefined;
       if (!spawnWorker || !sessionFile) {
         await runSplice(ctx, "shutdown");
         return;
@@ -511,7 +514,11 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     // ---------------------------------------------------------------- automatic triggers
 
     /** Record-only checkpoint when usage crosses the extract thresholds. */
-    const maybeRecord = async (ctx: ExtensionContext, kind: "idle" | "mid_session", config: GraftConfig): Promise<void> => {
+    const maybeRecord = async (
+      ctx: ExtensionContext,
+      kind: "idle" | "mid_session",
+      config: GraftConfig,
+    ): Promise<void> => {
       const ex = config.extract;
       if (!ex.enabled) return;
       const usage = safe(() => ctx.getContextUsage());
@@ -551,7 +558,8 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
           }
         }
         const percent = safe(() => ctx.getContextUsage())?.percent ?? 0;
-        const spliceThreshold = kind === "idle" ? config.splice.idleThresholdPercent : config.splice.midSessionThresholdPercent;
+        const spliceThreshold =
+          kind === "idle" ? config.splice.idleThresholdPercent : config.splice.midSessionThresholdPercent;
         if (config.splice.enabled && percent >= spliceThreshold) {
           // Splice records first; if it does not fire, fall back to record-only.
           if (await runSplice(ctx, kind)) return;
@@ -657,28 +665,27 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
 export default createGraftExtension();
 
 export { AUTO_PENDING_TTL_MS, type RecordOutcome, type RecordReason } from "./commands.ts";
-export { resolveSpliceModel, SHUTDOWN_EXTRACT_CAP_MS } from "./splice.ts";
-export { sidecarPathFor, readSidecar, absorbSidecar } from "./sidecar.ts";
-export type { WorkerJob } from "./spawn.ts";
-
+export { defaultConfig, type GraftConfig, loadConfig } from "./config.ts";
+export { type ExtractResult, extractState } from "./extract.ts";
+export { extractTailMessages, lastMessageEntryId, loadLineageEntries } from "./lineage.ts";
+export { type CheckpointMode, renderCheckpoint } from "./render.ts";
 export {
   ENTRY_CUSTOM_TYPE,
   ENTRY_CUSTOM_TYPE_V1,
   ENTRY_SCHEMA_VERSION,
-  LEGACY_ENTRY_CUSTOM_TYPES,
   findLatestEntry,
+  type GraftEntry,
+  type GraftEntryV1,
   isEntryCustomType,
   isGraftEntry,
   isGraftEntryV1,
+  LEGACY_ENTRY_CUSTOM_TYPES,
   mergeGraftFields,
+  type ReducedGraft,
   reduceGraftEntries,
   selectForFork,
   toGraftEntry,
-  type GraftEntry,
-  type GraftEntryV1,
-  type ReducedGraft,
 } from "./schema.ts";
-export { renderCheckpoint, type CheckpointMode } from "./render.ts";
-export { loadConfig, defaultConfig, type GraftConfig } from "./config.ts";
-export { loadLineageEntries, extractTailMessages, lastMessageEntryId } from "./lineage.ts";
-export { extractState, type ExtractResult } from "./extract.ts";
+export { absorbSidecar, readSidecar, sidecarPathFor } from "./sidecar.ts";
+export type { WorkerJob } from "./spawn.ts";
+export { resolveSpliceModel, SHUTDOWN_EXTRACT_CAP_MS } from "./splice.ts";

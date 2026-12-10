@@ -424,7 +424,9 @@ export function cleanRecoverHints(value: unknown): RecoverHints | undefined {
   const hints: RecoverHints = {
     paths: cleanPaths(value.paths).slice(0, MAX_RECOVER_PATHS),
     topics: cleanStringList(
-      Array.isArray(value.topics) ? value.topics.map((t) => (typeof t === "string" ? t.toLowerCase() : t)) : value.topics,
+      Array.isArray(value.topics)
+        ? value.topics.map((t) => (typeof t === "string" ? t.toLowerCase() : t))
+        : value.topics,
       MAX_TOPICS,
       64,
     ),
@@ -489,7 +491,8 @@ export function refIndexFromRows(rows: unknown): Map<string, RefTarget> | undefi
   if (!Array.isArray(rows)) return undefined;
   const index = new Map<string, RefTarget>();
   for (const row of rows) {
-    if (!Array.isArray(row) || typeof row[0] !== "string" || typeof row[1] !== "string" || typeof row[2] !== "string") continue;
+    if (!Array.isArray(row) || typeof row[0] !== "string" || typeof row[1] !== "string" || typeof row[2] !== "string")
+      continue;
     index.set(row[0], { entryId: row[1], role: row[2] });
   }
   return index;
@@ -571,8 +574,16 @@ export function applyRefRules(
         (i, refs) => (typeof i === "string" ? i : { ...i, evidence_refs: refs }),
       ),
       dead_ends: keep(delta.dead_ends, (d) => d.evidence_refs, withRefs),
-      critical_context: keep(delta.critical_context ?? [], (c) => c.refs, (c, refs) => ({ ...c, refs })),
-      modified_files: keep(delta.modified_files ?? [], (m) => m.refs, (m, refs) => ({ ...m, refs })),
+      critical_context: keep(
+        delta.critical_context ?? [],
+        (c) => c.refs,
+        (c, refs) => ({ ...c, refs }),
+      ),
+      modified_files: keep(
+        delta.modified_files ?? [],
+        (m) => m.refs,
+        (m, refs) => ({ ...m, refs }),
+      ),
       verification,
     },
   };
@@ -659,9 +670,7 @@ export function parseGraftDelta(raw: Record<string, unknown>): GraftDeltaFields 
   }
 
   const topics = cleanStringList(
-    Array.isArray(raw.topics)
-      ? raw.topics.map((t) => (typeof t === "string" ? t.toLowerCase() : t))
-      : raw.topics,
+    Array.isArray(raw.topics) ? raw.topics.map((t) => (typeof t === "string" ? t.toLowerCase() : t)) : raw.topics,
     MAX_TOPICS,
     64,
   );
@@ -673,9 +682,7 @@ export function parseGraftDelta(raw: Record<string, unknown>): GraftDeltaFields 
       const item = raw.decisions[i];
       if (!isRecord(item)) continue;
       const rawStatus = typeof item.status === "string" ? item.status.trim().toLowerCase() : "active";
-      const status: DecisionStatus = DECISION_STATUS_SET.has(rawStatus)
-        ? (rawStatus as DecisionStatus)
-        : "active";
+      const status: DecisionStatus = DECISION_STATUS_SET.has(rawStatus) ? (rawStatus as DecisionStatus) : "active";
       const rawId = cleanText(item.id, 24);
       const statement = cleanText(item.statement, MAX_TEXT_CHARS);
       const isRetirementStub = !statement && Boolean(rawId) && (status === "superseded" || status === "rejected");
@@ -732,9 +739,7 @@ export function parseGraftDelta(raw: Record<string, unknown>): GraftDeltaFields 
         invariants.push({
           statement,
           paths: cleanPaths(item.paths),
-          authority: item.authority === "human" || item.authority === "assistant"
-            ? item.authority
-            : "assistant",
+          authority: item.authority === "human" || item.authority === "assistant" ? item.authority : "assistant",
           ...(item.evidence_refs !== undefined ? { evidence_refs: cleanRefs(item.evidence_refs) } : {}),
         });
       }
@@ -772,9 +777,7 @@ export function parseGraftDelta(raw: Record<string, unknown>): GraftDeltaFields 
       if (!path || seenPaths.has(path)) continue;
       seenPaths.add(path);
       const rawRole = typeof item.role === "string" ? item.role.trim().toLowerCase() : "reference";
-      const role: KeyFileRole = KEY_FILE_ROLE_SET.has(rawRole)
-        ? (rawRole as KeyFileRole)
-        : "reference";
+      const role: KeyFileRole = KEY_FILE_ROLE_SET.has(rawRole) ? (rawRole as KeyFileRole) : "reference";
       key_files.push({ path: path.slice(0, 240), role });
     }
   }
@@ -858,10 +861,7 @@ export function parseGraftDelta(raw: Record<string, unknown>): GraftDeltaFields 
 
 // ---------------------------------------------------------------- merge
 
-function normalizeDeltaInvariants(
-  items: GraftDeltaFields["invariants"],
-  hasHumanTurn: boolean,
-): LedgerInvariant[] {
+function normalizeDeltaInvariants(items: GraftDeltaFields["invariants"], hasHumanTurn: boolean): LedgerInvariant[] {
   const out: LedgerInvariant[] = [];
   for (const item of items) {
     if (typeof item === "string") {
@@ -904,7 +904,10 @@ function rollingOf(rs: GraftDeltaFields["rolling_state"]): RollingState {
   return { completed: rs.completed, in_progress: rs.in_progress, open_issues: rs.open_issues };
 }
 
-function mergeCritical(prev: readonly CriticalContextItem[], next: readonly CriticalContextItem[]): CriticalContextItem[] {
+function mergeCritical(
+  prev: readonly CriticalContextItem[],
+  next: readonly CriticalContextItem[],
+): CriticalContextItem[] {
   const byText = new Map<string, CriticalContextItem>();
   for (const item of [...prev, ...next]) {
     const existing = byText.get(item.text);
@@ -952,7 +955,11 @@ export function normalizeReduced(r: ReducedGraft): ReducedGraft {
     modified_files: r.modified_files ?? [],
     verification: r.verification ?? [],
     continuation: r.continuation ?? { goal: rs.goal ?? "", approach: "", next_step: rs.next_step ?? "" },
-    rolling_state: { completed: rs.completed ?? [], in_progress: rs.in_progress ?? [], open_issues: rs.open_issues ?? [] },
+    rolling_state: {
+      completed: rs.completed ?? [],
+      in_progress: rs.in_progress ?? [],
+      open_issues: rs.open_issues ?? [],
+    },
   };
 }
 
@@ -1115,9 +1122,8 @@ export function mergeGraftFields(
   const key_files = Array.from(keyFilesByPath.values()).slice(-MAX_KEY_FILES);
 
   const rolling_state: RollingState = {
-    completed: delta.rolling_state.completed.length > 0
-      ? delta.rolling_state.completed
-      : previous.rolling_state.completed,
+    completed:
+      delta.rolling_state.completed.length > 0 ? delta.rolling_state.completed : previous.rolling_state.completed,
     in_progress: delta.rolling_state.in_progress,
     open_issues: delta.rolling_state.open_issues,
   };
@@ -1228,17 +1234,13 @@ export function reduceGraftEntries(entries: readonly AnyGraftEntry[]): ReducedGr
  * Path-anchored reactivation: walk full S1..Sn lineage and recover items
  * evicted by MAX_* caps whenever `workingPaths` touches one of their paths.
  */
-export function selectForFork(
-  lineageIn: readonly AnyGraftEntry[],
-  workingPaths: readonly string[],
-): ReducedGraft {
+export function selectForFork(lineageIn: readonly AnyGraftEntry[], workingPaths: readonly string[]): ReducedGraft {
   const lineage = lineageIn.map(upgradeEntry);
   const reduced = reduceGraftEntries(lineage);
   const activeDecisions = reduced.decisions.filter((d) => d.status === "active");
   if (workingPaths.length === 0) return { ...reduced, decisions: activeDecisions };
   const working = new Set(workingPaths.map((p) => p.trim().replace(/^\.\//, "")));
-  const overlaps = (paths: readonly string[]): boolean =>
-    paths.some((p) => working.has(p.trim().replace(/^\.\//, "")));
+  const overlaps = (paths: readonly string[]): boolean => paths.some((p) => working.has(p.trim().replace(/^\.\//, "")));
 
   const collect = <T extends { paths?: readonly string[] }>(items: readonly T[]): T[] =>
     items.filter((i) => i.paths && overlaps(i.paths));

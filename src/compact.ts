@@ -4,9 +4,9 @@ import type {
   SessionBeforeCompactResult,
 } from "@earendil-works/pi-coding-agent";
 import type { SpliceConfig } from "./config.ts";
-import { loadLineageEntries, type LineageEntries } from "./lineage.ts";
-import { isEmptyReduced, reduceGraftEntries } from "./schema.ts";
+import { type LineageEntries, loadLineageEntries } from "./lineage.ts";
 import { renderLedgerSummary } from "./render.ts";
+import { isEmptyReduced, reduceGraftEntries } from "./schema.ts";
 
 /**
  * `session_before_compact` takeover: replaces Pi's LLM summarizer with a

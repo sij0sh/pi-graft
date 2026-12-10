@@ -8,24 +8,31 @@ import type {
   Tool,
   ToolCall,
 } from "@earendil-works/pi-ai";
-import { CHECKPOINT_SHAPE, checkpointRules, isTruncatedReply, previousStateJson, type CompletionInterface, type ExtractUsage } from "./extract.ts";
-import { probeGitState, type GitRunner } from "./git.ts";
+import {
+  CHECKPOINT_SHAPE,
+  type CompletionInterface,
+  checkpointRules,
+  type ExtractUsage,
+  isTruncatedReply,
+  previousStateJson,
+} from "./extract.ts";
+import { type GitRunner, probeGitState } from "./git.ts";
 import { loadPiLineage, type PiBranch, type PiEntry, type PiSessionFs } from "./pi-session.ts";
 import {
-  ENTRY_SCHEMA_VERSION,
   applyRefRules,
   buildRefIndex,
+  ENTRY_SCHEMA_VERSION,
+  type GraftDeltaFields,
+  type GraftEntry,
   isEntryCustomType,
   isSeedEntry,
   mergeGraftFields,
   parseGraftDelta,
-  semanticOf,
-  toGraftEntry,
-  type GraftDeltaFields,
-  type GraftEntry,
   type RefIndex,
   type RefRuleReport,
   type StoredGraftEntry,
+  semanticOf,
+  toGraftEntry,
 } from "./schema.ts";
 
 /**
@@ -80,7 +87,9 @@ function textOfContent(content: unknown): string {
     if (b?.type === "text" && typeof b.text === "string") out.push(b.text);
     else if (b?.type === "toolCall") {
       const args = JSON.stringify(b.arguments ?? {});
-      out.push(`[tool call ${String(b.name)} id=${String(b.id)} ${args.length > MAX_TOOL_ARG_CHARS ? `${args.slice(0, MAX_TOOL_ARG_CHARS)}…` : args}]`);
+      out.push(
+        `[tool call ${String(b.name)} id=${String(b.id)} ${args.length > MAX_TOOL_ARG_CHARS ? `${args.slice(0, MAX_TOOL_ARG_CHARS)}…` : args}]`,
+      );
     }
   }
   return out.join("\n");
@@ -96,7 +105,11 @@ function describe(entry: PiEntry): { role: string; text: string; isError: boolea
   const role = typeof m.role === "string" ? m.role : "unknown";
   if (role === "toolResult") {
     const err = m.isError === true;
-    return { role, text: `tool: ${m.toolName ?? "?"} (call ${m.toolCallId ?? "?"}) status: ${err ? "error" : "ok"}\n${textOfContent(m.content)}`, isError: err };
+    return {
+      role,
+      text: `tool: ${m.toolName ?? "?"} (call ${m.toolCallId ?? "?"}) status: ${err ? "error" : "ok"}\n${textOfContent(m.content)}`,
+      isError: err,
+    };
   }
   if (role === "bashExecution") {
     const err = typeof m.exitCode === "number" && m.exitCode !== 0;
@@ -152,7 +165,14 @@ export class LineageHistory {
     let cur: HistoryTurn | undefined;
     for (const e of this.entries) {
       if (!cur || (e.role === "user" && cur.entries.some((x) => x.role !== "user"))) {
-        cur = { n: this.turns.length + 1, entries: [], userPreview: "", correction: false, error: false, synthetic: true };
+        cur = {
+          n: this.turns.length + 1,
+          entries: [],
+          userPreview: "",
+          correction: false,
+          error: false,
+          synthetic: true,
+        };
         this.turns.push(cur);
       }
       cur.entries.push(e);
@@ -195,16 +215,18 @@ export class LineageHistory {
   manifest(): Record<string, unknown> {
     const required = new Set(this.#required);
     const listed = this.turns.filter((t) => required.has(t.n) || t.n === this.turns.length || t.correction || t.error);
-    const turns = (this.turns.length <= MAX_MANIFEST_TURNS ? this.turns : listed.slice(-MAX_MANIFEST_TURNS)).map((t) => ({
-      turn: t.n,
-      session: t.entries[0]!.session,
-      entries: t.entries.length,
-      preview: t.userPreview || (t.synthetic ? "(retcon synthetic prefix)" : ""),
-      ...(t.synthetic ? { synthetic: true } : {}),
-      ...(t.correction ? { correction: true } : {}),
-      ...(t.error ? { error: true } : {}),
-      ...(required.has(t.n) ? { required: true } : {}),
-    }));
+    const turns = (this.turns.length <= MAX_MANIFEST_TURNS ? this.turns : listed.slice(-MAX_MANIFEST_TURNS)).map(
+      (t) => ({
+        turn: t.n,
+        session: t.entries[0]!.session,
+        entries: t.entries.length,
+        preview: t.userPreview || (t.synthetic ? "(retcon synthetic prefix)" : ""),
+        ...(t.synthetic ? { synthetic: true } : {}),
+        ...(t.correction ? { correction: true } : {}),
+        ...(t.error ? { error: true } : {}),
+        ...(required.has(t.n) ? { required: true } : {}),
+      }),
+    );
     return {
       sessions: this.sessions.length,
       totalTurns: this.turns.length,
@@ -222,7 +244,9 @@ export class LineageHistory {
     let n = start;
     for (; n < start + want && n <= this.turns.length; n += 1) {
       const t = this.turns[n - 1]!;
-      const body = t.entries.map((e) => `[ref=${e.ref}] ${e.role}${e.synthetic ? " (synthetic)" : ""}:\n${clip(e.text, MAX_ENTRY_CHARS)}`).join("\n\n");
+      const body = t.entries
+        .map((e) => `[ref=${e.ref}] ${e.role}${e.synthetic ? " (synthetic)" : ""}:\n${clip(e.text, MAX_ENTRY_CHARS)}`)
+        .join("\n\n");
       if (out.length > 0 && chars + body.length > maxChars) break;
       chars += body.length;
       out.push({ turn: n, session: t.entries[0]!.session, text: body });
@@ -239,7 +263,12 @@ export class LineageHistory {
       const e = this.entries[i]!;
       const at = e.text.toLowerCase().indexOf(q);
       if (at < 0) continue;
-      hits.push({ ref: e.ref, turn: this.turnOfEntry(i), role: e.role, snippet: e.text.slice(Math.max(0, at - 120), at + 240) });
+      hits.push({
+        ref: e.ref,
+        turn: this.turnOfEntry(i),
+        role: e.role,
+        snippet: e.text.slice(Math.max(0, at - 120), at + 240),
+      });
     }
     return { hits };
   }
@@ -266,7 +295,10 @@ const READ_TOOLS: Tool[] = [
     description: "Case-insensitive substring search over every entry of the lineage, newest first.",
     parameters: {
       type: "object",
-      properties: { query: { type: "string", minLength: 1 }, limit: { type: "integer", minimum: 1, maximum: MAX_SEARCH_HITS } },
+      properties: {
+        query: { type: "string", minLength: 1 },
+        limit: { type: "integer", minimum: 1, maximum: MAX_SEARCH_HITS },
+      },
       required: ["query"],
       additionalProperties: false,
     },
@@ -280,7 +312,8 @@ const READ_TOOLS: Tool[] = [
 
 const SUBMIT_TOOL: Tool = {
   name: "submit_checkpoint",
-  description: "Finish: submit the checkpoint delta (shape in the instructions). Rejected until required turns are read.",
+  description:
+    "Finish: submit the checkpoint delta (shape in the instructions). Rejected until required turns are read.",
   parameters: {
     type: "object",
     properties: { checkpoint: { type: "object", description: "Checkpoint delta object", additionalProperties: true } },
@@ -294,7 +327,7 @@ Read the session with the read tools (raw entries, oldest session first), then c
 
 ${CHECKPOINT_SHAPE}
 
-${checkpointRules('the [ref=...] ids shown in read_turn_range / search results (tool call ids also work)')}
+${checkpointRules("the [ref=...] ids shown in read_turn_range / search results (tool call ids also work)")}
 9. Before submitting, read every turn the manifest marks "required" (first user turn, corrections, errors, everything since the previous checkpoint). Turns marked "synthetic" are a prior fork's generated brief: prefer the original entries they summarize.`;
 
 export interface BuilderInput {
@@ -342,12 +375,22 @@ function userText(text: string): Message {
 }
 
 function toolResult(call: ToolCall, text: string, isError: boolean): Message {
-  return { role: "toolResult", toolCallId: call.id, toolName: call.name, content: [{ type: "text", text }], isError, timestamp: Date.now() } as Message;
+  return {
+    role: "toolResult",
+    toolCallId: call.id,
+    toolName: call.name,
+    content: [{ type: "text", text }],
+    isError,
+    timestamp: Date.now(),
+  } as Message;
 }
 
 export async function runCheckpointBuilder(input: BuilderInput): Promise<BuilderResult> {
   const branches = loadPiLineage(input.sessionFile, { maxDepth: input.maxLineageDepth ?? 16, ...(input.fs ?? {}) });
-  const history = new LineageHistory(branches, { coverageStartId: input.coverageStartId, coverageEndId: input.coverageEndId });
+  const history = new LineageHistory(branches, {
+    coverageStartId: input.coverageStartId,
+    coverageEndId: input.coverageEndId,
+  });
   if (!history.found) return { status: "failed", error: "coverage end not on disk branch" };
 
   const previous = input.previous ? semanticOf(input.previous.data) : undefined;
@@ -386,28 +429,58 @@ export async function runCheckpointBuilder(input: BuilderInput): Promise<Builder
       reply = await input.completion.complete(input.model, context, options);
     } catch (error) {
       if (input.signal?.aborted) return { status: "aborted", usage, rounds: round };
-      return { status: "failed", usage, rounds: round, stopReason, error: error instanceof Error ? error.message : String(error) };
+      return {
+        status: "failed",
+        usage,
+        rounds: round,
+        stopReason,
+        error: error instanceof Error ? error.message : String(error),
+      };
     }
     usage = addUsage(usage, reply.usage);
     stopReason = reply.stopReason;
     if (reply.stopReason === "aborted" || input.signal?.aborted) return { status: "aborted", usage, rounds: round };
     if (reply.stopReason === "error") {
-      return { status: "failed", usage, rounds: round, stopReason, error: reply.errorMessage || "model returned an error" };
+      return {
+        status: "failed",
+        usage,
+        rounds: round,
+        stopReason,
+        error: reply.errorMessage || "model returned an error",
+      };
     }
     const calls = reply.content.filter((b): b is ToolCall => b.type === "toolCall");
     // Cut-off tool arguments: retry the round wider instead of parsing a fragment.
-    if (reply.stopReason === "length" || (calls.some((c) => c.argumentsError) && isTruncatedReply(reply, options.maxTokens, input.model))) {
+    if (
+      reply.stopReason === "length" ||
+      (calls.some((c) => c.argumentsError) && isTruncatedReply(reply, options.maxTokens, input.model))
+    ) {
       truncated = true;
       const widened = Math.max(input.maxTokens, Math.min(MAX_RETRY_TOKENS, (options.maxTokens ?? input.maxTokens) * 2));
       if (widened === options.maxTokens) {
-        return { status: "failed", usage, rounds: round + 1, stopReason, truncated, error: "output cap reached at retry ceiling" };
+        return {
+          status: "failed",
+          usage,
+          rounds: round + 1,
+          stopReason,
+          truncated,
+          error: "output cap reached at retry ceiling",
+        };
       }
       options = { ...baseOptions, maxTokens: widened };
       continue;
     }
     messages.push(reply);
     if (calls.length === 0) {
-      if (textOnly++ >= 1) return { status: "failed", usage, rounds: round + 1, stopReason, truncated, error: "builder replied without a tool call" };
+      if (textOnly++ >= 1)
+        return {
+          status: "failed",
+          usage,
+          rounds: round + 1,
+          stopReason,
+          truncated,
+          error: "builder replied without a tool call",
+        };
       messages.push(userText("No tool call. Continue with the read tools, then finish with submit_checkpoint."));
       continue;
     }
@@ -431,7 +504,15 @@ export async function runCheckpointBuilder(input: BuilderInput): Promise<Builder
           producer_model: `${input.model.provider}/${input.model.id}`,
           ...semantic,
         };
-        return { status: "appended", entry, usage, rounds: round + 1, stopReason, ...(truncated ? { truncated } : {}), refs: outcome.report };
+        return {
+          status: "appended",
+          entry,
+          usage,
+          rounds: round + 1,
+          stopReason,
+          ...(truncated ? { truncated } : {}),
+          refs: outcome.report,
+        };
       }
       let result: unknown;
       switch (call.name) {
@@ -457,13 +538,25 @@ export async function runCheckpointBuilder(input: BuilderInput): Promise<Builder
     }
     elideOldReads(messages, reads, budgetChars);
   }
-  return { status: "failed", usage, rounds: maxRounds, stopReason, truncated, error: `builder exceeded ${maxRounds} rounds` };
+  return {
+    status: "failed",
+    usage,
+    rounds: maxRounds,
+    stopReason,
+    truncated,
+    error: `builder exceeded ${maxRounds} rounds`,
+  };
 }
 
-function submit(history: LineageHistory, args: Record<string, unknown>): { delta: GraftDeltaFields; report: RefRuleReport } | { error: string } {
+function submit(
+  history: LineageHistory,
+  args: Record<string, unknown>,
+): { delta: GraftDeltaFields; report: RefRuleReport } | { error: string } {
   const missing = history.missingRequired();
   if (missing.length > 0) {
-    return { error: `Read required turns first: ${missing.slice(0, 12).join(", ")}${missing.length > 12 ? ` (+${missing.length - 12} more)` : ""}` };
+    return {
+      error: `Read required turns first: ${missing.slice(0, 12).join(", ")}${missing.length > 12 ? ` (+${missing.length - 12} more)` : ""}`,
+    };
   }
   const raw = args.checkpoint;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "checkpoint must be an object" };

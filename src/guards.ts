@@ -61,11 +61,7 @@ export function checkPreconditions(
 }
 
 /** Post-compile net-shrinkage gate: the fork must earn its switch. */
-export function passesShrinkage(
-  currentTokens: number | null,
-  compiledTokens: number,
-  ratio: number,
-): boolean {
+export function passesShrinkage(currentTokens: number | null, compiledTokens: number, ratio: number): boolean {
   if (currentTokens === null || currentTokens <= 0) return true;
   return compiledTokens < currentTokens * ratio;
 }
@@ -89,9 +85,7 @@ export function passesAlignedShrinkage(
     return passesShrinkage(currentTokens, compiledTokens, ratio);
   }
   const overhead =
-    currentTokens !== null
-      ? Math.max(0, Math.min(MAX_SYSTEM_OVERHEAD_TOKENS, currentTokens - parentApproxTokens))
-      : 0;
+    currentTokens !== null ? Math.max(0, Math.min(MAX_SYSTEM_OVERHEAD_TOKENS, currentTokens - parentApproxTokens)) : 0;
   return passesShrinkage(parentApproxTokens + overhead, compiledTokens + overhead, ratio);
 }
 

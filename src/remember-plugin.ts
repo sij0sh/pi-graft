@@ -9,7 +9,15 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isEntryCustomType, isSeedEntry, mergeGraftFields, semanticOf, toGraftEntry, type GraftEntry, type ReducedGraft } from "./schema.ts";
+import {
+  type GraftEntry,
+  isEntryCustomType,
+  isSeedEntry,
+  mergeGraftFields,
+  type ReducedGraft,
+  semanticOf,
+  toGraftEntry,
+} from "./schema.ts";
 
 export const PROTOCOL_SCHEMA = 1;
 const ROLE_RANK: Record<string, number> = { target: 0, dependency: 1, test: 2, reference: 3 };
@@ -115,12 +123,15 @@ export function reducePluginEntries(
 ) {
   const cleanPaths = (paths: readonly string[]): string[] =>
     Array.from(new Set(paths.map((p) => cleanPath(p, repoRoot)).filter(Boolean)));
-  const valid = entries.map(validRow).filter((r): r is ValidRow => Boolean(r)).sort((a, b) => {
-    const d = lineageDepth(a.session, parentSessions) - lineageDepth(b.session, parentSessions);
-    if (d !== 0) return d;
-    const t = String(a.timestamp ?? "").localeCompare(String(b.timestamp ?? ""));
-    return t !== 0 ? t : Number(a.order ?? 0) - Number(b.order ?? 0);
-  });
+  const valid = entries
+    .map(validRow)
+    .filter((r): r is ValidRow => Boolean(r))
+    .sort((a, b) => {
+      const d = lineageDepth(a.session, parentSessions) - lineageDepth(b.session, parentSessions);
+      if (d !== 0) return d;
+      const t = String(a.timestamp ?? "").localeCompare(String(b.timestamp ?? ""));
+      return t !== 0 ? t : Number(a.order ?? 0) - Number(b.order ?? 0);
+    });
 
   let acc: ReducedGraft | undefined;
   const deltaRows: Record<string, unknown>[] = [];
@@ -183,20 +194,44 @@ export function reducePluginEntries(
   const at = (key: string): Provenance => prov.get(key) ?? latest;
   const items = [
     ...(reduced?.invariants ?? []).map((x, i) => ({
-      id: `I${i + 1}`, kind: "invariant", status: "active", authority: x.authority,
-      text: x.statement, reason: null as string | null, paths: cleanPaths(x.paths), ...at(`statement:${x.statement}`),
+      id: `I${i + 1}`,
+      kind: "invariant",
+      status: "active",
+      authority: x.authority,
+      text: x.statement,
+      reason: null as string | null,
+      paths: cleanPaths(x.paths),
+      ...at(`statement:${x.statement}`),
     })),
     ...(reduced?.decisions ?? []).map((x) => ({
-      id: x.id, kind: "decision", status: x.status as string, authority: humanDecisions.has(x.id) ? "human" : "assistant",
-      text: x.statement, reason: (x.why ?? null) as string | null, paths: cleanPaths(x.paths), ...at(`decision:${x.id}`),
+      id: x.id,
+      kind: "decision",
+      status: x.status as string,
+      authority: humanDecisions.has(x.id) ? "human" : "assistant",
+      text: x.statement,
+      reason: (x.why ?? null) as string | null,
+      paths: cleanPaths(x.paths),
+      ...at(`decision:${x.id}`),
     })),
     ...(reduced?.pitfalls ?? []).map((x, i) => ({
-      id: `P${i + 1}`, kind: "pitfall", status: "active", authority: "assistant",
-      text: x.statement, reason: null as string | null, paths: cleanPaths(x.paths), ...at(`statement:${x.statement}`),
+      id: `P${i + 1}`,
+      kind: "pitfall",
+      status: "active",
+      authority: "assistant",
+      text: x.statement,
+      reason: null as string | null,
+      paths: cleanPaths(x.paths),
+      ...at(`statement:${x.statement}`),
     })),
     ...(reduced?.dead_ends ?? []).map((x, i) => ({
-      id: `X${i + 1}`, kind: "dead_end", status: "active", authority: "assistant",
-      text: x.approach, reason: x.reason as string | null, paths: cleanPaths(x.paths), ...at(`dead_end:${x.approach}::${x.reason}`),
+      id: `X${i + 1}`,
+      kind: "dead_end",
+      status: "active",
+      authority: "assistant",
+      text: x.approach,
+      reason: x.reason as string | null,
+      paths: cleanPaths(x.paths),
+      ...at(`dead_end:${x.approach}::${x.reason}`),
     })),
   ];
 
@@ -224,7 +259,10 @@ export function reducePluginEntries(
   ];
 
   const paths = [...keyFiles.entries()]
-    .sort((a, b) => (ROLE_RANK[a[1].role] ?? 4) - (ROLE_RANK[b[1].role] ?? 4) || b[1].idx - a[1].idx || a[0].localeCompare(b[0]))
+    .sort(
+      (a, b) =>
+        (ROLE_RANK[a[1].role] ?? 4) - (ROLE_RANK[b[1].role] ?? 4) || b[1].idx - a[1].idx || a[0].localeCompare(b[0]),
+    )
     .slice(0, MAX_SIGNAL_PATHS)
     .map(([path]) => path);
   const topics = [...topicCounts.entries()]
@@ -265,7 +303,9 @@ function main(): number {
   }
   const repo = req.repo as { root?: unknown } | null | undefined;
   const root = typeof repo === "object" && repo && typeof repo.root === "string" ? repo.root : null;
-  process.stdout.write(`${JSON.stringify(reducePluginEntries(entries as PluginEntryRow[], parents as Record<string, string>, root))}\n`);
+  process.stdout.write(
+    `${JSON.stringify(reducePluginEntries(entries as PluginEntryRow[], parents as Record<string, string>, root))}\n`,
+  );
   return 0;
 }
 

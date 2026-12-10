@@ -1,22 +1,17 @@
 import { readFile } from "node:fs/promises";
 import type { CustomEntry, SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
-import { tailRounds, type Msg } from "retcon";
+import { type Msg, tailRounds } from "retcon";
 import {
   activeBranch,
   loadPiLineage,
-  parsePiSession,
-  stripAbortedTail,
-  toolCallPaths,
   type PiBranch,
   type PiEntry,
   type PiSessionFs,
+  parsePiSession,
+  stripAbortedTail,
+  toolCallPaths,
 } from "./pi-session.ts";
-import {
-  isEntryCustomType,
-  isSeedEntry,
-  toGraftEntry,
-  type StoredGraftEntry,
-} from "./schema.ts";
+import { isEntryCustomType, isSeedEntry, type StoredGraftEntry, toGraftEntry } from "./schema.ts";
 import { readSidecar } from "./sidecar.ts";
 
 /**
@@ -109,7 +104,10 @@ export function loadLineageEntries(
   const lastCoverageEndId = entries.length > 0 ? entries[entries.length - 1]!.data.coverage_end_id : null;
   const uncovered = entriesAfterId(liveBranch, lastCoverageEndId).filter((e) => !isOwnEntry(e as never));
   return {
-    lineageFiles: [...ancestors.map((a) => a.file), ...(currentSessionFile && lineage.length ? [currentSessionFile] : [])],
+    lineageFiles: [
+      ...ancestors.map((a) => a.file),
+      ...(currentSessionFile && lineage.length ? [currentSessionFile] : []),
+    ],
     entries,
     lastCoverageEndId,
     uncoveredRounds: countCompletedRounds(uncovered),

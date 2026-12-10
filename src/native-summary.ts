@@ -40,7 +40,11 @@ export function clipSummary(text: string, maxTokens: number): NativeSummaryResul
   if (trimmed.length <= maxChars) return { text: trimmed, rawChars: trimmed.length, clipped: false };
   const cut = trimmed.slice(0, maxChars);
   const nl = cut.lastIndexOf("\n");
-  return { text: `${(nl > maxChars / 2 ? cut.slice(0, nl) : cut).trimEnd()}\n…`, rawChars: trimmed.length, clipped: true };
+  return {
+    text: `${(nl > maxChars / 2 ? cut.slice(0, nl) : cut).trimEnd()}\n…`,
+    rawChars: trimmed.length,
+    clipped: true,
+  };
 }
 
 export interface NativeSummarizerDeps {

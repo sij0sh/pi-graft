@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
-import { dropPairs, pairs, rounds, type Msg } from "retcon";
-import { listSessionSlices, slicesOfBranch, type PiBranch, type PiSessionFs, type PiSlice } from "./pi-session.ts";
+import { dropPairs, type Msg, pairs, rounds } from "retcon";
 import { sanitizeForContext } from "./normalize.ts";
-import { isEntryCustomType, isSeedEntry, toGraftEntry, type GraftEntry, type RecoverHints } from "./schema.ts";
+import { listSessionSlices, type PiBranch, type PiSessionFs, type PiSlice, slicesOfBranch } from "./pi-session.ts";
+import { type GraftEntry, isEntryCustomType, isSeedEntry, type RecoverHints, toGraftEntry } from "./schema.ts";
 
 /**
  * Prior-slice recovery (compact-to-compact). When the live model signals
@@ -271,4 +271,3 @@ export function recoverFromPriorSlices(opts: RecoverOptions): RecoveredContext |
     approxTokens: used,
   };
 }
-

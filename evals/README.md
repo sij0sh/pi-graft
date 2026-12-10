@@ -95,11 +95,11 @@ pi version, model, git sha), `transcript.md`, and copies of the session
 
 ## Starter scenarios
 
-| scenario | proves (live) |
-| --- | --- |
-| `graft-status-empty` | `/graft` on a fresh session reports pi-graft state and writes no `pi-graft.v1` entry |
-| `extract-annotation` | two turns + `/annotate --force` records (cache-warm) a `pi-graft.v1` custom entry to the session file |
-| `splice-manual` | `/splice` after a seeded turn exits cleanly with the session intact (fork mention is a soft assertion) |
+| scenario             | proves (live)                                                                                          |
+| -------------------- | ------------------------------------------------------------------------------------------------------ |
+| `graft-status-empty` | `/graft` on a fresh session reports pi-graft state and writes no `pi-graft.v1` entry                   |
+| `extract-annotation` | two turns + `/annotate --force` records (cache-warm) a `pi-graft.v1` custom entry to the session file  |
+| `splice-manual`      | `/splice` after a seeded turn exits cleanly with the session intact (fork mention is a soft assertion) |
 
 All assert on **session-file artifacts** (`customType: "pi-graft.v1"` lines in
 the recorded JSONL), never on mocks — the FakeHost unit tests in `test/`

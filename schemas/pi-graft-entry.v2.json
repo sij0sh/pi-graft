@@ -29,10 +29,7 @@
       "const": 2
     },
     "coverage_start_id": {
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": ["string", "null"]
     },
     "coverage_end_id": {
       "type": "string",
@@ -42,10 +39,7 @@
       "type": "boolean"
     },
     "git_head": {
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": ["string", "null"],
       "pattern": "^[0-9a-fA-F]{7,40}$"
     },
     "dirty_files": {
@@ -74,12 +68,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "id",
-          "statement",
-          "status",
-          "paths"
-        ],
+        "required": ["id", "statement", "status", "paths"],
         "properties": {
           "id": {
             "type": "string",
@@ -93,11 +82,7 @@
           },
           "status": {
             "type": "string",
-            "enum": [
-              "active",
-              "superseded",
-              "rejected"
-            ]
+            "enum": ["active", "superseded", "rejected"]
           },
           "supersedes": {
             "type": "string",
@@ -136,10 +121,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "statement",
-          "paths"
-        ],
+        "required": ["statement", "paths"],
         "properties": {
           "statement": {
             "type": "string",
@@ -173,11 +155,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "statement",
-          "paths",
-          "authority"
-        ],
+        "required": ["statement", "paths", "authority"],
         "properties": {
           "statement": {
             "type": "string",
@@ -194,10 +172,7 @@
           },
           "authority": {
             "type": "string",
-            "enum": [
-              "human",
-              "assistant"
-            ]
+            "enum": ["human", "assistant"]
           },
           "evidence_refs": {
             "type": "array",
@@ -218,11 +193,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "approach",
-          "reason",
-          "paths"
-        ],
+        "required": ["approach", "reason", "paths"],
         "properties": {
           "approach": {
             "type": "string",
@@ -261,10 +232,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "path",
-          "role"
-        ],
+        "required": ["path", "role"],
         "properties": {
           "path": {
             "type": "string",
@@ -273,12 +241,7 @@
           },
           "role": {
             "type": "string",
-            "enum": [
-              "target",
-              "dependency",
-              "test",
-              "reference"
-            ]
+            "enum": ["target", "dependency", "test", "reference"]
           }
         }
       }
@@ -290,10 +253,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "text",
-          "refs"
-        ],
+        "required": ["text", "refs"],
         "properties": {
           "text": {
             "type": "string",
@@ -319,11 +279,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "path",
-          "change",
-          "refs"
-        ],
+        "required": ["path", "change", "refs"],
         "properties": {
           "path": {
             "type": "string",
@@ -354,11 +310,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "text",
-          "status",
-          "refs"
-        ],
+        "required": ["text", "status", "refs"],
         "properties": {
           "text": {
             "type": "string",
@@ -367,10 +319,7 @@
           },
           "status": {
             "type": "string",
-            "enum": [
-              "verified",
-              "unverified"
-            ]
+            "enum": ["verified", "unverified"]
           },
           "command": {
             "type": "string",
@@ -396,11 +345,7 @@
     "continuation": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "goal",
-        "approach",
-        "next_step"
-      ],
+      "required": ["goal", "approach", "next_step"],
       "properties": {
         "goal": {
           "type": "string",
@@ -419,11 +364,7 @@
     "rolling_state": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "completed",
-        "in_progress",
-        "open_issues"
-      ],
+      "required": ["completed", "in_progress", "open_issues"],
       "properties": {
         "completed": {
           "type": "array",
@@ -455,11 +396,7 @@
       "description": "Optional, momentary: earlier context the live model wants back on the next fork. Latest record wins; never in fork seeds.",
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "paths",
-        "topics",
-        "queries"
-      ],
+      "required": ["paths", "topics", "queries"],
       "properties": {
         "paths": {
           "type": "array",

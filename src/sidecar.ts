@@ -11,7 +11,15 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { isEntryCustomType, toGraftEntry, upgradeEntry, ENTRY_CUSTOM_TYPE, type AnyGraftEntry, type GraftEntry, type StoredGraftEntry } from "./schema.ts";
+import {
+  type AnyGraftEntry,
+  ENTRY_CUSTOM_TYPE,
+  type GraftEntry,
+  isEntryCustomType,
+  type StoredGraftEntry,
+  toGraftEntry,
+  upgradeEntry,
+} from "./schema.ts";
 
 /**
  * Sidecar write-back for detached workers. A worker never appends to an
@@ -39,10 +47,7 @@ export interface WorkerFailureMarker {
 }
 
 /** Records a detached record worker failure so the parent can surface consecutive failures. */
-export function writeWorkerFailure(
-  sessionFile: string,
-  failure: { error: string; coverageEndId?: string },
-): void {
+export function writeWorkerFailure(sessionFile: string, failure: { error: string; coverageEndId?: string }): void {
   const path = failurePathFor(sessionFile);
   mkdirSync(dirname(path), { recursive: true });
   const payload: WorkerFailureMarker = {

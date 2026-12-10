@@ -92,7 +92,14 @@ describe("sidecar write-back", () => {
     appendSidecar(file, graftEntry("a1"));
     const branch = [
       msg("a1", null),
-      { type: "custom", id: "c1", parentId: "a1", timestamp: "t", customType: ENTRY_CUSTOM_TYPE, data: graftEntry("a1") } as unknown as SessionEntry,
+      {
+        type: "custom",
+        id: "c1",
+        parentId: "a1",
+        timestamp: "t",
+        customType: ENTRY_CUSTOM_TYPE,
+        data: graftEntry("a1"),
+      } as unknown as SessionEntry,
     ];
     let calls = 0;
     assert.equal(absorbSidecar(file, branch, { appendEntry: () => (calls += 1) }), 0);
@@ -104,7 +111,12 @@ describe("sidecar write-back", () => {
     const file = tmpSession();
     appendSidecar(file, graftEntry("a1", "from-sidecar"));
     appendSidecar(file, graftEntry("elsewhere"));
-    const out = loadLineageEntries(file, [msg("a1", null)], { existsSync: () => false, readFileSync: () => { throw new Error("none"); } });
+    const out = loadLineageEntries(file, [msg("a1", null)], {
+      existsSync: () => false,
+      readFileSync: () => {
+        throw new Error("none");
+      },
+    });
     assert.equal(out.entries.length, 1);
     assert.equal(out.entries[0]!.data.continuation.goal, "from-sidecar");
     assert.equal(out.lastCoverageEndId, "a1");

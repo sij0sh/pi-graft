@@ -10,6 +10,7 @@
 ## Decision
 
 Keep `src/ledger/` and `src/splice/` decoupled behind `src/shared/` and `src/index.ts`:
+
 - `src/index.ts` mounts both halves unconditionally; each half reads its own `enabled` toggle from `pi-graft.json` (`src/shared/config.ts`).
 - `src/ledger/` must never import `retcon` or `src/splice/`, and `src/splice/` must never import `src/ledger/`.
 - Cross-half coordination uses only Pi's session branch entries (`pi-graft.v1` via `src/shared/schema.ts`) and the synchronous/asynchronous `pi-graft:flush` event handshake (`src/shared/flush.ts`), allowing `./splice` to bail in 0ms (`"unhandled"`) when `./ledger` is absent or disabled.

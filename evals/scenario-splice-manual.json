@@ -6,10 +6,7 @@
     "extract": { "enabled": true },
     "splice": { "enabled": true }
   },
-  "prompts": [
-    "Outline a two-paragraph story about a lighthouse keeper in exactly three bullet points.",
-    "/splice"
-  ],
+  "prompts": ["Outline a two-paragraph story about a lighthouse keeper in exactly three bullet points.", "/splice"],
   "expect": [
     { "kind": "exitCode", "value": 0 },
     { "kind": "sessionFileExists" },

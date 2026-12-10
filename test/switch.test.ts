@@ -9,10 +9,17 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { AUTO_PENDING_TTL_MS, ENTRY_CUSTOM_TYPE, createGraftExtension, resolveSpliceModel, workerFallbackModels, type GraftDependencies } from "../src/index.ts";
-import { checkPreconditions, nextSuppressionFloor, passesAlignedShrinkage, passesShrinkage } from "../src/guards.ts";
-import { lastMessageEntryId } from "../src/lineage.ts";
 import { defaultConfig, type SpliceConfig } from "../src/config.ts";
+import { checkPreconditions, nextSuppressionFloor, passesAlignedShrinkage, passesShrinkage } from "../src/guards.ts";
+import {
+  AUTO_PENDING_TTL_MS,
+  createGraftExtension,
+  ENTRY_CUSTOM_TYPE,
+  type GraftDependencies,
+  resolveSpliceModel,
+  workerFallbackModels,
+} from "../src/index.ts";
+import { lastMessageEntryId } from "../src/lineage.ts";
 import type { GraftEntryV1 } from "../src/schema.ts";
 
 /** Splice-focused harness: extraction disabled, splice config injected. */
@@ -30,6 +37,7 @@ function createSpliceExtension(
     }),
   });
 }
+
 import { AUTO_DISPATCH_FALLBACK_NOTICE, canDispatchCommand } from "../src/switch.ts";
 
 function msg(id: string, role: string): SessionEntry {
@@ -80,7 +88,7 @@ function fakeSpliceHost() {
   const commands = new Map<string, (args: string, ctx: ExtensionCommandContext) => Promise<unknown>>();
   const branch: SessionEntry[] = [];
   const notices: string[] = [];
-  let sent: Array<{ text: string; opts: unknown }> = [];
+  const sent: Array<{ text: string; opts: unknown }> = [];
   const pi = {
     on(event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) {
       const list = handlers.get(event) ?? [];
@@ -116,7 +124,11 @@ function fakeSpliceHost() {
       getSessionDir: () => "/tmp/pi-graft-test",
     },
     getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 50 }),
-    ui: { notify: (m: string) => { notices.push(m); } },
+    ui: {
+      notify: (m: string) => {
+        notices.push(m);
+      },
+    },
   } as unknown as ExtensionContext;
   const cmdCtx = { ...ctx, switchSession: async () => {} } as unknown as ExtensionCommandContext;
   return { pi, ctx, cmdCtx, handlers, commands, branch, notices, sent: () => sent };
@@ -163,7 +175,10 @@ describe("splice guards", () => {
     const branch = [msg("u1", "user"), msg("a1", "assistant")];
     assert.equal(lastMessageEntryId(branch), "a1");
     // Both the canonical and the legacy custom types are ignored by the message-leaf guard.
-    const withLegacyCustom = [...branch, { type: "custom", id: "c0", customType: "pi-reel.v1" } as unknown as SessionEntry];
+    const withLegacyCustom = [
+      ...branch,
+      { type: "custom", id: "c0", customType: "pi-reel.v1" } as unknown as SessionEntry,
+    ];
     assert.equal(lastMessageEntryId(withLegacyCustom), "a1");
     const withCustom = [...branch, { type: "custom", id: "c1", customType: "pi-graft.v1" } as unknown as SessionEntry];
     assert.equal(lastMessageEntryId(withCustom), "a1");
@@ -198,24 +213,24 @@ describe("splice model resolution", () => {
   });
 
   it("session model (/model) beats Pi settings defaults", () => {
-    assert.deepEqual(
-      resolveSpliceModel(ctxWith({ provider: "S", id: "s" }), base, { provider: "P", id: "p" }),
-      { provider: "S", model: "s" },
-    );
+    assert.deepEqual(resolveSpliceModel(ctxWith({ provider: "S", id: "s" }), base, { provider: "P", id: "p" }), {
+      provider: "S",
+      model: "s",
+    });
   });
 
   it("Pi settings defaults beat the builtin when no session model", () => {
-    assert.deepEqual(
-      resolveSpliceModel(ctxWith(undefined), base, { provider: "P", id: "p" }),
-      { provider: "P", model: "p" },
-    );
+    assert.deepEqual(resolveSpliceModel(ctxWith(undefined), base, { provider: "P", id: "p" }), {
+      provider: "P",
+      model: "p",
+    });
   });
 
   it("session model beats the builtin default", () => {
-    assert.deepEqual(
-      resolveSpliceModel(ctxWith({ provider: "S", id: "s" }), base, undefined),
-      { provider: "S", model: "s" },
-    );
+    assert.deepEqual(resolveSpliceModel(ctxWith({ provider: "S", id: "s" }), base, undefined), {
+      provider: "S",
+      model: "s",
+    });
   });
 
   it("builtin defaultProvider/defaultModel is last", () => {
@@ -246,8 +261,14 @@ describe("splice model resolution", () => {
       compile: (async (input: { provider: string; model: string }) => {
         seen = { provider: input.provider, model: input.model };
         return {
-          fork: "/tmp/pi-graft-fork.jsonl", approxTokens: 10, messageCount: 1, files: [], gitRepo: false,
-          tailAppended: 1, thinkingStripped: false, tailGuard: { engaged: false, droppedToEmpty: false },
+          fork: "/tmp/pi-graft-fork.jsonl",
+          approxTokens: 10,
+          messageCount: 1,
+          files: [],
+          gitRepo: false,
+          tailAppended: 1,
+          thinkingStripped: false,
+          tailGuard: { engaged: false, droppedToEmpty: false },
         };
       }) as never,
       switchToFork: (async () => true) as never,
@@ -271,8 +292,14 @@ describe("splice model resolution", () => {
       compile: (async (input: { provider: string; model: string }) => {
         seen = { provider: input.provider, model: input.model };
         return {
-          fork: "/tmp/pi-graft-fork.jsonl", approxTokens: 10, messageCount: 1, files: [], gitRepo: false,
-          tailAppended: 1, thinkingStripped: false, tailGuard: { engaged: false, droppedToEmpty: false },
+          fork: "/tmp/pi-graft-fork.jsonl",
+          approxTokens: 10,
+          messageCount: 1,
+          files: [],
+          gitRepo: false,
+          tailAppended: 1,
+          thinkingStripped: false,
+          tailGuard: { engaged: false, droppedToEmpty: false },
         };
       }) as never,
       switchToFork: (async () => true) as never,
@@ -302,8 +329,14 @@ describe("splice extension", () => {
         seenBranchLen = input.branch.length;
         fork = "/tmp/pi-graft-fork.jsonl";
         return {
-          fork, approxTokens: 10, messageCount: 1, files: [], gitRepo: false,
-          tailAppended: 1, thinkingStripped: false, tailGuard: { engaged: false, droppedToEmpty: false },
+          fork,
+          approxTokens: 10,
+          messageCount: 1,
+          files: [],
+          gitRepo: false,
+          tailAppended: 1,
+          thinkingStripped: false,
+          tailGuard: { engaged: false, droppedToEmpty: false },
         };
       }) as never,
       switchToFork: (async () => true) as never,
@@ -326,7 +359,15 @@ describe("splice extension", () => {
       loadConfig: async () => ({ ...defaultConfig().splice, enabled: false }),
       compile: (async () => {
         compiles += 1;
-        return { fork: "/tmp/x", approxTokens: 1, messageCount: 0, files: [], gitRepo: false, tailAppended: 0, thinkingStripped: false };
+        return {
+          fork: "/tmp/x",
+          approxTokens: 1,
+          messageCount: 0,
+          files: [],
+          gitRepo: false,
+          tailAppended: 0,
+          thinkingStripped: false,
+        };
       }) as never,
       switchToFork: (async () => true) as never,
     } as never);
@@ -353,7 +394,15 @@ describe("splice extension", () => {
       }),
       compile: (async () => {
         compiles += 1;
-        return { fork: "/tmp/x", approxTokens: 1, messageCount: 0, files: [], gitRepo: false, tailAppended: 0, thinkingStripped: false };
+        return {
+          fork: "/tmp/x",
+          approxTokens: 1,
+          messageCount: 0,
+          files: [],
+          gitRepo: false,
+          tailAppended: 0,
+          thinkingStripped: false,
+        };
       }) as never,
       switchToFork: (async () => true) as never,
     } as never);
@@ -373,7 +422,15 @@ describe("splice extension", () => {
       loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1 }),
       compile: (async () => {
         compiles += 1;
-        return { fork: "/tmp/x", approxTokens: 1, messageCount: 0, files: [], gitRepo: false, tailAppended: 0, thinkingStripped: false };
+        return {
+          fork: "/tmp/x",
+          approxTokens: 1,
+          messageCount: 0,
+          files: [],
+          gitRepo: false,
+          tailAppended: 0,
+          thinkingStripped: false,
+        };
       }) as never,
       switchToFork: (async () => true) as never,
     } as never);
@@ -398,8 +455,14 @@ describe("splice extension", () => {
   });
 
   const fakeResult = (fork = "/tmp/pi-graft-fork.jsonl", approxTokens = 10) => ({
-    fork, approxTokens, messageCount: 1, files: [], gitRepo: false,
-    tailAppended: 1, thinkingStripped: false, tailGuard: { engaged: false, droppedToEmpty: false },
+    fork,
+    approxTokens,
+    messageCount: 1,
+    files: [],
+    gitRepo: false,
+    tailAppended: 1,
+    thinkingStripped: false,
+    tailGuard: { engaged: false, droppedToEmpty: false },
   });
 
   it("fallback notice is shown once per session, not on every qualifying turn", async () => {
@@ -425,8 +488,12 @@ describe("splice extension", () => {
     createSpliceExtension({ loadConfig: async () => defaultConfig().splice })(host.pi);
     const [guard] = host.handlers.get("input") ?? [];
     assert.ok(guard);
-    assert.deepEqual(await guard({ type: "input", text: "/splice --auto", source: "extension" }, host.ctx), { action: "handled" });
-    assert.deepEqual(await guard({ type: "input", text: "hello", source: "interactive" }, host.ctx), { action: "continue" });
+    assert.deepEqual(await guard({ type: "input", text: "/splice --auto", source: "extension" }, host.ctx), {
+      action: "handled",
+    });
+    assert.deepEqual(await guard({ type: "input", text: "hello", source: "interactive" }, host.ctx), {
+      action: "continue",
+    });
     assert.equal(host.handlers.get("before_agent_start"), undefined);
   });
 
@@ -518,7 +585,10 @@ describe("splice extension", () => {
       }
     };
     ext(host.pi);
-    const ctx80 = { ...host.ctx, getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 80 }) } as unknown as ExtensionContext;
+    const ctx80 = {
+      ...host.ctx,
+      getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 80 }),
+    } as unknown as ExtensionContext;
     for (const h of host.handlers.get("turn_end") ?? []) await h({}, ctx80);
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(aborted, 1);
@@ -557,7 +627,10 @@ describe("splice extension", () => {
       if (dispatches === 1) await host.commands.get("splice")!("--auto", cmdCtx);
     };
     ext(host.pi);
-    const ctx80 = { ...host.ctx, getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 80 }) } as unknown as ExtensionContext;
+    const ctx80 = {
+      ...host.ctx,
+      getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 80 }),
+    } as unknown as ExtensionContext;
     for (const h of host.handlers.get("turn_end") ?? []) await h({}, ctx80);
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(compiles, 1);

@@ -1,8 +1,4 @@
-import type {
-  ExtensionAPI,
-  ExtensionCommandContext,
-  ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 /**
  * Isolated Pi session-switch adapter. `switchSession` exists only on
@@ -54,10 +50,7 @@ export interface DispatchOptions {
  * hosts, calls `notify` and returns `"unsupported"` WITHOUT sending bare
  * command text to the LLM.
  */
-export async function dispatchAutoSplice(
-  pi: ExtensionAPI,
-  sendOptions: DispatchOptions = {},
-): Promise<DispatchResult> {
+export async function dispatchAutoSplice(pi: ExtensionAPI, sendOptions: DispatchOptions = {}): Promise<DispatchResult> {
   const notify = (): void => {
     try {
       sendOptions.notify?.();
@@ -69,9 +62,11 @@ export async function dispatchAutoSplice(
     notify();
     return "unsupported";
   }
-  const send = (pi as unknown as {
-    sendUserMessage: (text: string, opts?: Record<string, unknown>) => Promise<unknown>;
-  }).sendUserMessage;
+  const send = (
+    pi as unknown as {
+      sendUserMessage: (text: string, opts?: Record<string, unknown>) => Promise<unknown>;
+    }
+  ).sendUserMessage;
   const opts: Record<string, unknown> = {
     expandPromptTemplates: sendOptions.expandPromptTemplates ?? true,
   };

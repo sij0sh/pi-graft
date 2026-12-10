@@ -1,28 +1,21 @@
-import type {
-  Api,
-  AssistantMessage,
-  Context,
-  Message,
-  Model,
-  ModelsSimpleStreamOptions,
-} from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Context, Message, Model, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
 import { convertToLlm, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ExtractConfig } from "./config.ts";
-import { probeGitState, type GitRunner } from "./git.ts";
+import { type GitRunner, probeGitState } from "./git.ts";
 import type { UncoveredWindow } from "./lineage.ts";
 import {
-  ENTRY_SCHEMA_VERSION,
   applyRefRules,
+  ENTRY_SCHEMA_VERSION,
+  type GraftDeltaFields,
+  type GraftEntry,
   looksTruncatedJson,
   mergeGraftFields,
   parseGraftDeltaOutput,
-  semanticOf,
-  type GraftDeltaFields,
-  type GraftEntry,
   type ReducedGraft,
   type RefIndex,
   type RefRuleReport,
   type StoredGraftEntry,
+  semanticOf,
 } from "./schema.ts";
 
 /**
@@ -106,7 +99,10 @@ export function previousStateJson(previous: ReducedGraft): string {
   return JSON.stringify(compactPrior(previous));
 }
 
-export function buildExtractionPrompt(previous: ReducedGraft | undefined, window: Pick<UncoveredWindow, "rounds">): string {
+export function buildExtractionPrompt(
+  previous: ReducedGraft | undefined,
+  window: Pick<UncoveredWindow, "rounds">,
+): string {
   const prior = previous
     ? `PREVIOUS STATE:\n${JSON.stringify(compactPrior(previous))}`
     : "PREVIOUS STATE: (none — first checkpoint on this branch)";
@@ -239,7 +235,11 @@ function reducedOf(previous: StoredGraftEntry | undefined): ReducedGraft | undef
  * effective cap (some providers clamp below the requested budget and still
  * report `stop`), or JSON that opens but never closes.
  */
-export function isTruncatedReply(reply: AssistantMessage, requestedMax: number | undefined, model: Model<Api>): boolean {
+export function isTruncatedReply(
+  reply: AssistantMessage,
+  requestedMax: number | undefined,
+  model: Model<Api>,
+): boolean {
   if (reply.stopReason === "length") return true;
   const cap = Math.min(requestedMax ?? Infinity, model.maxTokens > 0 ? model.maxTokens : Infinity);
   const out = reply.usage?.output ?? 0;

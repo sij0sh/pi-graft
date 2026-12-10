@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { ENTRY_CUSTOM_TYPE } from "../src/schema.ts";
 import { consumeWorkerFailure, readSidecar, sidecarPathFor } from "../src/sidecar.ts";
-import { workerExecArgv, workerScriptPath, type WorkerJob } from "../src/spawn.ts";
+import { type WorkerJob, workerExecArgv, workerScriptPath } from "../src/spawn.ts";
 import { runWorkerJob, type WorkerDeps } from "../src/worker-job.ts";
 
 // Keep job reaping and logs out of the real ~/.pi/agent.
@@ -51,7 +51,14 @@ function realSession(): { file: string; dir: string; leaf: string } {
     api: "x",
     provider: "p",
     model: "m",
-    usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    usage: {
+      input: 1,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 2,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
     stopReason: "stop",
     timestamp: 2,
   } as never);
@@ -207,7 +214,14 @@ describe("worker: shutdown_splice mode", () => {
     const calls = { n: 0 };
     let compiledBranchHasEntry = false;
     await runWorkerJob(
-      job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf, mode: "shutdown_splice", parentPid: parent.pid!, splice: spliceJob }),
+      job({
+        sessionFile: s.file,
+        sessionDir: s.dir,
+        leaf: s.leaf,
+        mode: "shutdown_splice",
+        parentPid: parent.pid!,
+        splice: spliceJob,
+      }),
       deps(calls, {
         compile: (async (input: { branch: Array<{ type: string; customType?: string }> }) => {
           compiledBranchHasEntry = input.branch.some((e) => e.type === "custom" && e.customType === ENTRY_CUSTOM_TYPE);
@@ -228,7 +242,14 @@ describe("worker: shutdown_splice mode", () => {
     const calls = { n: 0 };
     let compiles = 0;
     await runWorkerJob(
-      job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf, mode: "shutdown_splice", parentPid: process.pid, splice: spliceJob }),
+      job({
+        sessionFile: s.file,
+        sessionDir: s.dir,
+        leaf: s.leaf,
+        mode: "shutdown_splice",
+        parentPid: process.pid,
+        splice: spliceJob,
+      }),
       deps(calls, { parentExitTimeoutMs: 200, compile: (async () => (compiles += 1)) as never }),
     );
     assert.equal(compiles, 0);
@@ -242,13 +263,23 @@ describe("worker: shutdown_splice mode", () => {
     await new Promise((r) => parent.on("exit", r));
     const fork = join(s.dir, "big.jsonl");
     await runWorkerJob(
-      job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf, mode: "shutdown_splice", parentPid: parent.pid!, splice: spliceJob }),
-      deps({ n: 0 }, {
-        compile: (async () => {
-          writeFileSync(fork, "");
-          return { fork, approxTokens: 9_999 };
-        }) as never,
+      job({
+        sessionFile: s.file,
+        sessionDir: s.dir,
+        leaf: s.leaf,
+        mode: "shutdown_splice",
+        parentPid: parent.pid!,
+        splice: spliceJob,
       }),
+      deps(
+        { n: 0 },
+        {
+          compile: (async () => {
+            writeFileSync(fork, "");
+            return { fork, approxTokens: 9_999 };
+          }) as never,
+        },
+      ),
     );
     assert.equal(existsSync(fork), false);
   });
@@ -268,12 +299,15 @@ describe("worker: shutdown_splice mode", () => {
         extract: { ...job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf }).extract, enabled: false },
         splice: spliceJob,
       }),
-      deps({ n: 0 }, {
-        compile: (async () => {
-          compiles += 1;
-          return { fork: join(s.dir, "never.jsonl"), approxTokens: 1 };
-        }) as never,
-      }),
+      deps(
+        { n: 0 },
+        {
+          compile: (async () => {
+            compiles += 1;
+            return { fork: join(s.dir, "never.jsonl"), approxTokens: 1 };
+          }) as never,
+        },
+      ),
     );
     assert.equal(compiles, 0);
   });
@@ -288,7 +322,18 @@ describe("worker: detached process", () => {
     const jobPath = join(jobs, "job.json");
     writeFileSync(
       jobPath,
-      JSON.stringify(job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf, extract: { ...job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf }).extract, provider: "nope", modelId: "none" } })),
+      JSON.stringify(
+        job({
+          sessionFile: s.file,
+          sessionDir: s.dir,
+          leaf: s.leaf,
+          extract: {
+            ...job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf }).extract,
+            provider: "nope",
+            modelId: "none",
+          },
+        }),
+      ),
       { mode: 0o600 },
     );
     const out = spawnSync(process.execPath, [...workerExecArgv(), workerScriptPath(), jobPath], {

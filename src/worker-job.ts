@@ -1,22 +1,22 @@
 import { appendFileSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { ModelRegistry, ModelRuntime, SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { ModelRegistry, ModelRuntime, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { compileSplicedFork } from "./assemble.ts";
-import { runCheckpointBuilder, type BuilderResult } from "./builder.ts";
-import { createRegistryCompletion, extractState, type CompletionInterface, type ExtractResult } from "./extract.ts";
+import { type BuilderResult, runCheckpointBuilder } from "./builder.ts";
+import { type CompletionInterface, createRegistryCompletion, type ExtractResult, extractState } from "./extract.ts";
 import type { GitRunner } from "./git.ts";
 import { passesAlignedShrinkage } from "./guards.ts";
 import { loadLineageEntries } from "./lineage.ts";
 import { createNativeSummarizer, type NativeSummarizer } from "./native-summary.ts";
 import {
   ENTRY_CUSTOM_TYPE,
+  type GraftEntry,
   isEmptyReduced,
   reduceGraftEntries,
   refIndexFromRows,
-  toGraftEntry,
-  type GraftEntry,
   type StoredGraftEntry,
+  toGraftEntry,
 } from "./schema.ts";
 import {
   absorbSidecar,
@@ -68,7 +68,9 @@ export function logWorker(event: Record<string, unknown>): void {
   try {
     const file = join(jobsDir(), "worker.log");
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), pid: process.pid, ...event })}\n`, { mode: 0o600 });
+    appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), pid: process.pid, ...event })}\n`, {
+      mode: 0o600,
+    });
   } catch {
     // best-effort
   }
@@ -191,7 +193,10 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
   // Record jobs: tool-calling builder first (no free-text JSON to truncate),
   // on its own slice of the budget so the one-shot fallback keeps time to run.
   if (job.mode === "record" && ex.builder && job.sessionFile) {
-    const builderSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.round(ex.budgetMs * BUILDER_BUDGET_SHARE))]);
+    const builderSignal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(Math.round(ex.budgetMs * BUILDER_BUDGET_SHARE)),
+    ]);
     let built: BuilderResult;
     try {
       built = await runCheckpointBuilder({
@@ -283,7 +288,11 @@ async function workerSummarizer(
 ): Promise<NativeSummarizer | undefined> {
   const resolved = await (deps.resolveModel ?? defaultResolveModel)(ns.provider, ns.modelId).catch(() => undefined);
   if (!resolved?.streamSimple) return undefined;
-  return createNativeSummarizer({ model: resolved.model, streamSimple: resolved.streamSimple, thinkingLevel: ns.thinkingLevel });
+  return createNativeSummarizer({
+    model: resolved.model,
+    streamSimple: resolved.streamSimple,
+    thinkingLevel: ns.thinkingLevel,
+  });
 }
 
 export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promise<void> {
@@ -334,9 +343,13 @@ export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promi
     const sm = SessionManager.open(job.sessionFile, job.sessionDir);
     absorbSidecar(job.sessionFile, sm.getBranch(), { appendEntry: (t, d) => sm.appendCustomEntry(t, d) });
     if (recorded) {
-      const already = sm.getBranch().some(
-        (e) => e.type === "custom" && (e as { data?: { coverage_end_id?: unknown } }).data?.coverage_end_id === recorded.coverage_end_id,
-      );
+      const already = sm
+        .getBranch()
+        .some(
+          (e) =>
+            e.type === "custom" &&
+            (e as { data?: { coverage_end_id?: unknown } }).data?.coverage_end_id === recorded.coverage_end_id,
+        );
       if (!already) sm.appendCustomEntry(ENTRY_CUSTOM_TYPE, recorded);
       clearWorkerFailure(job.sessionFile);
     }
@@ -347,7 +360,8 @@ export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promi
       includeSidecar: false,
     });
     const reduced = reduceGraftEntries(loaded.entries.map((e) => e.data));
-    const summarizer = sp.nativeSummary && sp.nativeSummary.mode !== "off" ? await workerSummarizer(sp.nativeSummary, deps) : undefined;
+    const summarizer =
+      sp.nativeSummary && sp.nativeSummary.mode !== "off" ? await workerSummarizer(sp.nativeSummary, deps) : undefined;
     if ((loaded.entries.length === 0 || isEmptyReduced(reduced)) && !summarizer) {
       logWorker({ mode: job.mode, sessionId: job.sessionId, status: "skipped_empty_ledger" });
       return;
@@ -380,7 +394,13 @@ export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promi
         : {}),
     });
     if (compiled.nativeSummary) {
-      logWorker({ mode: job.mode, sessionId: job.sessionId, ...compiled.nativeSummary, status: `native_summary_${compiled.nativeSummary.status}`, ...(compiled.nativeSummary.error ? { warning: compiled.nativeSummary.error } : {}) });
+      logWorker({
+        mode: job.mode,
+        sessionId: job.sessionId,
+        ...compiled.nativeSummary,
+        status: `native_summary_${compiled.nativeSummary.status}`,
+        ...(compiled.nativeSummary.error ? { warning: compiled.nativeSummary.error } : {}),
+      });
     }
     if ((loaded.entries.length === 0 || isEmptyReduced(reduced)) && compiled.nativeSummary?.status !== "ok") {
       // Fail closed: no ledger and no summary means nothing worth forking.
@@ -388,12 +408,26 @@ export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promi
       logWorker({ mode: job.mode, sessionId: job.sessionId, status: "skipped_empty_ledger" });
       return;
     }
-    if (!passesAlignedShrinkage(sp.currentTokens, compiled.parentApproxTokens, compiled.approxTokens, sp.shrinkageRatio)) {
+    if (
+      !passesAlignedShrinkage(sp.currentTokens, compiled.parentApproxTokens, compiled.approxTokens, sp.shrinkageRatio)
+    ) {
       rmSync(compiled.fork, { force: true });
-      logWorker({ mode: job.mode, sessionId: job.sessionId, status: "skipped_no_shrinkage", before: sp.currentTokens, after: compiled.approxTokens });
+      logWorker({
+        mode: job.mode,
+        sessionId: job.sessionId,
+        status: "skipped_no_shrinkage",
+        before: sp.currentTokens,
+        after: compiled.approxTokens,
+      });
       return;
     }
-    logWorker({ mode: job.mode, sessionId: job.sessionId, status: "forked", fork: compiled.fork, approxTokens: compiled.approxTokens });
+    logWorker({
+      mode: job.mode,
+      sessionId: job.sessionId,
+      status: "forked",
+      fork: compiled.fork,
+      approxTokens: compiled.approxTokens,
+    });
   } finally {
     lock.release();
   }

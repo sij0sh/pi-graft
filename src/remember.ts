@@ -53,8 +53,10 @@ function filePaths(raw: unknown): string[] {
 function pitfallTexts(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   return raw
-    .filter((item): item is Record<string, unknown> & { text: string } =>
-      isRecord(item) && typeof item.text === "string" && item.verified !== false)
+    .filter(
+      (item): item is Record<string, unknown> & { text: string } =>
+        isRecord(item) && typeof item.text === "string" && item.verified !== false,
+    )
     .map((item) => item.text.trim())
     .filter(Boolean);
 }

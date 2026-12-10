@@ -1,39 +1,35 @@
+import { randomUUID } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import {
   approxTokens,
+  type CuratedCheckpoint,
   compileSession,
   gitState,
-  resolveDialect,
-  type CuratedCheckpoint,
   type Msg,
   type ThinkingLevel as RetconThinking,
+  resolveDialect,
 } from "retcon";
 import { isBinaryFile } from "retcon/manifest";
-import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import {
-  extractTailMessages,
-  lastMessageEntryId,
-  loadLineageEntries,
-} from "./lineage.ts";
+import type { NativeSummaryMode } from "./config.ts";
+import { listDirtyFiles } from "./git.ts";
+import { extractTailMessages, lastMessageEntryId, loadLineageEntries } from "./lineage.ts";
+import { type NativeSummarizer, nativeSummaryInput } from "./native-summary.ts";
+import { sanitizeForContext } from "./normalize.ts";
+import { queryRememberContext } from "./remember.ts";
+import { buildGoalBlock } from "./render.ts";
 import {
   ENTRY_CUSTOM_TYPE,
   ENTRY_SCHEMA_VERSION,
-  SEED_PRODUCER,
-  isEmptyReduced,
-  reduceGraftEntries,
-  selectForFork,
   type GraftEntry,
+  isEmptyReduced,
   type ReducedGraft,
+  reduceGraftEntries,
+  SEED_PRODUCER,
+  selectForFork,
 } from "./schema.ts";
-import { buildGoalBlock } from "./render.ts";
-import type { NativeSummaryMode } from "./config.ts";
-import { nativeSummaryInput, type NativeSummarizer } from "./native-summary.ts";
-import { sanitizeForContext } from "./normalize.ts";
-import { listDirtyFiles } from "./git.ts";
-import { queryRememberContext } from "./remember.ts";
 import { recoverFromPriorSlices } from "./slices.ts";
 
 /**
@@ -175,7 +171,9 @@ function firstUserGoal(branch: readonly SessionEntry[], cwd: string): string {
       text = content;
     } else if (Array.isArray(content)) {
       text = content
-        .filter((b): b is Record<string, unknown> => isRecordBlock(b) && b.type === "text" && typeof b.text === "string")
+        .filter(
+          (b): b is Record<string, unknown> => isRecordBlock(b) && b.type === "text" && typeof b.text === "string",
+        )
         .map((b) => b.text as string)
         .join("\n");
     }
@@ -266,11 +264,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
   const repo = gitState(input.cwd);
   const dirtyPaths = repo.repo ? listDirtyFiles(input.cwd) : [];
   const keyPaths = reduced.key_files.map((k) => k.path);
-  const workingPaths = new Set<string>([
-    ...dirtyPaths,
-    ...extractedTail.touchedPaths,
-    ...keyPaths,
-  ]);
+  const workingPaths = new Set<string>([...dirtyPaths, ...extractedTail.touchedPaths, ...keyPaths]);
   const forked = selectForFork(lineage, [...workingPaths]);
 
   // Step 1: Pi native summary when the ledger is empty/stale (or always).
@@ -293,10 +287,20 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
         if (span.messages.length === 0 && !span.previousSummary) throw new Error("nothing to summarize");
         const out = await ns.summarize({ ...span, maxTokens: ns.maxTokens, signal: ns.signal });
         earlierContext = out.text;
-        nativeOutcome = { reason: nsReason, status: "ok", chars: out.text.length, rawChars: out.rawChars, clipped: out.clipped };
+        nativeOutcome = {
+          reason: nsReason,
+          status: "ok",
+          chars: out.text.length,
+          rawChars: out.rawChars,
+          clipped: out.clipped,
+        };
       } catch (error) {
         // Fail closed: the brief goes out without it.
-        nativeOutcome = { reason: nsReason, status: "failed", error: error instanceof Error ? error.message : String(error) };
+        nativeOutcome = {
+          reason: nsReason,
+          status: "failed",
+          error: error instanceof Error ? error.message : String(error),
+        };
       }
     }
   }
@@ -364,9 +368,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
   const dialect = resolveDialect({ provider: input.provider, model: input.model, thinking });
   const checkpoint: CuratedCheckpoint = {
     schema_version: 2,
-    ...(repo.repo
-      ? { repo: { root: input.cwd, head: repo.head, branch: repo.branch, dirty: repo.dirty } }
-      : {}),
+    ...(repo.repo ? { repo: { root: input.cwd, head: repo.head, branch: repo.branch, dirty: repo.dirty } } : {}),
     task: {
       goal: buildGoalBlock(rawGoal, forked, {
         ...(earlierContext ? { earlierContext } : {}),
@@ -382,7 +384,10 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     // tail's final thought would appear before the rounds that produced it.
     closing_anchor: {
       ...(primer
-        ? { think: "Earlier context from prior slices is recovered but unverified against the current tree; files above were re-read live." }
+        ? {
+            think:
+              "Earlier context from prior slices is recovered but unverified against the current tree; files above were re-read live.",
+          }
         : {}),
       say:
         `Context refreshed from session lineage.\n` +

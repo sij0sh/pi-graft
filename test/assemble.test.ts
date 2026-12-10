@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { activeParentTokens, compileSplicedFork, isReadableOrientPath } from "../src/assemble.ts";
 
 const USAGE = {
@@ -65,7 +65,10 @@ describe("compiled fork Pi message shape", () => {
       tailRounds: 1,
     });
 
-    const entries = readFileSync(out.fork, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, any>);
+    const entries = readFileSync(out.fork, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, any>);
     const messages = entries.filter((e) => e.type === "message").map((e) => e.message as Record<string, any>);
     const assistants = messages.filter((m) => m.role === "assistant");
     assert.ok(assistants.length > 0);
@@ -118,8 +121,12 @@ describe("fork usage + orient paths", () => {
       tailRounds: 1,
     });
     assert.ok(out.tailAppended > 0);
-    const messages = readFileSync(out.fork, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, any>)
-      .filter((e) => e.type === "message").map((e) => e.message as Record<string, any>);
+    const messages = readFileSync(out.fork, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, any>)
+      .filter((e) => e.type === "message")
+      .map((e) => e.message as Record<string, any>);
     const replayed = messages.find((m) => m.role === "assistant" && m.content.some((c: any) => c.text === "Done."));
     assert.ok(replayed, "tail replayed");
     assert.equal(replayed.usage.totalTokens, 0);
