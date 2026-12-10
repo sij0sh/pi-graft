@@ -10,7 +10,8 @@ import { renderLedgerSummary } from "./render.ts";
 
 /**
  * `session_before_compact` takeover: replaces Pi's LLM summarizer with a
- * deterministic summary rendered from the `pi-graft.v1` ledger. When the
+ * deterministic summary rendered from the ledger checkpoint (same renderer
+ * as the fork brief, `renderCheckpoint(…, "compact")`). When the
  * ledger is behind (and this is not an overflow), one cache-warm extraction
  * refreshes it first; overflow never makes an LLM call.
  * Pi keeps its own cut point (`firstKeptEntryId`), so the recent verbatim

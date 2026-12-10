@@ -3,7 +3,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { dropPairs, pairs, rounds, type Msg } from "retcon";
 import { listSessionSlices, slicesOfBranch, type PiBranch, type PiSessionFs, type PiSlice } from "./pi-session.ts";
 import { sanitizeForContext } from "./normalize.ts";
-import { isEntryCustomType, isGraftEntryV1, isSeedEntry, type GraftEntryV1, type RecoverHints } from "./schema.ts";
+import { isEntryCustomType, isSeedEntry, toGraftEntry, type GraftEntry, type RecoverHints } from "./schema.ts";
 
 /**
  * Prior-slice recovery (compact-to-compact). When the live model signals
@@ -70,10 +70,12 @@ function textOf(m: Msg): string {
     .join("\n");
 }
 
-function graftEntriesOf(slice: PiSlice): GraftEntryV1[] {
-  const out: GraftEntryV1[] = [];
+function graftEntriesOf(slice: PiSlice): GraftEntry[] {
+  const out: GraftEntry[] = [];
   for (const e of slice.entries) {
-    if (e.type === "custom" && isEntryCustomType(String(e.customType)) && isGraftEntryV1(e.data)) out.push(e.data);
+    if (e.type !== "custom" || !isEntryCustomType(String(e.customType))) continue;
+    const data = toGraftEntry(e.data);
+    if (data) out.push(data);
   }
   return out;
 }
@@ -123,7 +125,7 @@ function termHits(text: string, ts: readonly string[]): number {
 
 interface Scored {
   slice: PiSlice;
-  entries: GraftEntryV1[];
+  entries: GraftEntry[];
   paths: Set<string>;
   score: number;
 }

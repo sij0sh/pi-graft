@@ -60,12 +60,10 @@ function delta(overrides: Partial<GraftDeltaFields> = {}): GraftDeltaFields {
   };
 }
 
-describe("pi-graft.v1 schema validation", () => {
+describe("pi-graft.v1 schema validation (legacy read)", () => {
   it("accepts a minimal valid entry and matches the JSON schema file", () => {
     const entry = baseEntry();
     assert.equal(isGraftEntryV1(entry), true);
-    assert.equal(ENTRY_CUSTOM_TYPE, "pi-graft.v1");
-    assert.equal(ENTRY_SCHEMA_VERSION, 1);
 
     const schemaRaw = readFileSync(new URL("../schemas/pi-graft-entry.v1.json", import.meta.url), "utf8");
     const schema = JSON.parse(schemaRaw) as { required: string[]; properties: Record<string, unknown> };
@@ -170,7 +168,7 @@ describe("human-authority lock", () => {
       dead_ends: [],
       key_files: [],
       rolling_state: { goal: "", completed: [], in_progress: [], open_issues: [], next_step: "" },
-    };
+    } as never;
     const merged = mergeGraftFields(
       prev,
       delta({
@@ -203,7 +201,9 @@ describe("uniform paths + selectForFork reactivation", () => {
     assert.ok(reactivated.decisions.some((d) => d.id === "D-old"));
     assert.ok(reactivated.pitfalls.some((p) => p.statement === "Old pitfall"));
     const cold = selectForFork(lineage, ["unrelated/file.ts"]);
-    assert.ok(!cold.decisions.some((d) => d.id === "D-old"));
+    // v2: decisions are never path-scoped (only pitfalls are).
+    assert.ok(cold.decisions.some((d) => d.id === "D-old"));
+    assert.ok(!cold.pitfalls.some((p) => p.statement === "Old pitfall"));
   });
 });
 

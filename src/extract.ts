@@ -12,11 +12,16 @@ import { probeGitState, type GitRunner } from "./git.ts";
 import type { UncoveredWindow } from "./lineage.ts";
 import {
   ENTRY_SCHEMA_VERSION,
+  applyRefRules,
+  looksTruncatedJson,
   mergeGraftFields,
   parseGraftDeltaOutput,
+  semanticOf,
   type GraftDeltaFields,
-  type GraftEntryV1,
+  type GraftEntry,
   type ReducedGraft,
+  type RefIndex,
+  type RefRuleReport,
   type StoredGraftEntry,
 } from "./schema.ts";
 
@@ -44,38 +49,49 @@ export function createRegistryCompletion(ctx: Pick<ExtensionContext, "modelRegis
   };
 }
 
+/** Checkpoint shape shared by the one-shot annotator and the builder agent. */
+export const CHECKPOINT_SHAPE = `{
+  "topics": ["3-6 lowercase canonical subsystem/topic tags"],
+  "continuation": { "goal": "current objective reflecting any user pivots", "approach": "how it is being attacked", "next_step": "immediate next action" },
+  "critical_context": [ { "text": "cause, threshold, id, count or number a resumed agent would otherwise have to guess", "refs": ["ref"] } ],
+  "decisions": [
+    { "id": "D1", "statement": "concise architectural or implementation decision", "why": "rationale or cause (<=300 chars)", "status": "active | superseded | rejected", "supersedes": "optional prior decision id", "paths": ["repo-relative/file.ts"], "evidence_refs": ["ref"] }
+  ],
+  "dead_ends": [ { "approach": "failed approach", "reason": "why it failed or was abandoned", "paths": ["repo-relative/file.ts"], "evidence_refs": ["ref"] } ],
+  "verification": [ { "text": "what was checked", "status": "verified | unverified", "command": "e.g. npm test", "result": "e.g. 62/62 pass", "refs": ["ref of the tool result showing it"] } ],
+  "modified_files": [ { "path": "repo-relative/file.ts", "change": "what changed", "refs": ["ref"] } ],
+  "pitfalls": [ { "statement": "non-obvious quirk, bug root cause, or gotcha", "paths": ["repo-relative/file.ts"], "evidence_refs": ["ref"] } ],
+  "invariants": [ { "statement": "explicit human must/never rule still active", "paths": ["repo-relative/file.ts"], "authority": "human | assistant" } ],
+  "key_files": [ { "path": "repo-relative/file.ts", "role": "target | dependency | test | reference" } ],
+  "rolling_state": {
+    "completed": ["concise settled milestones"],
+    "in_progress": ["uncommitted, temporary, or partial work on disk right now"],
+    "open_issues": ["unresolved bugs or unverified requirements"]
+  },
+  "recover_hints": { "paths": ["repo-relative/file.ts"], "topics": ["older-subsystem"], "queries": ["what earlier context to bring back"] }
+}`;
+
+/** Rules shared by both producers; `refNoun` names what a ref is for that producer. */
+export function checkpointRules(refNoun: string): string {
+  return `Rules:
+1. Items in PREVIOUS STATE are preserved verbatim by code: emit ONLY NEW items from the turns after the previous checkpoint (do NOT re-emit unchanged prior items). Decision ids are stable: never reuse an existing id for a different decision.
+2. If those turns reverse or replace an earlier decision (e.g. D1), emit the new decision with a fresh id and "supersedes": "D1". If an earlier decision's condition was satisfied or its phase is finished, re-emit its id with "status": "superseded".
+3. Always emit the full current continuation, rolling_state and topics.
+4. Record WHY: causes of bugs/incidents, rationale and thresholds behind decisions, exact ids and numbers go in "why" / "critical_context". Record every file changed in "modified_files" and every test/build/lint run with its result in "verification".
+5. Refs are ${refNoun}. Cite them only when you are sure: an unknown ref drops the whole item. "verified" requires a ref to the tool result that shows it; otherwise use "unverified".
+6. Do NOT record transient typos or generic tool errors as pitfalls; only non-obvious root causes or constraints.
+7. Keep every string concise and factual. Never invent file paths, commands, numbers or outcomes not present in the session.
+8. "recover_hints" is OPTIONAL: include it only when the current work returns to something handled much earlier in this session that is no longer visible in detail (files, subsystems, earlier conclusions). Omit it otherwise.`;
+}
+
 const EXTRACTION_INSTRUCTIONS = `[pi-graft state checkpoint — not a task request]
 Pause the task. Do NOT call any tools. Record the session state for the conversation above as ONE raw JSON object (no markdown fences, no commentary) with this exact shape:
 
-{
-  "topics": ["3-6 lowercase canonical subsystem/topic tags"],
-  "decisions": [
-    { "id": "D1", "statement": "concise architectural or implementation decision", "status": "active | superseded | rejected", "supersedes": "optional prior decision id", "paths": ["repo-relative/file.ts"] }
-  ],
-  "pitfalls": [ { "statement": "non-obvious quirk, bug root cause, or gotcha", "paths": ["repo-relative/file.ts"] } ],
-  "invariants": [ { "statement": "explicit human must/never rule still active", "paths": ["repo-relative/file.ts"], "authority": "human | assistant" } ],
-  "dead_ends": [ { "approach": "failed approach", "reason": "why it failed or was abandoned", "paths": ["repo-relative/file.ts"] } ],
-  "key_files": [ { "path": "repo-relative/file.ts", "role": "target | dependency | test | reference" } ],
-  "rolling_state": {
-    "goal": "current objective reflecting any user pivots",
-    "completed": ["concise settled milestones"],
-    "in_progress": ["uncommitted, temporary, or partial work on disk right now"],
-    "open_issues": ["unresolved bugs or unverified requirements"],
-    "next_step": "immediate next action"
-  },
-  "recover_hints": { "paths": ["repo-relative/file.ts"], "topics": ["older-subsystem"], "queries": ["what earlier context to bring back"] }
-}
+${CHECKPOINT_SHAPE}
 
-Rules:
-1. Items in PREVIOUS STATE are preserved verbatim by code: emit ONLY NEW items from the turns after the previous checkpoint (do NOT re-emit unchanged prior items).
-2. If those turns reverse or replace an earlier decision (e.g. D1), emit the new decision with a fresh id and "supersedes": "D1". If an earlier decision's condition was satisfied or its phase is finished, re-emit its id with "status": "superseded".
-3. Always emit the full current rolling_state and current topics.
-4. Do NOT record transient typos or generic tool errors as pitfalls; only non-obvious root causes or constraints.
-5. Keep every string concise and factual. Never invent file paths, commands, or outcomes not present above.
-6. "recover_hints" is OPTIONAL: include it only when the current work returns to something handled much earlier in this session that is no longer visible in detail above (files, subsystems, earlier conclusions). Omit it otherwise.
-7. Output raw JSON only.`;
+${checkpointRules("tool call ids from the conversation above (the id of the tool call whose result is the evidence)")}
+9. Output raw JSON only.`;
 
-/** Retired (superseded/rejected) decisions ride as ids only: keeps PREVIOUS STATE small, ids never reused. */
 function compactPrior(previous: ReducedGraft): Record<string, unknown> {
   const retired = previous.decisions.filter((d) => d.status !== "active").map((d) => d.id);
   return {
@@ -83,6 +99,11 @@ function compactPrior(previous: ReducedGraft): Record<string, unknown> {
     decisions: previous.decisions.filter((d) => d.status === "active"),
     ...(retired.length > 0 ? { retired_decision_ids: retired } : {}),
   };
+}
+
+/** Retired (superseded/rejected) decisions ride as ids only: keeps PREVIOUS STATE small, ids never reused. */
+export function previousStateJson(previous: ReducedGraft): string {
+  return JSON.stringify(compactPrior(previous));
 }
 
 export function buildExtractionPrompt(previous: ReducedGraft | undefined, window: Pick<UncoveredWindow, "rounds">): string {
@@ -171,10 +192,16 @@ export type ExtractStatus = "appended" | "up_to_date" | "no_headroom" | "no_mode
 
 export interface ExtractResult {
   status: ExtractStatus;
-  entry?: GraftEntryV1;
+  entry?: GraftEntry;
   usage?: ExtractUsage;
   coldRisk?: boolean;
   error?: string;
+  /** Last reply's stop reason (truncation diagnosis). */
+  stopReason?: string;
+  /** Some reply was judged truncated (length stop, output at cap, or unclosed JSON). */
+  truncated?: boolean;
+  /** Evidence-ref rule outcome. */
+  refs?: RefRuleReport;
 }
 
 export interface ExtractInput {
@@ -199,20 +226,25 @@ export interface ExtractInput {
   force?: boolean;
   /** Debug hook: observe the provider payload (never modifies it). */
   onPayload?: (payload: unknown) => void;
+  /** Entry/tool-call ids refs may cite (branch). Absent: refs unchecked, `verified` downgraded. */
+  refIndex?: RefIndex;
 }
 
 function reducedOf(previous: StoredGraftEntry | undefined): ReducedGraft | undefined {
-  if (!previous) return undefined;
-  const d = previous.data;
-  return {
-    topics: d.topics,
-    decisions: d.decisions,
-    pitfalls: d.pitfalls,
-    invariants: d.invariants,
-    dead_ends: d.dead_ends,
-    key_files: d.key_files,
-    rolling_state: d.rolling_state,
-  };
+  return previous ? semanticOf(previous.data) : undefined;
+}
+
+/**
+ * Output-cap detection: an explicit `length` stop, output that reached the
+ * effective cap (some providers clamp below the requested budget and still
+ * report `stop`), or JSON that opens but never closes.
+ */
+export function isTruncatedReply(reply: AssistantMessage, requestedMax: number | undefined, model: Model<Api>): boolean {
+  if (reply.stopReason === "length") return true;
+  const cap = Math.min(requestedMax ?? Infinity, model.maxTokens > 0 ? model.maxTokens : Infinity);
+  const out = reply.usage?.output ?? 0;
+  if (Number.isFinite(cap) && out >= cap) return true;
+  return looksTruncatedJson(assistantText(reply));
 }
 
 function addUsage(acc: ExtractUsage | undefined, u: AssistantMessage["usage"] | undefined): ExtractUsage | undefined {
@@ -246,7 +278,7 @@ function retryMaxTokens(input: ExtractInput, prompt: string): number | undefined
 }
 
 /**
- * Runs the cache-warm extraction and returns a stamped `pi-graft.v1` entry.
+ * Runs the cache-warm extraction and returns a stamped `pi-graft.v2` entry.
  * Does not append: the caller re-checks staleness and appends on the parent.
  */
 export async function extractState(input: ExtractInput): Promise<ExtractResult> {
@@ -288,6 +320,8 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
   let lastError = "no reply";
   let context: Context = { messages };
   let attemptOptions = options;
+  let stopReason: string | undefined;
+  let anyTruncated = false;
   for (let attempt = 0; attempt < 2 && !delta; attempt += 1) {
     let reply: AssistantMessage;
     try {
@@ -297,6 +331,7 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
       return { status: "failed", usage, coldRisk, error: error instanceof Error ? error.message : String(error) };
     }
     usage = addUsage(usage, reply.usage);
+    stopReason = reply.stopReason;
     if (reply.stopReason === "aborted" || input.signal?.aborted) return { status: "aborted", usage, coldRisk };
     if (reply.stopReason === "error") {
       return { status: "failed", usage, coldRisk, error: reply.errorMessage || "model returned an error" };
@@ -309,8 +344,9 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
       // Still cache-warm: the retry only extends the prefix. Never toggle reasoning here
       // (DeepSeek encodes effort at token 0; changing it busts the KV prefix): on
       // truncation only widen maxTokens, within the context headroom.
-      const truncated = reply.stopReason === "length";
+      const truncated = isTruncatedReply(reply, attemptOptions.maxTokens, input.model);
       if (truncated) {
+        anyTruncated = true;
         const widened = retryMaxTokens(input, prompt);
         if (widened === undefined) break;
         attemptOptions = { ...options, maxTokens: widened };
@@ -319,11 +355,13 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
       context = { messages: [...context.messages, retryEcho(reply), userMessage(nudge)] };
     }
   }
-  if (!delta) return { status: "failed", usage, coldRisk, error: lastError };
+  const diag = { ...(stopReason ? { stopReason } : {}), ...(anyTruncated ? { truncated: true } : {}) };
+  if (!delta) return { status: "failed", usage, coldRisk, error: lastError, ...diag };
 
+  const checked = applyRefRules(delta, input.refIndex);
   const git = await gitPromise;
-  const semantic = mergeGraftFields(previous, delta, window.hasHumanTurn);
-  const entry: GraftEntryV1 = {
+  const semantic = mergeGraftFields(previous, checked.delta, window.hasHumanTurn);
+  const entry: GraftEntry = {
     schema_version: ENTRY_SCHEMA_VERSION,
     coverage_start_id: window.coverageStartId,
     coverage_end_id: window.coverageEndId ?? input.previous?.data.coverage_end_id ?? "",
@@ -333,5 +371,5 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
     producer_model: `${input.model.provider}/${input.model.id}`,
     ...semantic,
   };
-  return { status: "appended", entry, usage, coldRisk };
+  return { status: "appended", entry, usage, coldRisk, refs: checked.report, ...diag };
 }

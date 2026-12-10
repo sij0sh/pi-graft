@@ -1,6 +1,6 @@
 /**
- * Stateless `remember` Fact-Plugin for `pi-graft.v1` (and legacy `pi-reel.v1`)
- * custom entries: `node --experimental-strip-types remember-plugin.ts`, JSON
+ * Stateless `remember` Fact-Plugin for `pi-graft.v2` (v1 and legacy `pi-reel.v1`
+ * upgraded on read) custom entries: `node --experimental-strip-types remember-plugin.ts`, JSON
  * request on stdin, JSON result on stdout. Folds entries with the extension's
  * own `mergeGraftFields` (supersession, human-authority lock, caps), so the
  * mirror can never drift from `src/schema.ts`. `remember` stays blind to the
@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isEntryCustomType, isGraftEntryV1, isSeedEntry, mergeGraftFields, type GraftEntryV1, type ReducedGraft } from "./schema.ts";
+import { isEntryCustomType, isSeedEntry, mergeGraftFields, semanticOf, toGraftEntry, type GraftEntry, type ReducedGraft } from "./schema.ts";
 
 export const PROTOCOL_SCHEMA = 1;
 const ROLE_RANK: Record<string, number> = { target: 0, dependency: 1, test: 2, reference: 3 };
@@ -96,18 +96,16 @@ function lineageDepth(session: string | null | undefined, parents: Record<string
   return depth;
 }
 
-type ValidRow = PluginEntryRow & { payload: GraftEntryV1 };
+type ValidRow = PluginEntryRow & { payload: GraftEntry };
 
-function isValidRow(r: PluginEntryRow): r is ValidRow {
-  return (
-    Boolean(r) &&
-    typeof r.custom_type === "string" &&
-    isEntryCustomType(r.custom_type) &&
-    isGraftEntryV1(r.payload) &&
-    // Splice seeds copy the parent ledger: re-ingesting would duplicate deltas
-    // and overwrite every carried item's provenance with the synthetic seed.
-    !isSeedEntry(r.payload)
-  );
+/** Valid rows with v1 payloads upgraded to v2. */
+function validRow(r: PluginEntryRow): ValidRow | undefined {
+  if (!r || typeof r.custom_type !== "string" || !isEntryCustomType(r.custom_type)) return undefined;
+  const payload = toGraftEntry(r.payload);
+  // Splice seeds copy the parent ledger: re-ingesting would duplicate deltas
+  // and overwrite every carried item's provenance with the synthetic seed.
+  if (!payload || isSeedEntry(payload)) return undefined;
+  return { ...r, payload };
 }
 
 export function reducePluginEntries(
@@ -117,7 +115,7 @@ export function reducePluginEntries(
 ) {
   const cleanPaths = (paths: readonly string[]): string[] =>
     Array.from(new Set(paths.map((p) => cleanPath(p, repoRoot)).filter(Boolean)));
-  const valid = entries.filter(isValidRow).sort((a, b) => {
+  const valid = entries.map(validRow).filter((r): r is ValidRow => Boolean(r)).sort((a, b) => {
     const d = lineageDepth(a.session, parentSessions) - lineageDepth(b.session, parentSessions);
     if (d !== 0) return d;
     const t = String(a.timestamp ?? "").localeCompare(String(b.timestamp ?? ""));
@@ -155,14 +153,14 @@ export function reducePluginEntries(
       git_head: d.git_head,
       producer_model: d.producer_model,
       topics,
-      goal: d.rolling_state.goal.trim(),
-      next_step: d.rolling_state.next_step.trim(),
+      goal: d.continuation.goal.trim(),
+      next_step: d.continuation.next_step.trim(),
       timestamp: p.timestamp,
       cite: p.cite,
     });
 
     // Single source of truth for supersession, human-authority lock, and caps.
-    acc = mergeGraftFields(acc, d, d.has_human_turn);
+    acc = mergeGraftFields(acc, semanticOf(d), d.has_human_turn);
 
     for (const dec of d.decisions) {
       prov.set(`decision:${dec.id}`, p);
@@ -190,7 +188,7 @@ export function reducePluginEntries(
     })),
     ...(reduced?.decisions ?? []).map((x) => ({
       id: x.id, kind: "decision", status: x.status as string, authority: humanDecisions.has(x.id) ? "human" : "assistant",
-      text: x.statement, reason: null as string | null, paths: cleanPaths(x.paths), ...at(`decision:${x.id}`),
+      text: x.statement, reason: (x.why ?? null) as string | null, paths: cleanPaths(x.paths), ...at(`decision:${x.id}`),
     })),
     ...(reduced?.pitfalls ?? []).map((x, i) => ({
       id: `P${i + 1}`, kind: "pitfall", status: "active", authority: "assistant",

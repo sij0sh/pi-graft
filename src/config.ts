@@ -30,6 +30,8 @@ export interface ExtractConfig {
   /** Completed rounds since the last record before an automatic record-only run. */
   minNewRounds: number;
   notifyOnExtract: boolean;
+  /** Detached record worker runs the tool-calling checkpoint builder (falls back to one-shot JSON). */
+  workerBuilder: boolean;
 }
 
 export function defaultExtractConfig(): ExtractConfig {
@@ -40,6 +42,7 @@ export function defaultExtractConfig(): ExtractConfig {
     midSessionThresholdPercent: 45,
     minNewRounds: 2,
     notifyOnExtract: false,
+    workerBuilder: true,
   };
 }
 
@@ -104,15 +107,34 @@ export function defaultSpliceConfig(): SpliceConfig {
   };
 }
 
+export const NATIVE_SUMMARY_MODES = ["off", "fallback", "always"] as const;
+export type NativeSummaryMode = (typeof NATIVE_SUMMARY_MODES)[number];
+
+/** Fork Turn 1 (brief) composition. */
+export interface BriefConfig {
+  /**
+   * Pi native compaction summary of the parent branch under `Earlier context:`.
+   * "fallback" = only when the ledger is empty, invalid or stale; "always" = every fork.
+   */
+  nativeSummary: NativeSummaryMode;
+  /** Output cap for that summary (tokens; text clipped at ~4 chars/token). */
+  nativeSummaryMaxTokens: number;
+}
+
+export function defaultBriefConfig(): BriefConfig {
+  return { nativeSummary: "fallback", nativeSummaryMaxTokens: 2_000 };
+}
+
 export interface GraftConfig {
   extract: ExtractConfig;
   splice: SpliceConfig;
+  brief: BriefConfig;
   /** Legacy settings accepted but ignored/remapped (surface once). */
   deprecations: string[];
 }
 
 export function defaultConfig(): GraftConfig {
-  return { extract: defaultExtractConfig(), splice: defaultSpliceConfig(), deprecations: [] };
+  return { extract: defaultExtractConfig(), splice: defaultSpliceConfig(), brief: defaultBriefConfig(), deprecations: [] };
 }
 
 function parsePositiveInt(value: unknown, label: string): number {
@@ -167,6 +189,7 @@ function mergeExtractConfig(
     "midSessionThresholdPercent",
     "minNewRounds",
     "notifyOnExtract",
+    "workerBuilder",
   ]);
   for (const key of Object.keys(raw)) {
     if (!allowed.has(key)) throw new Error(`${sourceLabel}: unknown setting "${key}"`);
@@ -186,6 +209,7 @@ function mergeExtractConfig(
   if (raw.notifyOnExtract !== undefined) {
     next.notifyOnExtract = parseBool(raw.notifyOnExtract, `${sourceLabel}.notifyOnExtract`);
   }
+  if (raw.workerBuilder !== undefined) next.workerBuilder = parseBool(raw.workerBuilder, `${sourceLabel}.workerBuilder`);
   return next;
 }
 
@@ -338,6 +362,25 @@ function mergeSpliceConfig(
   return next;
 }
 
+function mergeBriefConfig(base: BriefConfig, raw: Record<string, unknown>, sourceLabel: string): BriefConfig {
+  const next: BriefConfig = { ...base };
+  for (const key of Object.keys(raw)) {
+    if (key !== "nativeSummary" && key !== "nativeSummaryMaxTokens") {
+      throw new Error(`${sourceLabel}: unknown setting "${key}"`);
+    }
+  }
+  if (raw.nativeSummary !== undefined) {
+    if (!(NATIVE_SUMMARY_MODES as readonly unknown[]).includes(raw.nativeSummary)) {
+      throw new Error(`${sourceLabel}.nativeSummary must be "off", "fallback" or "always"`);
+    }
+    next.nativeSummary = raw.nativeSummary as NativeSummaryMode;
+  }
+  if (raw.nativeSummaryMaxTokens !== undefined) {
+    next.nativeSummaryMaxTokens = parsePositiveInt(raw.nativeSummaryMaxTokens, `${sourceLabel}.nativeSummaryMaxTokens`);
+  }
+  return next;
+}
+
 function applyExtractEnvOverrides(
   config: ExtractConfig,
   deprecations: string[],
@@ -367,6 +410,15 @@ function applySpliceEnvOverrides(config: SpliceConfig, env: NodeJS.ProcessEnv = 
   if (enabledEnv === "0" || enabledEnv === "false") next.enabled = false;
   else if (enabledEnv === "1" || enabledEnv === "true") next.enabled = true;
   return next;
+}
+
+/** `PI_GRAFT_NATIVE_SUMMARY=off|fallback|always` (bench arms). */
+function applyBriefEnvOverrides(config: BriefConfig, env: NodeJS.ProcessEnv = process.env): BriefConfig {
+  const mode = env.PI_GRAFT_NATIVE_SUMMARY?.trim().toLowerCase();
+  if (mode && (NATIVE_SUMMARY_MODES as readonly string[]).includes(mode)) {
+    return { ...config, nativeSummary: mode as NativeSummaryMode };
+  }
+  return config;
 }
 
 async function readOptionalJson(filePath: string): Promise<Record<string, unknown> | undefined> {
@@ -407,6 +459,10 @@ function applyConfigRaw(
   if (raw.splice !== undefined) {
     if (!isRecord(raw.splice)) throw new Error(`${sourcePath}.splice must be an object`);
     next = { ...next, splice: mergeSpliceConfig(next.splice, raw.splice, `${sourcePath}.splice`, deprecations) };
+  }
+  if (raw.brief !== undefined) {
+    if (!isRecord(raw.brief)) throw new Error(`${sourcePath}.brief must be an object`);
+    next = { ...next, brief: mergeBriefConfig(next.brief, raw.brief, `${sourcePath}.brief`) };
   }
   return { ...next, deprecations };
 }
@@ -453,6 +509,7 @@ export async function loadConfig(
   return {
     extract: applyExtractEnvOverrides(config.extract, deprecations),
     splice: applySpliceEnvOverrides(config.splice),
+    brief: applyBriefEnvOverrides(config.brief),
     deprecations,
   };
 }

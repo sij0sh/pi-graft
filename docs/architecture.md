@@ -26,12 +26,12 @@ flowchart TD
 
     subgraph LEAF["leaf modules"]
         CFG["src/config.ts"]
-        SCH["src/schema.ts (pi-graft.v1 reducer/merger)"]
+        SCH["src/schema.ts (pi-graft.v2 reducer/merger; v1 upgraded)"]
         NRM["src/normalize.ts"]
         GIT["src/git.ts"]
     end
 
-    SCHEMA["schemas/pi-graft-entry.v1.json (wire SSOT)"]
+    SCHEMA["schemas/pi-graft-entry.v2.json (wire SSOT)"]
     REM_PLG["src/remember-plugin.ts (remember Fact-Plugin)"]
     RETCON["retcon (session compiler)"]
 

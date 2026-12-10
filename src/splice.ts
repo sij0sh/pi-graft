@@ -7,7 +7,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { compileSplicedFork } from "./assemble.ts";
 import type { AutoTrigger, RecordOutcome, RecordReason } from "./commands.ts";
-import type { ModelPair, SpliceConfig } from "./config.ts";
+import { defaultBriefConfig, type BriefConfig, type ModelPair, type SpliceConfig } from "./config.ts";
+import type { NativeSummarizer } from "./native-summary.ts";
 import { checkPreconditions, nextSuppressionFloor, passesAlignedShrinkage, type TriggerKind } from "./guards.ts";
 import { endsMidTask, hasUnresolvedToolCalls, lastMessageEntryId, loadLineageEntries, runTookOver } from "./lineage.ts";
 import { isEmptyReduced, reduceGraftEntries } from "./schema.ts";
@@ -107,6 +108,10 @@ export interface SpliceEnv {
   log?(event: Record<string, unknown>): void;
   /** Bound on waiting for an aborted run to settle (default `AUTO_WAIT_IDLE_MS`). */
   waitIdleMs?: number;
+  /** Brief composition (native summary). Default: built-in defaults. */
+  getBriefConfig?(ctx: ExtensionContext): Promise<BriefConfig>;
+  /** Native summarizer on the session model; undefined = none available. */
+  createSummarizer?(ctx: ExtensionContext): NativeSummarizer | undefined;
 }
 
 export function createSpliceRunner(env: SpliceEnv) {
@@ -162,6 +167,14 @@ export function createSpliceRunner(env: SpliceEnv) {
     return false;
   };
 
+  const briefOf = async (ctx: ExtensionContext): Promise<BriefConfig> => {
+    try {
+      return (await env.getBriefConfig?.(ctx)) ?? defaultBriefConfig();
+    } catch {
+      return defaultBriefConfig();
+    }
+  };
+
   /** Shared pre-compile gate: snapshot, config, preconditions. */
   const gate = async (ctx: ExtensionContext, trigger: TriggerKind, fromAutoSplice = false) => {
     if (state.spliceInFlight || (state.autoSpliceActive && !fromAutoSplice)) return undefined;
@@ -215,7 +228,21 @@ export function createSpliceRunner(env: SpliceEnv) {
     if (!g) return undefined;
     const { config, usage } = g;
     const spliceModel = resolveSpliceModel(ctx, config, getPiDefaults(pi));
+    const brief = await briefOf(ctx);
+    const model = safe(() => ctx.model);
     return {
+      ...(brief.nativeSummary !== "off" && model
+        ? {
+            nativeSummary: {
+              mode: brief.nativeSummary,
+              maxTokens: brief.nativeSummaryMaxTokens,
+              staleRounds: config.compactMaxUncoveredRounds,
+              provider: model.provider,
+              modelId: model.id,
+              thinkingLevel: ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "low",
+            },
+          }
+        : {}),
       provider: spliceModel.provider,
       model: spliceModel.model,
       thinking: ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "low",
@@ -288,13 +315,14 @@ export function createSpliceRunner(env: SpliceEnv) {
 
       // 2. compile from the branch as it stands now (with the fresh entry).
       const freshBranch = ctx.sessionManager.getBranch();
-      if (trigger !== "manual") {
-        const loaded = loadLineageEntries(paths.file, freshBranch, {
-          maxLineageDepth: config.maxLineageDepth,
-        });
-        const reduced = reduceGraftEntries(loaded.entries.map((e) => e.data));
-        if (loaded.entries.length === 0 || isEmptyReduced(reduced)) return done(false, "empty_ledger");
-      }
+      const brief = await briefOf(ctx);
+      const summarize = brief.nativeSummary !== "off" ? safe(() => env.createSummarizer?.(ctx)) : undefined;
+      const loaded = loadLineageEntries(paths.file, freshBranch, {
+        maxLineageDepth: config.maxLineageDepth,
+      });
+      const ledgerEmpty = loaded.entries.length === 0 || isEmptyReduced(reduceGraftEntries(loaded.entries.map((e) => e.data)));
+      // Empty ledger: only a native summary can carry the context over.
+      if (trigger !== "manual" && ledgerEmpty && !summarize) return done(false, "empty_ledger");
       const anchorMessageId = lastMessageEntryId(freshBranch);
       if (!anchorMessageId) return done(false, "no_anchor");
       const spliceModel = resolveSpliceModel(ctx, config, getPiDefaults(pi));
@@ -314,7 +342,22 @@ export function createSpliceRunner(env: SpliceEnv) {
         maxLineageDepth: config.maxLineageDepth,
         maxRecoveredTokens: config.maxRecoveredTokens,
         sessionName: safe(() => ctx.sessionManager.getSessionName?.()),
+        nativeSummary: {
+          mode: brief.nativeSummary,
+          maxTokens: brief.nativeSummaryMaxTokens,
+          staleRounds: config.compactMaxUncoveredRounds,
+          ...(summarize ? { summarize } : {}),
+        },
       });
+      const ns = result.nativeSummary ? { nativeSummary: result.nativeSummary } : {};
+      if (trigger !== "manual" && ledgerEmpty && result.nativeSummary?.status !== "ok") {
+        // Fail closed: neither ledger nor summary to carry the context.
+        rmSync(result.fork, { force: true });
+        return done(false, "empty_ledger", ns);
+      }
+      if (result.nativeSummary?.status === "failed" && trigger === "manual") {
+        notify(ctx, `pi-graft: native summary failed (${result.nativeSummary.error}); brief uses the ledger only`, "warning");
+      }
 
       if (opts.dry) {
         rmSync(result.fork, { force: true });
@@ -338,11 +381,11 @@ export function createSpliceRunner(env: SpliceEnv) {
             state.shrinkageNotified = true;
             notify(ctx, NO_SHRINKAGE_NOTICE, "warning");
           }
-          return done(false, "no_shrinkage", { parentApproxTokens: result.parentApproxTokens, approxTokens: result.approxTokens });
+          return done(false, "no_shrinkage", { parentApproxTokens: result.parentApproxTokens, approxTokens: result.approxTokens, ...ns });
         }
       }
       // Shutdown: leave the fork on disk for the next `pi --continue`.
-      if (trigger === "shutdown") return done(true, "fork_left");
+      if (trigger === "shutdown") return done(true, "fork_left", ns);
       if (!switchCtx) return done(false, "no_switch_context");
 
       // 3. switch, unless the conversation moved while compiling.
@@ -361,7 +404,7 @@ export function createSpliceRunner(env: SpliceEnv) {
       const before = currentTokens !== null ? `${currentTokens}` : "?";
       const recovered = result.recoveredSlices?.length ? `, recovered ${result.recoveredSlices.length} prior slice(s)` : "";
       notify(ctx, `pi-splice: forked (${trigger}) ${before} -> ~${result.approxTokens} tok${recovered}`, "info");
-      return done(true, "forked", { approxTokens: result.approxTokens });
+      return done(true, "forked", { approxTokens: result.approxTokens, ...ns });
     } catch (error) {
       // Fail-closed: leave the current session untouched for native compaction.
       state.failedAtLeafId = initialLeafId;

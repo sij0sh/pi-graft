@@ -13,16 +13,15 @@ import {
 } from "./pi-session.ts";
 import {
   isEntryCustomType,
-  isGraftEntryV1,
   isSeedEntry,
-  type GraftEntryV1,
+  toGraftEntry,
   type StoredGraftEntry,
 } from "./schema.ts";
 import { readSidecar } from "./sidecar.ts";
 
 /**
  * Pi lifecycle adapter over the session walkers in `pi-session.ts` (`loadPiLineage`,
- * `activeBranch`): folds `pi-graft.v1` entries across S1..Sn on the active
+ * `activeBranch`): folds ledger entries (v2; v1 upgraded) across S1..Sn on the active
  * ancestry only, so an entry on an abandoned `/tree` branch never leaks in.
  * Unabsorbed detached-worker records (`<session>.graft.ndjson`) on the live
  * branch are merged in, deduped by `coverage_end_id`.
@@ -49,8 +48,9 @@ function isOwnEntry(entry: { type: string; customType?: unknown }): boolean {
 function graftEntryOf(entry: PiEntry | SessionEntry): StoredGraftEntry | undefined {
   if (entry.type !== "custom") return undefined;
   const custom = entry as CustomEntry;
-  if (!isEntryCustomType(custom.customType) || !isGraftEntryV1(custom.data)) return undefined;
-  return { entryId: custom.id, timestamp: custom.timestamp, data: custom.data as GraftEntryV1 };
+  if (!isEntryCustomType(custom.customType)) return undefined;
+  const data = toGraftEntry(custom.data);
+  return data ? { entryId: custom.id, timestamp: custom.timestamp, data } : undefined;
 }
 
 function collectEntries(
@@ -67,7 +67,7 @@ function collectEntries(
 export interface LineageEntries {
   /** Oldest ancestor first, ending with the current session file (when known). */
   lineageFiles: string[];
-  /** pi-graft.v1 entries oldest -> newest across the whole lineage. */
+  /** ledger entries (v2; v1 upgraded) oldest -> newest across the whole lineage. */
   entries: StoredLineageEntry[];
   lastCoverageEndId: string | null;
   uncoveredRounds: number;
@@ -76,7 +76,7 @@ export interface LineageEntries {
 }
 
 /**
- * Walks S1 -> ... -> Sn and folds every pi-graft.v1 entry on the active
+ * Walks S1 -> ... -> Sn and folds every ledger entry on the active
  * ancestry. The current file's entries come from `liveBranch` (Pi's
  * in-memory branch), never from disk. Filesystem access is injectable.
  */
@@ -128,7 +128,7 @@ const MAX_PARENT_HOPS = 16;
 
 /**
  * Walks `header.parentSession` links (capped, cycle-safe) and returns the
- * newest valid `pi-graft.v1` entry on the nearest ancestor's active branch.
+ * newest valid ledger entry on the nearest ancestor's active branch.
  */
 export async function findLatestParentEntry(
   header: SessionHeader | null | undefined,
@@ -236,7 +236,7 @@ export function hasUnresolvedToolCalls(branch: readonly SessionEntry[]): boolean
 export interface UncoveredWindow {
   coverageStartId: string | null;
   coverageEndId: string | null;
-  /** Uncovered entries in order, excluding own pi-graft.v1 entries. */
+  /** Uncovered entries in order, excluding own ledger entries (v2; v1 upgraded). */
   entries: SessionEntry[];
   /** Completed assistant rounds in the window. */
   rounds: number;

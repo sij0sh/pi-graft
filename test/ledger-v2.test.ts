@@ -1,0 +1,450 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { nativeSummaryReason } from "../src/assemble.ts";
+import { LineageHistory, runCheckpointBuilder } from "../src/builder.ts";
+import { defaultConfig, loadConfig } from "../src/config.ts";
+import { isTruncatedReply } from "../src/extract.ts";
+import { clipSummary, nativeSummaryInput } from "../src/native-summary.ts";
+import { loadPiLineage } from "../src/pi-session.ts";
+import { renderCheckpoint } from "../src/render.ts";
+import {
+  ENTRY_CUSTOM_TYPE,
+  ENTRY_SCHEMA_VERSION,
+  applyRefRules,
+  buildRefIndex,
+  emptyReduced,
+  isGraftEntry,
+  looksTruncatedJson,
+  mergeGraftFields,
+  parseGraftDeltaOutput,
+  reduceGraftEntries,
+  selectForFork,
+  toGraftEntry,
+  type GraftDeltaFields,
+  type GraftEntry,
+} from "../src/schema.ts";
+
+function v2(overrides: Partial<GraftEntry> = {}): GraftEntry {
+  return {
+    schema_version: 2,
+    coverage_start_id: null,
+    coverage_end_id: "a1",
+    has_human_turn: true,
+    git_head: null,
+    dirty_files: [],
+    producer_model: "test/model",
+    ...emptyReduced(),
+    ...overrides,
+  };
+}
+
+function delta(overrides: Partial<GraftDeltaFields> = {}): GraftDeltaFields {
+  return {
+    topics: [],
+    decisions: [],
+    pitfalls: [],
+    invariants: [],
+    dead_ends: [],
+    key_files: [],
+    rolling_state: { completed: [], in_progress: [], open_issues: [] },
+    continuation: { goal: "g", approach: "", next_step: "n" },
+    ...overrides,
+  };
+}
+
+const branchEntries = [
+  { id: "u1", type: "message", message: { role: "user" } },
+  { id: "a1", type: "message", message: { role: "assistant" } },
+  { id: "t1", type: "message", message: { role: "toolResult", toolCallId: "call_npm" } },
+];
+
+describe("pi-graft.v2 wire format", () => {
+  it("writes v2, matches the JSON schema file, upgrades v1 on read", () => {
+    assert.equal(ENTRY_CUSTOM_TYPE, "pi-graft.v2");
+    assert.equal(ENTRY_SCHEMA_VERSION, 2);
+    assert.equal(isGraftEntry(v2()), true);
+    const schema = JSON.parse(readFileSync(new URL("../schemas/pi-graft-entry.v2.json", import.meta.url), "utf8"));
+    for (const key of ["critical_context", "modified_files", "verification", "continuation", "rolling_state"]) {
+      assert.ok(schema.required.includes(key), key);
+    }
+    assert.equal(schema.properties.schema_version.const, 2);
+    assert.ok(schema.properties.decisions.items.properties.why);
+
+    const v1 = {
+      ...v2(),
+      schema_version: 1,
+      rolling_state: { goal: "old goal", completed: ["c"], in_progress: [], open_issues: [], next_step: "old next" },
+    } as Record<string, unknown>;
+    for (const k of ["critical_context", "modified_files", "verification", "continuation"]) delete v1[k];
+    const up = toGraftEntry(v1);
+    assert.ok(up);
+    assert.equal(up.schema_version, 2);
+    assert.deepEqual(up.continuation, { goal: "old goal", approach: "", next_step: "old next" });
+    assert.deepEqual(up.rolling_state, { completed: ["c"], in_progress: [], open_issues: [] });
+    assert.deepEqual(up.verification, []);
+  });
+
+  it("parses v2 fields and accepts v1-shaped output", () => {
+    const d = parseGraftDeltaOutput(
+      JSON.stringify({
+        continuation: { goal: "ship", approach: "bisect", next_step: "push" },
+        rolling_state: { completed: [], in_progress: [], open_issues: [] },
+        decisions: [{ id: "D3", statement: "keep normalizer", why: "b1c4698 is the durable fix", status: "active", paths: [] }],
+        critical_context: [{ text: "3 shutdown workers raced on 95be5410", refs: [] }],
+        verification: [{ text: "suite", status: "verified", command: "npm test", result: "62/62", refs: ["call_npm"] }],
+        modified_files: [{ path: "./src/historic.ts", change: "in-file ancestry check", refs: [] }],
+      }),
+    );
+    assert.equal(d.decisions[0]!.why, "b1c4698 is the durable fix");
+    assert.equal(d.modified_files![0]!.path, "src/historic.ts");
+    assert.equal(d.continuation!.approach, "bisect");
+    const legacy = parseGraftDeltaOutput(JSON.stringify({ rolling_state: { goal: "g1", next_step: "n1", completed: [] } }));
+    assert.deepEqual(legacy.continuation, { goal: "g1", approach: "", next_step: "n1" });
+  });
+});
+
+describe("evidence refs (code rules)", () => {
+  const index = buildRefIndex(branchEntries);
+
+  it("canonicalizes tool call ids and keeps verified with a toolResult ref", () => {
+    const { delta: out, report } = applyRefRules(
+      delta({ verification: [{ text: "suite", status: "verified", command: "npm test", result: "62/62", refs: ["call_npm"] }] }),
+      index,
+    );
+    assert.deepEqual(out.verification![0]!.refs, ["t1"]);
+    assert.equal(out.verification![0]!.status, "verified");
+    assert.deepEqual(report, { rejected: 0, downgraded: 0 });
+  });
+
+  it("downgrades verified without a toolResult ref and rejects unknown refs", () => {
+    const { delta: out, report } = applyRefRules(
+      delta({
+        verification: [
+          { text: "claimed", status: "verified", refs: ["a1"] },
+          { text: "ghost", status: "verified", refs: ["nope"] },
+        ],
+        critical_context: [{ text: "invented", refs: ["missing"] }, { text: "real", refs: ["u1"] }],
+        decisions: [{ id: "D1", statement: "s", status: "active", paths: [], evidence_refs: ["bogus"] }],
+      }),
+      index,
+    );
+    assert.deepEqual(out.verification!.map((v) => [v.text, v.status]), [["claimed", "unverified"]]);
+    assert.deepEqual(out.critical_context!.map((c) => c.text), ["real"]);
+    assert.equal(out.decisions.length, 0);
+    assert.deepEqual(report, { rejected: 3, downgraded: 1 });
+  });
+
+  it("without an index: refs kept, verified always downgraded", () => {
+    const { delta: out } = applyRefRules(delta({ verification: [{ text: "x", status: "verified", refs: ["call_npm"] }] }), undefined);
+    assert.equal(out.verification![0]!.status, "unverified");
+  });
+});
+
+describe("merge (v2)", () => {
+  it("keeps decision ids stable: a reused id for a new statement gets a fresh id", () => {
+    const first = mergeGraftFields(undefined, delta({ decisions: [{ id: "D1", statement: "A", status: "active", paths: [] }] }), true);
+    const next = mergeGraftFields(first, delta({ decisions: [{ id: "D1", statement: "B", status: "active", paths: [], why: "w" }] }), true);
+    assert.deepEqual(next.decisions.map((d) => [d.id, d.statement]), [["D1", "A"], ["D2", "B"]]);
+    const retired = mergeGraftFields(next, delta({ decisions: [{ id: "D1", statement: "", status: "superseded", paths: [] }] }), true);
+    assert.equal(retired.decisions.find((d) => d.id === "D1")!.status, "superseded");
+  });
+
+  it("verification re-runs replace by command; modified files update by path", () => {
+    const a = mergeGraftFields(
+      undefined,
+      delta({
+        verification: [{ text: "tests", status: "unverified", command: "npm test", result: "3 failing", refs: [] }],
+        modified_files: [{ path: "src/a.ts", change: "v1", refs: [] }],
+      }),
+      true,
+    );
+    const b = mergeGraftFields(
+      a,
+      delta({
+        verification: [{ text: "tests", status: "verified", command: "npm test", result: "62/62", refs: ["t1"] }],
+        modified_files: [{ path: "src/a.ts", change: "v2", refs: ["t1"] }],
+      }),
+      true,
+    );
+    assert.equal(b.verification.length, 1);
+    assert.equal(b.verification[0]!.result, "62/62");
+    assert.deepEqual(b.modified_files, [{ path: "src/a.ts", change: "v2", refs: ["t1"] }]);
+    assert.equal(b.continuation.goal, "g");
+  });
+
+  it("selectForFork path-filters pitfalls only", () => {
+    const lineage = [
+      v2({
+        decisions: [{ id: "D3", statement: "treat b1c4698 as durable", status: "active", paths: ["src/other.ts"] }],
+        pitfalls: [{ statement: "scoped pitfall", paths: ["src/other.ts"] }],
+        invariants: [{ statement: "inv", paths: ["src/other.ts"], authority: "human" }],
+        dead_ends: [{ approach: "x", reason: "y", paths: ["src/other.ts"] }],
+        critical_context: [{ text: "20% threshold", refs: [] }],
+      }),
+    ];
+    const view = selectForFork(lineage, ["src/current.ts"]);
+    assert.equal(view.decisions.length, 1);
+    assert.equal(view.invariants.length, 1);
+    assert.equal(view.dead_ends.length, 1);
+    assert.equal(view.critical_context.length, 1);
+    assert.equal(view.pitfalls.length, 0);
+  });
+});
+
+describe("renderCheckpoint", () => {
+  const reduced = reduceGraftEntries([
+    v2({
+      continuation: { goal: "G", approach: "AP", next_step: "NX" },
+      critical_context: [{ text: "CC", refs: [] }],
+      decisions: [{ id: "D3", statement: "DEC", why: "WHY", status: "active", paths: [] }],
+      dead_ends: [{ approach: "DE", reason: "R", paths: [] }],
+      verification: [{ text: "suite", status: "verified", command: "npm test", result: "62/62", refs: ["t1"] }],
+      modified_files: [{ path: "src/historic.ts", change: "CH", refs: [] }],
+      rolling_state: { completed: [], in_progress: [], open_issues: ["OI"] },
+      invariants: [{ statement: "INV", paths: [], authority: "human" }],
+      pitfalls: [{ statement: "PIT", paths: [] }],
+    }),
+  ]);
+
+  it("fork mode follows the canonical section order", () => {
+    const text = renderCheckpoint(reduced, "fork", { earlierContext: "EARLY" });
+    const order = ["G", "Approach: AP", "Next step: NX", "Earlier context:\nEARLY", "Critical context:", "D3: DEC (why: WHY)", "Abandoned", "[verified] `npm test` → 62/62", "src/historic.ts — CH", "Open issues", "Invariants:", "Pitfalls:"];
+    let at = -1;
+    for (const marker of order) {
+      const i = text.indexOf(marker);
+      assert.ok(i > at, `${marker} out of order`);
+      at = i;
+    }
+    assert.ok(!text.includes("#"), "fork mode is plain");
+  });
+
+  it("compact mode uses headings and adds key files / file ops", () => {
+    const text = renderCheckpoint(reduced, "compact", { fileOps: { edited: ["src/x.ts"] } });
+    assert.match(text, /^# Session state/);
+    assert.match(text, /## Verification\n- \[verified\]/);
+    assert.match(text, /## Files touched in compacted span\n- Edited: src\/x\.ts/);
+  });
+});
+
+describe("native summary (brief step 1)", () => {
+  it("reason by mode and ledger state", () => {
+    const fresh = { entries: 2, empty: false, uncoveredRounds: 1 };
+    assert.equal(nativeSummaryReason("off", { entries: 0, empty: true, uncoveredRounds: 0 }, 8), undefined);
+    assert.equal(nativeSummaryReason("fallback", fresh, 8), undefined);
+    assert.equal(nativeSummaryReason("fallback", { ...fresh, entries: 0 }, 8), "empty_ledger");
+    assert.equal(nativeSummaryReason("fallback", { ...fresh, uncoveredRounds: 9 }, 8), "stale_ledger");
+    assert.equal(nativeSummaryReason("always", fresh, 8), "always");
+  });
+
+  it("input starts after the latest compaction and drops the verbatim tail", () => {
+    const m = (id: string, role: string) => ({ type: "message", id, message: { role, content: id } }) as unknown as SessionEntry;
+    const branch = [
+      m("u0", "user"),
+      m("a0", "assistant"),
+      { type: "compaction", id: "c1", summary: "PREV", firstKeptEntryId: "a0" } as unknown as SessionEntry,
+      m("u1", "user"),
+      m("a1", "assistant"),
+      m("u2", "user"),
+      m("a2", "assistant"),
+    ];
+    const out = nativeSummaryInput(branch, 2);
+    assert.equal(out.previousSummary, "PREV");
+    assert.deepEqual((out.messages as Array<{ content: string }>).map((x) => x.content), ["a0", "u1", "a1"]);
+  });
+
+  it("clips to the token budget on a line boundary", () => {
+    const long = Array.from({ length: 400 }, (_, i) => `line ${i}`).join("\n");
+    const out = clipSummary(long, 100);
+    assert.equal(out.clipped, true);
+    assert.ok(out.text.length <= 402);
+    assert.ok(out.text.endsWith("…"));
+  });
+});
+
+describe("truncation detection", () => {
+  const model = { maxTokens: 8192, provider: "p", id: "m" } as never;
+  const reply = (text: string, output: number, stopReason = "stop") =>
+    ({ role: "assistant", content: [{ type: "text", text }], usage: { output }, stopReason }) as unknown as AssistantMessage;
+
+  it("flags provider clamps that still report stop", () => {
+    assert.equal(looksTruncatedJson('{"a": [1, 2, {"b": "x'), true);
+    assert.equal(looksTruncatedJson('{"a": "}"}'), false);
+    assert.equal(isTruncatedReply(reply('{"topics": ["a"', 4096), 6144, model), true, "4096 clamp below 6144 budget");
+    assert.equal(isTruncatedReply(reply("{}", 6144), 6144, model), true, "output at cap");
+    assert.equal(isTruncatedReply(reply("{}", 100, "length"), 6144, model), true);
+    assert.equal(isTruncatedReply(reply('{"ok": true}', 100), 6144, model), false);
+  });
+});
+
+describe("config: brief", () => {
+  it("defaults and env override", async () => {
+    assert.deepEqual(defaultConfig().brief, { nativeSummary: "fallback", nativeSummaryMaxTokens: 2000 });
+    assert.equal(defaultConfig().splice.compactTakeover, "ledger");
+    assert.equal(defaultConfig().extract.workerBuilder, true);
+    process.env.PI_GRAFT_NATIVE_SUMMARY = "always";
+    try {
+      const cfg = await loadConfig({ cwd: mkdtempSync(join(tmpdir(), "pg-cfg-")), isProjectTrusted: () => false } as never);
+      assert.equal(cfg.brief.nativeSummary, "always");
+    } finally {
+      delete process.env.PI_GRAFT_NATIVE_SUMMARY;
+    }
+  });
+});
+
+// ---------------------------------------------------------------- builder agent
+
+function writeSession(dir: string, name: string, entries: object[], parentSession?: string): string {
+  const file = join(dir, name);
+  const header = { type: "session", version: 3, id: name, timestamp: "2026-12-10T00:00:00Z", cwd: "/repo", ...(parentSession ? { parentSession } : {}) };
+  writeFileSync(file, [header, ...entries].map((e) => JSON.stringify(e)).join("\n") + "\n");
+  return file;
+}
+
+function chain(prefix: string, specs: Array<[string, Record<string, unknown>]>): object[] {
+  let parent: string | null = null;
+  return specs.map(([id, message], i) => {
+    const e = { type: "message", id, parentId: parent, timestamp: `2026-12-10T00:00:${String(i).padStart(2, "0")}Z`, message };
+    parent = id;
+    void prefix;
+    return e;
+  });
+}
+
+const text = (t: string) => [{ type: "text", text: t }];
+
+function lineageFixture(): { file: string } {
+  const dir = mkdtempSync(join(tmpdir(), "pg-builder-"));
+  const parent = writeSession(
+    dir,
+    "parent.jsonl",
+    chain("p", [
+      ["pu1", { role: "user", content: text("Fix duplicate forks in retcon") }],
+      ["pa1", { role: "assistant", content: [...text("Checking."), { type: "toolCall", id: "call_log", name: "bash", arguments: { command: "grep 95be5410" } }], stopReason: "toolUse" }],
+      ["pt1", { role: "toolResult", toolCallId: "call_log", toolName: "bash", content: text("3 shutdown workers on 95be5410"), isError: false }],
+      ["pa2", { role: "assistant", content: text("Cause: 3 shutdown workers raced."), stopReason: "stop" }],
+    ]),
+  );
+  const file = writeSession(
+    dir,
+    "child.jsonl",
+    chain("c", [
+      ["cu1", { role: "user", content: text("[synthetic brief]") }],
+      ["ca1", { role: "assistant", content: text("ok"), stopReason: "stop" }],
+    ]).concat([
+      {
+        type: "custom",
+        id: "seed",
+        parentId: "ca1",
+        timestamp: "2026-12-10T00:01:00Z",
+        customType: ENTRY_CUSTOM_TYPE,
+        data: v2({ coverage_end_id: "ca1", producer_model: "pi-graft/splice-seed", has_human_turn: false }),
+      },
+      { type: "message", id: "cu2", parentId: "seed", timestamp: "2026-12-10T00:02:00Z", message: { role: "user", content: text("No, don't close early: 20% threshold is unsafe") } },
+      { type: "message", id: "ca2", parentId: "cu2", timestamp: "2026-12-10T00:03:00Z", message: { role: "assistant", content: [{ type: "toolCall", id: "call_test", name: "bash", arguments: { command: "npm test" } }], stopReason: "toolUse" } },
+      { type: "message", id: "ct2", parentId: "ca2", timestamp: "2026-12-10T00:04:00Z", message: { role: "toolResult", toolCallId: "call_test", toolName: "bash", content: text("62/62 pass"), isError: false } },
+      { type: "message", id: "ca3", parentId: "ct2", timestamp: "2026-12-10T00:05:00Z", message: { role: "assistant", content: text("Tests pass."), stopReason: "stop" } },
+    ]),
+    parent,
+  );
+  return { file };
+}
+
+describe("builder agent", () => {
+  it("lineage history: synthetic prefix flagged, required = first user turn + corrections + uncovered", () => {
+    const { file } = lineageFixture();
+    const h = new LineageHistory(loadPiLineage(file), { coverageStartId: "ca1", coverageEndId: "ca3" });
+    assert.equal(h.found, true);
+    assert.equal(h.sessions.length, 2);
+    const synthetic = h.turns.filter((t) => t.synthetic).map((t) => t.n);
+    assert.deepEqual(synthetic, [2]);
+    const req = h.requiredTurns();
+    assert.ok(req.includes(1), "first user turn");
+    assert.ok(req.includes(3), "correction + uncovered turn");
+    assert.ok(!req.includes(2), "synthetic prefix never required");
+    assert.equal(h.refIndex.get("call_test")?.entryId, "ct2");
+  });
+
+  it("runs read tools, enforces required reading, submits via tool args", async () => {
+    const { file } = lineageFixture();
+    const contexts: Context[] = [];
+    const script: Array<(ctx: Context) => AssistantMessage["content"]> = [
+      () => [{ type: "toolCall", id: "s0", name: "submit_checkpoint", arguments: { checkpoint: { continuation: { goal: "g", approach: "", next_step: "n" } } } }],
+      () => [{ type: "toolCall", id: "m1", name: "session_manifest", arguments: {} }],
+      () => [{ type: "toolCall", id: "r1", name: "read_turn_range", arguments: { start_turn: 1, count: 25 } }],
+      () => [
+        {
+          type: "toolCall",
+          id: "s1",
+          name: "submit_checkpoint",
+          arguments: {
+            checkpoint: {
+              continuation: { goal: "fix dup forks", approach: "", next_step: "push" },
+              rolling_state: { completed: [], in_progress: [], open_issues: [] },
+              critical_context: [{ text: "dup fork cause: 3 shutdown workers on 95be5410", refs: ["pt1"] }],
+              verification: [
+                { text: "suite", status: "verified", command: "npm test", result: "62/62", refs: ["call_test"] },
+                { text: "lint", status: "verified", command: "npm run lint", refs: ["ca3"] },
+              ],
+              decisions: [{ id: "D1", statement: "never close early", why: "20% shutdown threshold unsafe", status: "active", paths: [], evidence_refs: ["cu2"] }],
+            },
+          },
+        },
+      ],
+    ];
+    let call = 0;
+    const completion = {
+      async complete(_model: unknown, context: Context) {
+        contexts.push(structuredClone(context));
+        const content = script[call++]!(context);
+        return { role: "assistant", content, stopReason: "toolUse", usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0 } } as unknown as AssistantMessage;
+      },
+    };
+    const out = await runCheckpointBuilder({
+      cwd: "/repo",
+      sessionFile: file,
+      model: { provider: "p", id: "m", contextWindow: 100_000, maxTokens: 8192, reasoning: false } as never,
+      completion: completion as never,
+      coverageStartId: "ca1",
+      coverageEndId: "ca3",
+      hasHumanTurn: true,
+      maxTokens: 6144,
+      gitRunner: async () => "",
+    });
+    assert.equal(out.status, "appended", out.error);
+    assert.equal(out.rounds, 4);
+    // First premature submit was refused with the missing turns.
+    const firstResult = contexts[1]!.messages.at(-1) as { role: string; isError: boolean; content: Array<{ text: string }> };
+    assert.equal(firstResult.role, "toolResult");
+    assert.equal(firstResult.isError, true);
+    assert.match(firstResult.content[0]!.text, /Read required turns first/);
+    const e = out.entry!;
+    assert.equal(isGraftEntry(e), true);
+    assert.equal(e.coverage_end_id, "ca3");
+    assert.equal(e.decisions[0]!.why, "20% shutdown threshold unsafe");
+    assert.deepEqual(e.verification.map((v) => [v.command, v.status, v.refs]), [
+      ["npm test", "verified", ["ct2"]],
+      ["npm run lint", "unverified", ["ca3"]],
+    ]);
+    assert.deepEqual(out.refs, { rejected: 0, downgraded: 1 });
+  });
+
+  it("fails (for the one-shot fallback) when the coverage end is not on disk", async () => {
+    const { file } = lineageFixture();
+    const out = await runCheckpointBuilder({
+      cwd: "/repo",
+      sessionFile: file,
+      model: { provider: "p", id: "m" } as never,
+      completion: { complete: async () => { throw new Error("must not be called"); } } as never,
+      coverageStartId: null,
+      coverageEndId: "not-there",
+      hasHumanTurn: true,
+      maxTokens: 6144,
+    });
+    assert.equal(out.status, "failed");
+  });
+});

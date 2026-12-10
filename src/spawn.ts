@@ -4,7 +4,8 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, getPackageDir } from "@earendil-works/pi-coding-agent";
-import type { StoredGraftEntry } from "./schema.ts";
+import type { NativeSummaryMode } from "./config.ts";
+import type { RefIndexRows, StoredGraftEntry } from "./schema.ts";
 
 /**
  * Frozen job + detached launcher. The parent captures everything the worker
@@ -38,6 +39,11 @@ export interface WorkerExtractJob {
   hasHumanTurn: boolean;
   usage?: { tokens: number | null; contextWindow: number };
   budgetMs: number;
+  /** Branch entry/tool-call ids that evidence refs may cite (one-shot path). */
+  refs?: RefIndexRows;
+  /** Record jobs: run the tool-calling builder over the on-disk lineage first. */
+  builder?: boolean;
+  maxLineageDepth?: number;
 }
 
 export interface WorkerSpliceJob {
@@ -52,6 +58,15 @@ export interface WorkerSpliceJob {
   maxRecoveredTokens: number;
   rememberScript?: string;
   rememberTimeoutMs: number;
+  /** Brief step 1: native summary settings + the session model to run it on. */
+  nativeSummary?: {
+    mode: NativeSummaryMode;
+    maxTokens: number;
+    staleRounds: number;
+    provider: string;
+    modelId: string;
+    thinkingLevel?: string;
+  };
 }
 
 export interface WorkerJob {

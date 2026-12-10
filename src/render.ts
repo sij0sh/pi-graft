@@ -1,56 +1,13 @@
-import type { ReducedGraft, RollingState } from "./schema.ts";
+import { normalizeReduced, type ReducedGraft } from "./schema.ts";
 
 /**
- * Retcon-free text renderers shared by the fork compiler (Turn 1 goal
- * block) and the `session_before_compact` ledger summary.
+ * One renderer, two consumers: the fork compiler's Turn 1 (`mode: "fork"`)
+ * and the `session_before_compact` summary (`mode: "compact"`). Both draw
+ * from the same reduced ledger checkpoint; they differ only in framing
+ * (plain labels vs markdown headings) and in compact-only extras.
  */
 
-export interface ForkItem {
-  kind: string;
-  text: string;
-  reason?: string;
-}
-
-type RollingView = Pick<RollingState, "in_progress" | "next_step"> &
-  Partial<Pick<RollingState, "open_issues" | "completed">>;
-
-const MAX_COMPLETED_IN_GOAL = 5;
-
-const bullets = (items: readonly string[]): string => items.map((x) => `- ${x}`).join("\n");
-
-/** Plain-style Turn 1 (plain/low beats heavy contract headers). */
-export function buildGoalBlock(
-  goal: string,
-  rolling: RollingView | null,
-  active: ForkItem[],
-  userHint?: string,
-): string {
-  const parts: string[] = [goal];
-  const completed = rolling?.completed ?? [];
-  if (completed.length > 0) {
-    parts.push(`Already done:\n${bullets(completed.slice(-MAX_COMPLETED_IN_GOAL))}`);
-  }
-  if (rolling && rolling.in_progress.length > 0) {
-    parts.push(`In progress on disk:\n${bullets(rolling.in_progress)}`);
-  }
-  const openIssues = rolling?.open_issues ?? [];
-  if (openIssues.length > 0) {
-    parts.push(`Open issues (unresolved):\n${bullets(openIssues)}`);
-  }
-  const decisions = active.filter((i) => i.kind === "decision");
-  if (decisions.length > 0) {
-    parts.push(`Settled decisions:\n${bullets(decisions.map((d) => d.text))}`);
-  }
-  const deadEnds = active.filter((i) => i.kind === "dead_end");
-  if (deadEnds.length > 0) {
-    parts.push(
-      `Abandoned approaches (do not repeat):\n${bullets(deadEnds.map((x) => `${x.text}${x.reason ? ` (${x.reason})` : ""}`))}`,
-    );
-  }
-  if (rolling?.next_step) parts.push(`Next step: ${rolling.next_step}`);
-  if (userHint?.trim()) parts.push(`Additional focus: ${userHint.trim()}`);
-  return parts.join("\n\n");
-}
+export type CheckpointMode = "fork" | "compact";
 
 export interface FileOpsView {
   read?: Iterable<string>;
@@ -58,55 +15,146 @@ export interface FileOpsView {
   edited?: Iterable<string>;
 }
 
-export interface LedgerSummaryOptions {
+export interface CheckpointRenderOptions {
+  /** Goal override (fork: resolved goal with fallbacks). Default: `continuation.goal`. */
+  goal?: string;
+  /** Native-summary text placed right after the goal block (`Earlier context`). */
+  earlierContext?: string;
+  /** Extra decision lines (e.g. recovered from prior slices). */
+  extraDecisions?: readonly string[];
+  /** Extra dead-end lines. */
+  extraDeadEnds?: readonly string[];
+  /** User focus / `/compact` custom instructions. */
   focus?: string;
+  /** compact: files touched in the compacted span. */
   fileOps?: FileOpsView;
-  /** Shown when the ledger trails the live branch (overflow path). */
+  /** compact: shown when the ledger trails the live branch (overflow path). */
   uncoveredRounds?: number;
+  /** Extra pitfall lines (e.g. `remember` verified pitfalls). */
+  extraPitfalls?: readonly string[];
 }
 
+const MAX_COMPLETED = 5;
 const MAX_FILE_OPS = 40;
 
-/** Deterministic markdown compaction summary rendered from the reduced ledger (zero LLM). */
-export function renderLedgerSummary(reduced: ReducedGraft, opts: LedgerSummaryOptions = {}): string {
-  const rs = reduced.rolling_state;
-  const sections: string[] = ["# Session state (pi-graft ledger)"];
-  const section = (title: string, items: readonly string[]): void => {
-    if (items.length > 0) sections.push(`## ${title}\n${bullets(items)}`);
+const bullets = (items: readonly string[]): string => items.map((x) => `- ${x}`).join("\n");
+
+/** Renders the reduced ledger in the canonical section order. */
+export function renderCheckpoint(
+  reducedIn: ReducedGraft,
+  mode: CheckpointMode,
+  opts: CheckpointRenderOptions = {},
+): string {
+  const reduced = normalizeReduced(reducedIn);
+  const fork = mode === "fork";
+  const parts: string[] = fork ? [] : ["# Session state (pi-graft ledger)"];
+  const block = (title: string, body: string): void => {
+    if (!body.trim()) return;
+    parts.push(fork ? `${title}:\n${body}` : `## ${title}\n${body}`);
   };
-  if (rs.goal.trim()) sections.push(`## Goal\n${rs.goal.trim()}`);
-  section("Completed", rs.completed);
-  section("In progress", rs.in_progress);
-  section("Open issues", rs.open_issues);
-  section(
-    "Settled decisions",
-    reduced.decisions.filter((d) => d.status === "active").map((d) => `${d.id}: ${d.statement}`),
+  const line = (title: string, text: string): void => {
+    if (!text.trim()) return;
+    parts.push(fork ? `${title}: ${text.trim()}` : `## ${title}\n${text.trim()}`);
+  };
+  const list = (title: string, items: readonly string[]): void => {
+    if (items.length > 0) block(title, bullets(items));
+  };
+
+  const c = reduced.continuation;
+  const rs = reduced.rolling_state;
+
+  // 1. Goal / approach / next
+  const goal = (opts.goal ?? c.goal).trim();
+  if (goal) parts.push(fork ? goal : `## Goal\n${goal}`);
+  line("Approach", c.approach);
+  list("Already done", fork ? rs.completed.slice(-MAX_COMPLETED) : rs.completed);
+  list("In progress on disk", rs.in_progress);
+  line("Next step", c.next_step);
+
+  // 2. Earlier context (native summary)
+  if (opts.earlierContext?.trim()) block("Earlier context", opts.earlierContext.trim());
+
+  // 3. Critical context
+  list("Critical context", reduced.critical_context.map((x) => x.text));
+
+  // 4. Decisions (with why)
+  list("Settled decisions", [
+    ...reduced.decisions
+      .filter((d) => d.status === "active")
+      .map((d) => `${d.id}: ${d.statement}${d.why ? ` (why: ${d.why})` : ""}`),
+    ...(opts.extraDecisions ?? []),
+  ]);
+
+  // 5. Dead ends
+  list("Abandoned approaches (do not repeat)", [
+    ...reduced.dead_ends.map((x) => `${x.approach} (${x.reason})`),
+    ...(opts.extraDeadEnds ?? []),
+  ]);
+
+  // 6. Verification
+  list(
+    "Verification",
+    reduced.verification.map((v) => {
+      const cmd = v.command ? `\`${v.command}\`` : "";
+      const res = v.result ? ` → ${v.result}` : "";
+      const head = cmd ? `${cmd}${res}` : v.text;
+      const tail = cmd && v.text !== v.command ? ` — ${v.text}` : "";
+      return `[${v.status}] ${head}${tail}`;
+    }),
   );
-  section(
+
+  // 7. Modified files
+  list("Modified files", reduced.modified_files.map((m) => (m.change ? `${m.path} — ${m.change}` : m.path)));
+
+  // 8. Open issues
+  list("Open issues (unresolved)", rs.open_issues);
+
+  // 9. Invariants
+  list(
     "Invariants",
     reduced.invariants.map((v) => (v.authority === "human" ? v.statement : `${v.statement} (assistant-derived)`)),
   );
-  section("Pitfalls", reduced.pitfalls.map((p) => p.statement));
-  section("Abandoned approaches (do not repeat)", reduced.dead_ends.map((x) => `${x.approach} (${x.reason})`));
-  section("Key files", reduced.key_files.map((k) => `${k.path} [${k.role}]`));
-  if (opts.fileOps) {
-    const fmt = (label: string, paths: Iterable<string> | undefined): string | undefined => {
-      const list = paths ? [...paths].sort().slice(0, MAX_FILE_OPS) : [];
-      return list.length > 0 ? `${label}: ${list.join(", ")}` : undefined;
-    };
-    const ops = [
-      fmt("Edited", opts.fileOps.edited),
-      fmt("Written", opts.fileOps.written),
-      fmt("Read", opts.fileOps.read),
-    ].filter((x): x is string => Boolean(x));
-    section("Files touched in compacted span", ops);
+
+  // 10. Pitfalls
+  list("Pitfalls", [...reduced.pitfalls.map((p) => p.statement), ...(opts.extraPitfalls ?? [])]);
+
+  if (!fork) {
+    list("Key files", reduced.key_files.map((k) => `${k.path} [${k.role}]`));
+    if (opts.fileOps) {
+      const fmt = (label: string, paths: Iterable<string> | undefined): string | undefined => {
+        const files = paths ? [...paths].sort().slice(0, MAX_FILE_OPS) : [];
+        return files.length > 0 ? `${label}: ${files.join(", ")}` : undefined;
+      };
+      list(
+        "Files touched in compacted span",
+        [fmt("Edited", opts.fileOps.edited), fmt("Written", opts.fileOps.written), fmt("Read", opts.fileOps.read)].filter(
+          (x): x is string => Boolean(x),
+        ),
+      );
+    }
+    if (opts.uncoveredRounds && opts.uncoveredRounds > 0) {
+      parts.push(
+        `_Note: the last ${opts.uncoveredRounds} round(s) before this point were not yet annotated; re-check recent work on disk._`,
+      );
+    }
   }
-  if (opts.uncoveredRounds && opts.uncoveredRounds > 0) {
-    sections.push(
-      `_Note: the last ${opts.uncoveredRounds} round(s) before this point were not yet annotated; re-check recent work on disk._`,
-    );
-  }
-  if (rs.next_step.trim()) sections.push(`## Next step\n${rs.next_step.trim()}`);
-  if (opts.focus?.trim()) sections.push(`## Additional focus\n${opts.focus.trim()}`);
-  return sections.join("\n\n");
+
+  line("Additional focus", opts.focus ?? "");
+  return parts.join("\n\n");
+}
+
+/** Fork Turn 1 goal block: thin wrapper over `renderCheckpoint(…, "fork")`. */
+export function buildGoalBlock(goal: string, reduced: ReducedGraft, opts: Omit<CheckpointRenderOptions, "goal"> = {}): string {
+  return renderCheckpoint(reduced, "fork", { ...opts, goal });
+}
+
+export interface LedgerSummaryOptions {
+  focus?: string;
+  fileOps?: FileOpsView;
+  uncoveredRounds?: number;
+}
+
+/** Deterministic `/compact` summary: thin wrapper over `renderCheckpoint(…, "compact")` (zero LLM). */
+export function renderLedgerSummary(reduced: ReducedGraft, opts: LedgerSummaryOptions = {}): string {
+  return renderCheckpoint(reduced, "compact", opts);
 }

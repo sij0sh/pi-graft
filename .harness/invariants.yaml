@@ -36,7 +36,7 @@ invariants:
     severity: critical
     enforcement: advisory
     verification: contract
-    statement: "schemas/pi-graft-entry.v1.json, src/schema.ts, and src/remember-plugin.ts stay aligned on the pi-graft.v1 wire format."
+    statement: "schemas/pi-graft-entry.v2.json, src/schema.ts, and src/remember-plugin.ts stay aligned on the pi-graft.v2 wire format; pi-graft.v1 entries stay readable (upgraded in memory)."
     rationale: "The remember Fact-Plugin folds entries with src/schema.ts mergeGraftFields, so it shares the extension reducer."
     code_paths:
       - "schemas/**"

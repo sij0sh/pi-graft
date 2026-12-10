@@ -25,7 +25,8 @@ import {
   uncoveredWindow,
   type LineageFileReader,
 } from "./lineage.ts";
-import { findLatestEntry, ENTRY_CUSTOM_TYPE, type StoredGraftEntry } from "./schema.ts";
+import { createNativeSummarizer, type NativeSummarizer } from "./native-summary.ts";
+import { buildRefIndex, findLatestEntry, refIndexToRows, ENTRY_CUSTOM_TYPE, type StoredGraftEntry } from "./schema.ts";
 import { absorbSidecar, clearWorkerFailure, consumeWorkerFailure, isPidAlive } from "./sidecar.ts";
 import { spawnDetachedWorker, WORKER_ENV, type WorkerExtractJob, type WorkerJob } from "./spawn.ts";
 import { createSpliceRunner, defaultGetPiDefaults, safe, type SpliceState } from "./splice.ts";
@@ -36,7 +37,7 @@ import { isContextStale, switchToFork } from "./switch.ts";
  *
  *  - extract: cache-warm side call over the live, unmodified prefix
  *    (`extract.ts`), awaited directly; never after retcon touches history.
- *  - record:  `pi-graft.v1` CustomEntry appended on the parent session.
+ *  - record:  `pi-graft.v2` CustomEntry appended on the parent session.
  *  - compile: retcon synthetic fork from the folded lineage (`assemble.ts`).
  *  - switch:  Pi `switchSession` onto the fork (`switch.ts`).
  *
@@ -50,7 +51,8 @@ import { isContextStale, switchToFork } from "./switch.ts";
 
 /** Provider prefix caches typically expire after ~5 min idle. */
 export const CACHE_WARM_MS = 270_000;
-const RECORD_WORKER_BUDGET_MS = 120_000;
+/** Detached: builder agent (≤70%) + one-shot fallback. */
+const RECORD_WORKER_BUDGET_MS = 240_000;
 const SHUTDOWN_WORKER_BUDGET_MS = 25_000;
 
 export interface GraftDependencies {
@@ -72,6 +74,23 @@ export interface GraftDependencies {
   logSplice?: (event: Record<string, unknown>) => void;
   /** Bound on waiting for an aborted run before a mid-session splice gives up. */
   autoWaitIdleMs?: number;
+  /**
+   * Native summarizer for the fork brief. `null` disables it. Default: Pi's
+   * summarizer on the session model, unless `createCompletion` is injected.
+   */
+  createSummarizer?: ((ctx: ExtensionContext) => NativeSummarizer | undefined) | null;
+}
+
+function defaultCreateSummarizer(pi: ExtensionAPI) {
+  return (ctx: ExtensionContext): NativeSummarizer | undefined => {
+    const model = ctx.model;
+    if (!model || model.api === "pi-virtual") return undefined;
+    return createNativeSummarizer({
+      model,
+      streamSimple: (m, c, o) => ctx.modelRegistry.streamSimple(m, c, o),
+      thinkingLevel: ctx.thinkingLevel ?? pi.getThinkingLevel(),
+    });
+  };
 }
 
 /** Opt-in payload dumps for cache-parity debugging (`PI_GRAFT_DEBUG_DIR`). */
@@ -122,10 +141,13 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
   const now = deps.now ?? Date.now;
   const spawnWorker =
     deps.spawnWorker !== undefined ? deps.spawnWorker : deps.createCompletion ? null : spawnDetachedWorker;
+  const summarizerDep =
+    deps.createSummarizer !== undefined ? deps.createSummarizer : deps.createCompletion ? null : undefined;
 
   return function piGraft(pi: ExtensionAPI): void {
     // Never mount inside our own detached worker (no recursive spawns).
     if (process.env[WORKER_ENV] === "1") return;
+    const createSummarizer = summarizerDep === null ? undefined : (summarizerDep ?? defaultCreateSummarizer(pi));
 
     // ---- per-session state ----
     let configPromise: Promise<GraftConfig> | undefined;
@@ -318,6 +340,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
             gitRunner: deps.gitRunner,
             signal: AbortSignal.any(signals),
             force: opts.force,
+            refIndex: buildRefIndex(branch),
             ...(process.env.PI_GRAFT_DEBUG_DIR ? { onPayload: (p: unknown) => debugDump("extract", p) } : {}),
           });
         } catch (error) {
@@ -378,6 +401,8 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       now,
       ...(deps.logSplice ? { log: deps.logSplice } : {}),
       ...(deps.autoWaitIdleMs !== undefined ? { waitIdleMs: deps.autoWaitIdleMs } : {}),
+      getBriefConfig: async (ctx) => (await getConfig(ctx)).brief,
+      ...(createSummarizer ? { createSummarizer } : {}),
     });
 
     // ---------------------------------------------------------------- detached worker jobs
@@ -432,6 +457,9 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
         hasHumanTurn: window.hasHumanTurn,
         usage: usage ? { tokens: usage.tokens ?? null, contextWindow: usage.contextWindow } : undefined,
         budgetMs,
+        refs: refIndexToRows(buildRefIndex(branch)),
+        builder: config.extract.workerBuilder,
+        maxLineageDepth: config.splice.maxLineageDepth,
       };
     };
 
@@ -635,17 +663,22 @@ export type { WorkerJob } from "./spawn.ts";
 
 export {
   ENTRY_CUSTOM_TYPE,
+  ENTRY_CUSTOM_TYPE_V1,
   ENTRY_SCHEMA_VERSION,
   LEGACY_ENTRY_CUSTOM_TYPES,
   findLatestEntry,
   isEntryCustomType,
+  isGraftEntry,
   isGraftEntryV1,
   mergeGraftFields,
   reduceGraftEntries,
   selectForFork,
+  toGraftEntry,
+  type GraftEntry,
   type GraftEntryV1,
   type ReducedGraft,
 } from "./schema.ts";
+export { renderCheckpoint, type CheckpointMode } from "./render.ts";
 export { loadConfig, defaultConfig, type GraftConfig } from "./config.ts";
 export { loadLineageEntries, extractTailMessages, lastMessageEntryId } from "./lineage.ts";
 export { extractState, type ExtractResult } from "./extract.ts";

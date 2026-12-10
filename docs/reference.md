@@ -10,8 +10,9 @@ One pipeline, one extension: **extract → record → compile → switch**.
    (system prompt + tool declarations ride as transcript `system` messages in
    Pi) + one appended prompt. Same model, thinking level and `sessionId`;
    `disableContinuation: true`. Prefix cache covers all but the prompt.
-2. **record** — merged state appended as a `pi-graft.v1` `CustomEntry` on the
-   parent session (human-authority lock applies).
+2. **record** — merged state appended as a `pi-graft.v2` `CustomEntry` on the
+   parent session (human-authority lock applies). Detached record workers run
+   a tool-calling **builder** over the raw on-disk lineage instead (see below).
 3. **compile** — `retcon.compileSession` builds a synthetic fork from the
    folded lineage + verbatim tail. Runs only after extraction finished.
 4. **switch** — Pi `switchSession` onto the fork.
@@ -44,7 +45,7 @@ npm install pi-graft
 
 ### `remember` Fact-Plugin
 
-`src/remember-plugin.ts` (Node, no deps) mirrors `pi-graft.v1` entries into
+`src/remember-plugin.ts` (Node, no deps) mirrors `pi-graft.v2` (and v1) entries into
 `graft_deltas` / `graft_items` tables plus `leads` and `signals`
 (`paths`, `topics`). It folds with `src/schema.ts` `mergeGraftFields`, so
 supersession and the human-authority lock match the extension exactly.
@@ -52,11 +53,11 @@ supersession and the human-authority lock match the extension exactly.
 Register via any one of:
 
 ```bash
-export REMEMBER_PLUGINS='[{"name":"pi-graft","custom_types":["pi-graft.v1"],"command":["node","--experimental-strip-types","--no-warnings","/abs/path/to/pi-graft/src/remember-plugin.ts"],"tables":["graft_deltas","graft_items"]}]'
+export REMEMBER_PLUGINS='[{"name":"pi-graft","custom_types":["pi-graft.v2","pi-graft.v1"],"command":["node","--experimental-strip-types","--no-warnings","/abs/path/to/pi-graft/src/remember-plugin.ts"],"tables":["graft_deltas","graft_items"]}]'
 ```
 
 ```bash
-remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v1"],"command":["node","--experimental-strip-types","--no-warnings","/abs/path/to/pi-graft/src/remember-plugin.ts"]}' query "SELECT * FROM graft_items LIMIT 5"
+remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v2","pi-graft.v1"],"command":["node","--experimental-strip-types","--no-warnings","/abs/path/to/pi-graft/src/remember-plugin.ts"]}' query "SELECT * FROM graft_items LIMIT 5"
 ```
 
 ```json
@@ -64,14 +65,14 @@ remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v1"],"command":[
   "plugins": [
     {
       "name": "pi-graft",
-      "custom_types": ["pi-graft.v1"],
+      "custom_types": ["pi-graft.v2", "pi-graft.v1"],
       "command": ["node", "--experimental-strip-types", "--no-warnings", "/abs/path/to/pi-graft/src/remember-plugin.ts"]
     }
   ]
 }
 ```
 
-`schemas/pi-graft-entry.v1.json` is the wire SSOT; extension and plugin share `src/schema.ts`.
+`schemas/pi-graft-entry.v2.json` is the wire SSOT (v1 read and upgraded in memory); extension and plugin share `src/schema.ts`.
 Node refuses type-stripping under `node_modules/`: point `command` at a checkout, not an npm install path.
 
 > **XDG note:** `remember` today reads plugins from `$REMEMBER_PLUGINS`,
@@ -94,7 +95,12 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "idleThresholdPercent": 10,
     "midSessionThresholdPercent": 45,
     "minNewRounds": 2,
-    "notifyOnExtract": false
+    "notifyOnExtract": false,
+    "workerBuilder": true
+  },
+  "brief": {
+    "nativeSummary": "fallback",
+    "nativeSummaryMaxTokens": 2000
   },
   "splice": {
     "enabled": true,
@@ -122,6 +128,14 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
   before a fork or overflow needs them.
 - Extraction always uses the **session** model/thinking (cache key). No
   extraction model override.
+- `brief.nativeSummary`: Pi's native compaction summary of the parent span
+  (minus the spliced tail) goes into fork Turn 1 under `Earlier context:`.
+  `"fallback"` (default) = only when the ledger is empty, invalid or stale
+  (`> compactMaxUncoveredRounds` uncovered rounds); `"always"` = every fork;
+  `"off"`. Summary failure: brief goes out without it; empty ledger + no
+  summary: no fork. Env `PI_GRAFT_NATIVE_SUMMARY` overrides (bench arms).
+- `extract.workerBuilder`: detached record worker runs the builder agent
+  (falls back to the one-shot JSON extraction on failure).
 - `compactTakeover: "ledger"`: `session_before_compact` returns a ledger
   summary with Pi's `firstKeptEntryId`. Ledger behind → one cache-warm
   extraction first (not on overflow). Overflow uses the latest entry; none →
@@ -148,7 +162,7 @@ absent; `/reel` aliases `/graft`.
 
 ## Commands
 
-- `/graft` (alias `/reel`) — latest `pi-graft.v1`: goal, next step, counts,
+- `/graft` (alias `/reel`) — latest ledger entry: goal, next step, counts,
   uncovered rounds.
 - `/annotate [--force]` — record a checkpoint now; reports cache-hit %.
 - `/splice [focus]` (alias `/fork-compact`) — record → compile → switch now.
@@ -167,8 +181,28 @@ absent; `/reel` aliases `/graft`.
 
 Guards: no extraction while a tool call is unresolved, no headroom
 (`tokens + prompt + maxTokens ≥ window`), or nothing new. Forks get a
-`pi-graft.v1` seed at their last message, so post-fork records cover only new
+`pi-graft.v2` seed at their last message, so post-fork records cover only new
 work.
+
+## Ledger v2 checkpoint
+
+One reduced checkpoint, two consumers: fork Turn 1 and the
+`session_before_compact` summary (`renderCheckpoint(reduced, "fork" | "compact")`).
+
+- New fields: `decisions[].why`, `evidence_refs` on every item,
+  `critical_context[]`, `modified_files[]`, `verification[]`,
+  `continuation {goal, approach, next_step}` (replaces
+  `rolling_state.goal/next_step`).
+- Section order: goal/approach/next → earlier context (native summary) →
+  critical context → decisions (why) → dead ends → verification → modified
+  files → open issues → invariants → pitfalls.
+- Code rules: refs must name a known entry (entry id, or tool call id mapped
+  to its toolResult entry), else the item is dropped; `verified` needs a
+  toolResult ref, else `unverified`. Decision ids stable across the lineage
+  (a reused id for a new statement gets a fresh id).
+- Fork selection path-filters **pitfalls only**; decisions, invariants, dead
+  ends, critical context, verification, modified files always kept (count caps).
+- v1 entries read and upgraded in memory; nothing rewrites session files.
 
 ## Detached worker
 
@@ -187,7 +221,16 @@ Background records + shutdown splice run in a detached `unref()` Node child
   resolvable → `model_not_found` (logged, failure marker). Pi peer deps
   resolved via Pi's own install (resolve hook).
 - `PI_GRAFT_WORKER=1` in the child: the extension never mounts there.
-- Record mode → `<sessionFile>.graft.ndjson` sidecar (never `*.jsonl`).
+- Record mode → builder agent (`src/builder.ts`, `extract.workerBuilder`):
+  read-only tools `session_manifest`, `read_turn_range`,
+  `search_session_history`, `get_previous_checkpoint` over raw entries of
+  the whole `parentSession` lineage (fork synthetic prefixes flagged, never
+  required); output via `submit_checkpoint` tool args (no free-text JSON).
+  Refused until the first user turn, every correction/error turn and every
+  turn past the previous coverage end were read. Failure → one-shot
+  extraction fallback. Truncation = `length` stop, output ≥ effective cap,
+  or unclosed JSON (providers may clamp at 4096 and report `stop`) → widen.
+- Record result → `<sessionFile>.graft.ndjson` sidecar (never `*.jsonl`).
   Parent absorbs it (entries whose `coverage_end_id` is on the active
   branch) on next auto event, `/annotate`, `/graft`, compaction, shutdown.
   `loadLineageEntries` also merges unabsorbed sidecar entries.
@@ -200,13 +243,15 @@ Background records + shutdown splice run in a detached `unref()` Node child
   opportunistic records; shutdown forks without extraction.
 - In-memory sessions (no file) or an injected `createCompletion` → old
   in-process path (`SHUTDOWN_EXTRACT_CAP_MS` budget).
-- Debug: `PI_GRAFT_DEBUG=1` → `<agentDir>/graft-jobs/worker.log` (errors and
-  warnings always logged).
+- Debug: `PI_GRAFT_DEBUG=1` → `<agentDir>/graft-jobs/worker.log` (errors,
+  warnings and every extraction outcome — `producer: builder|oneshot`,
+  `stopReason`, `truncated`, `refs` — always logged).
 
 ## Automatic splice outcomes
 
 - Every automatic splice past the gate logs one line to
-  `<agentDir>/graft-jobs/splice.log`: `{trigger, outcome, reason, tokens}`.
+  `<agentDir>/graft-jobs/splice.log`: `{trigger, outcome, reason, tokens}`
+  (+ `nativeSummary {reason, status, chars, clipped}` when one was wanted).
   Reasons: `forked`, `fork_left` (shutdown), `empty_ledger`, `no_anchor`,
   `no_shrinkage`, `conversation_moved`, `switch_failed`, `error`,
   `stale_context`; mid-session skips: `run_took_over`, `wait_idle_timeout`.

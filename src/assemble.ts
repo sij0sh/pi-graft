@@ -22,12 +22,15 @@ import {
   ENTRY_CUSTOM_TYPE,
   ENTRY_SCHEMA_VERSION,
   SEED_PRODUCER,
+  isEmptyReduced,
   reduceGraftEntries,
   selectForFork,
-  type GraftEntryV1,
+  type GraftEntry,
   type ReducedGraft,
 } from "./schema.ts";
-import { buildGoalBlock, type ForkItem } from "./render.ts";
+import { buildGoalBlock } from "./render.ts";
+import type { NativeSummaryMode } from "./config.ts";
+import { nativeSummaryInput, type NativeSummarizer } from "./native-summary.ts";
 import { sanitizeForContext } from "./normalize.ts";
 import { listDirtyFiles } from "./git.ts";
 import { queryRememberContext } from "./remember.ts";
@@ -58,6 +61,27 @@ export interface SpliceBuildInput {
   sessionName?: string;
   /** Token budget for prior-slice primer lines (recover_hints). */
   maxRecoveredTokens?: number;
+  /** Pi native summary under `Earlier context:` (brief step 1). */
+  nativeSummary?: NativeSummaryInput;
+}
+
+export interface NativeSummaryInput {
+  mode: NativeSummaryMode;
+  maxTokens: number;
+  /** Uncovered rounds past the last ledger entry that make the ledger stale. */
+  staleRounds: number;
+  /** Absent: no model to summarize with (mode then has no effect). */
+  summarize?: NativeSummarizer;
+  signal?: AbortSignal;
+}
+
+export interface NativeSummaryOutcome {
+  reason: "always" | "empty_ledger" | "stale_ledger";
+  status: "ok" | "failed" | "unavailable";
+  chars?: number;
+  rawChars?: number;
+  clipped?: boolean;
+  error?: string;
 }
 
 export interface SpliceBuildResult {
@@ -74,6 +98,8 @@ export interface SpliceBuildResult {
   tailGuard: { engaged: boolean; droppedToEmpty: boolean };
   /** Prior-slice indexes folded into the fork (empty when none). */
   recoveredSlices?: number[];
+  /** Set when a native summary was wanted for this fork. */
+  nativeSummary?: NativeSummaryOutcome;
 }
 
 /** Orient read slot candidate: an existing text file (retcon's extension + NUL-byte probe). */
@@ -161,13 +187,26 @@ function firstUserGoal(branch: readonly SessionEntry[], cwd: string): string {
 
 export { buildGoalBlock } from "./render.ts";
 
+/** Why (if at all) this fork wants a native summary. */
+export function nativeSummaryReason(
+  mode: NativeSummaryMode,
+  ledger: { entries: number; empty: boolean; uncoveredRounds: number },
+  staleRounds: number,
+): NativeSummaryOutcome["reason"] | undefined {
+  if (mode === "off") return undefined;
+  if (mode === "always") return "always";
+  if (ledger.entries === 0 || ledger.empty) return "empty_ledger";
+  if (ledger.uncoveredRounds > staleRounds) return "stale_ledger";
+  return undefined;
+}
+
 /**
  * Decisions prior-slice recovery must not resurrect: every id/statement whose
  * latest status across the whole lineage is not active (or that an active
  * decision supersedes), plus decisions Turn 1 already carries.
  */
 function settledDecisions(
-  lineage: readonly GraftEntryV1[],
+  lineage: readonly GraftEntry[],
   inTurn1: readonly { id: string; statement: string }[],
 ): { ids: Set<string>; statements: Set<string> } {
   const byId = new Map<string, string>();
@@ -233,16 +272,37 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     ...keyPaths,
   ]);
   const forked = selectForFork(lineage, [...workingPaths]);
-  const activeDecisions = forked.decisions.filter((d) => d.status === "active");
-  // Turn 1 renders only decisions and dead ends; pitfalls/invariants travel
-  // as verified_pitfalls / verified_invariants.
-  const active: ForkItem[] = [
-    ...activeDecisions.map((d) => ({ kind: "decision", text: `${d.id}: ${d.statement}` })),
-    ...forked.dead_ends.map((x) => ({ kind: "dead_end", text: x.approach, reason: x.reason })),
-  ];
+
+  // Step 1: Pi native summary when the ledger is empty/stale (or always).
+  let earlierContext: string | undefined;
+  let nativeOutcome: NativeSummaryOutcome | undefined;
+  const ns = input.nativeSummary;
+  const nsReason = ns
+    ? nativeSummaryReason(
+        ns.mode,
+        { entries: loaded.entries.length, empty: isEmptyReduced(reduced), uncoveredRounds: loaded.uncoveredRounds },
+        ns.staleRounds,
+      )
+    : undefined;
+  if (ns && nsReason) {
+    if (!ns.summarize) {
+      nativeOutcome = { reason: nsReason, status: "unavailable" };
+    } else {
+      try {
+        const span = nativeSummaryInput(input.branch, tailMessages.length);
+        if (span.messages.length === 0 && !span.previousSummary) throw new Error("nothing to summarize");
+        const out = await ns.summarize({ ...span, maxTokens: ns.maxTokens, signal: ns.signal });
+        earlierContext = out.text;
+        nativeOutcome = { reason: nsReason, status: "ok", chars: out.text.length, rawChars: out.rawChars, clipped: out.clipped };
+      } catch (error) {
+        // Fail closed: the brief goes out without it.
+        nativeOutcome = { reason: nsReason, status: "failed", error: error instanceof Error ? error.message : String(error) };
+      }
+    }
+  }
 
   const rawGoal =
-    (reduced.rolling_state?.goal.trim() ? reduced.rolling_state.goal : "") ||
+    (reduced.continuation.goal.trim() ? reduced.continuation.goal : "") ||
     firstUserGoal(input.branch, input.cwd) ||
     (input.userHint?.trim() ? input.userHint.trim() : "") ||
     "Continue current session work.";
@@ -266,7 +326,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
         maxLineageDepth: input.maxLineageDepth ?? 16,
         maxRecoveredTokens: input.maxRecoveredTokens,
         lineage: loaded.branches,
-        skipDecisions: settledDecisions(lineage, reduced.decisions.filter((d) => d.status === "active")),
+        skipDecisions: settledDecisions(lineage, forked.decisions),
         skipDeadEnds: new Set(forked.dead_ends.map((x) => x.approach)),
       })
     : undefined;
@@ -284,11 +344,9 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     .filter((p) => isReadableOrientPath(input.cwd, p))
     .slice(0, 16);
 
-  const verifiedInvariants = [...forked.invariants.map((i) => i.statement)].slice(0, 8);
-  const verifiedPitfalls = [
-    ...forked.pitfalls.map((p) => p.statement),
-    ...(rem?.verifiedPitfalls ?? []),
-  ].slice(0, 6);
+  // Ledger invariants/pitfalls render in the brief (one renderer); only
+  // `remember`'s graph-verified pitfalls ride as retcon verified_pitfalls.
+  const verifiedPitfalls = (rem?.verifiedPitfalls ?? []).slice(0, 6);
 
   // retcon rejects a primer with neither diagnosis nor hypotheses: without
   // recovered conclusions, recovered decisions/dead ends go to Turn 1.
@@ -302,12 +360,6 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
           edit_plan: [],
         }
       : undefined;
-  if (recovered && !primer) {
-    active.push(
-      ...recovered.decisions.map((text) => ({ kind: "decision", text })),
-      ...recovered.dead_ends.map((text) => ({ kind: "dead_end", text })),
-    );
-  }
 
   const dialect = resolveDialect({ provider: input.provider, model: input.model, thinking });
   const checkpoint: CuratedCheckpoint = {
@@ -316,11 +368,14 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
       ? { repo: { root: input.cwd, head: repo.head, branch: repo.branch, dirty: repo.dirty } }
       : {}),
     task: {
-      goal: buildGoalBlock(rawGoal, reduced.rolling_state, active, input.userHint),
+      goal: buildGoalBlock(rawGoal, forked, {
+        ...(earlierContext ? { earlierContext } : {}),
+        ...(recovered && !primer ? { extraDecisions: recovered.decisions, extraDeadEnds: recovered.dead_ends } : {}),
+        ...(input.userHint?.trim() ? { focus: input.userHint } : {}),
+      }),
     },
     recommended_thinking: thinking,
     files,
-    ...(verifiedInvariants.length > 0 ? { verified_invariants: verifiedInvariants } : {}),
     ...(verifiedPitfalls.length > 0 ? { verified_pitfalls: verifiedPitfalls } : {}),
     ...(primer ? { primer } : {}),
     // No tail-derived `think`: Turn 4 precedes the replayed tail, so the
@@ -332,7 +387,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
       say:
         `Context refreshed from session lineage.\n` +
         `- Branch: ${repo.repo ? `${repo.branch} @ ${repo.head.slice(0, 10)}${repo.dirty ? " (dirty)" : ""}` : "non-git"}\n` +
-        `- Next: ${reduced.rolling_state?.next_step?.trim() || "continue current task"}`,
+        `- Next: ${reduced.continuation.next_step.trim() || "continue current task"}`,
     },
     options: { maxReadBytes: 48_000, prompt_style: "plain" },
   };
@@ -378,6 +433,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
       gitRepo: compiled.gitRepo,
       tailAppended: compiled.tailMessages,
       recoveredSlices: recovered?.slices ?? [],
+      ...(nativeOutcome ? { nativeSummary: nativeOutcome } : {}),
       thinkingStripped: dialect.kind !== "plaintext_inject",
       tailGuard: {
         engaged: (compiled.tailReport?.trimmed ?? 0) > 0,
@@ -405,7 +461,7 @@ export function seedFork(
   if (!coverageEndId) return;
   // Hints are consumed by this fork; never carried forward in the seed.
   const { recover_hints: _consumed, ...carried } = reduced;
-  const seed: GraftEntryV1 = {
+  const seed: GraftEntry = {
     schema_version: ENTRY_SCHEMA_VERSION,
     coverage_start_id: null,
     coverage_end_id: coverageEndId,

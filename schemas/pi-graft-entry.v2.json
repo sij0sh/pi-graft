@@ -1,0 +1,493 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pi-graft.local/schemas/pi-graft-entry.v2.json",
+  "title": "PiGraftEntryV2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "coverage_start_id",
+    "coverage_end_id",
+    "has_human_turn",
+    "git_head",
+    "dirty_files",
+    "producer_model",
+    "topics",
+    "decisions",
+    "pitfalls",
+    "invariants",
+    "dead_ends",
+    "key_files",
+    "critical_context",
+    "modified_files",
+    "verification",
+    "continuation",
+    "rolling_state"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "coverage_start_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "coverage_end_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "has_human_turn": {
+      "type": "boolean"
+    },
+    "git_head": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-fA-F]{7,40}$"
+    },
+    "dirty_files": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "producer_model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "topics": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      }
+    },
+    "decisions": {
+      "type": "array",
+      "maxItems": 24,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "statement",
+          "status",
+          "paths"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24
+          },
+          "statement": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "superseded",
+              "rejected"
+            ]
+          },
+          "supersedes": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24
+          },
+          "paths": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "why": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "Rationale or cause"
+          },
+          "evidence_refs": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": "Session entry ids backing the item"
+          }
+        }
+      }
+    },
+    "pitfalls": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "statement",
+          "paths"
+        ],
+        "properties": {
+          "statement": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "paths": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "evidence_refs": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": "Session entry ids backing the item"
+          }
+        }
+      }
+    },
+    "invariants": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "statement",
+          "paths",
+          "authority"
+        ],
+        "properties": {
+          "statement": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "paths": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "authority": {
+            "type": "string",
+            "enum": [
+              "human",
+              "assistant"
+            ]
+          },
+          "evidence_refs": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": "Session entry ids backing the item"
+          }
+        }
+      }
+    },
+    "dead_ends": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "approach",
+          "reason",
+          "paths"
+        ],
+        "properties": {
+          "approach": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "paths": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "evidence_refs": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": "Session entry ids backing the item"
+          }
+        }
+      }
+    },
+    "key_files": {
+      "type": "array",
+      "maxItems": 24,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "role"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "target",
+              "dependency",
+              "test",
+              "reference"
+            ]
+          }
+        }
+      }
+    },
+    "critical_context": {
+      "type": "array",
+      "maxItems": 16,
+      "description": "Causes, thresholds, ids, numbers",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "refs"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "refs": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": "Session entry ids backing the item"
+          }
+        }
+      }
+    },
+    "modified_files": {
+      "type": "array",
+      "maxItems": 24,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "change",
+          "refs"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "change": {
+            "type": "string",
+            "maxLength": 240
+          },
+          "refs": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": "Session entry ids backing the item"
+          }
+        }
+      }
+    },
+    "verification": {
+      "type": "array",
+      "maxItems": 16,
+      "description": "verified requires a ref to a toolResult entry (code-enforced)",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "status",
+          "refs"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unverified"
+            ]
+          },
+          "command": {
+            "type": "string",
+            "maxLength": 240
+          },
+          "result": {
+            "type": "string",
+            "maxLength": 240
+          },
+          "refs": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": "Session entry ids backing the item"
+          }
+        }
+      }
+    },
+    "continuation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "goal",
+        "approach",
+        "next_step"
+      ],
+      "properties": {
+        "goal": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "approach": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "next_step": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    },
+    "rolling_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "completed",
+        "in_progress",
+        "open_issues"
+      ],
+      "properties": {
+        "completed": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "maxLength": 240
+          }
+        },
+        "in_progress": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "maxLength": 240
+          }
+        },
+        "open_issues": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "maxLength": 240
+          }
+        }
+      }
+    },
+    "recover_hints": {
+      "description": "Optional, momentary: earlier context the live model wants back on the next fork. Latest record wins; never in fork seeds.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "paths",
+        "topics",
+        "queries"
+      ],
+      "properties": {
+        "paths": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "topics": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "queries": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          }
+        }
+      }
+    }
+  }
+}

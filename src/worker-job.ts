@@ -3,11 +3,21 @@ import { dirname, join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime, SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { compileSplicedFork } from "./assemble.ts";
+import { runCheckpointBuilder, type BuilderResult } from "./builder.ts";
 import { createRegistryCompletion, extractState, type CompletionInterface, type ExtractResult } from "./extract.ts";
 import type { GitRunner } from "./git.ts";
 import { passesAlignedShrinkage } from "./guards.ts";
 import { loadLineageEntries } from "./lineage.ts";
-import { ENTRY_CUSTOM_TYPE, isEmptyReduced, reduceGraftEntries, type GraftEntryV1 } from "./schema.ts";
+import { createNativeSummarizer, type NativeSummarizer } from "./native-summary.ts";
+import {
+  ENTRY_CUSTOM_TYPE,
+  isEmptyReduced,
+  reduceGraftEntries,
+  refIndexFromRows,
+  toGraftEntry,
+  type GraftEntry,
+  type StoredGraftEntry,
+} from "./schema.ts";
 import {
   absorbSidecar,
   appendSidecar,
@@ -22,17 +32,27 @@ import { jobsDir, locksDir, type WorkerJob } from "./spawn.ts";
 /**
  * Detached job runner (see `worker.ts`). Runs with zero extensions loaded,
  * reconstructing Pi's model runtime from the agent dir, and:
- *  - record:          extract → sidecar (the parent absorbs it later).
+ *  - record:          builder agent over the on-disk lineage (one-shot
+ *                     extraction as fallback) → sidecar (the parent absorbs it later).
  *  - shutdown_splice: extract → wait for Pi to exit → append inline to the
  *                     now-closed parent `.jsonl` → compile the shutdown fork.
  * A per-session `O_EXCL` lock serializes record and shutdown workers.
  */
 
 const STALE_JOB_MS = 60 * 60_000;
+/** Share of a record job's budget the builder may use before the one-shot fallback. */
+const BUILDER_BUDGET_SHARE = 0.7;
+
+export interface ResolvedWorkerModel {
+  model: Model<Api>;
+  completion: CompletionInterface;
+  /** Auth-aware stream for Pi's summarizer (native summary); absent = no summary. */
+  streamSimple?: Parameters<typeof createNativeSummarizer>[0]["streamSimple"];
+}
 
 export interface WorkerDeps {
   /** Resolves the session model and a completion over it (default: Pi's ModelRuntime). */
-  resolveModel?: (provider: string, modelId: string) => Promise<{ model: Model<Api>; completion: CompletionInterface } | undefined>;
+  resolveModel?: (provider: string, modelId: string) => Promise<ResolvedWorkerModel | undefined>;
   compile?: typeof compileSplicedFork;
   gitRunner?: GitRunner;
   lockDir?: string;
@@ -43,7 +63,8 @@ export interface WorkerDeps {
 }
 
 export function logWorker(event: Record<string, unknown>): void {
-  if (!process.env.PI_GRAFT_DEBUG && !event.error && !event.warning) return;
+  // Extraction outcomes (`producer`) always log: success rate is a tracked metric.
+  if (!process.env.PI_GRAFT_DEBUG && !event.error && !event.warning && !event.producer) return;
   try {
     const file = join(jobsDir(), "worker.log");
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -92,11 +113,17 @@ async function acquireWithWait(lockDir: string, job: WorkerJob, waitMs: number) 
   }
 }
 
-async function defaultResolveModel(provider: string, modelId: string) {
+async function defaultResolveModel(provider: string, modelId: string): Promise<ResolvedWorkerModel | undefined> {
   const runtime = await ModelRuntime.create();
   const registry = new ModelRegistry(runtime);
   const model = registry.find(provider, modelId);
-  return model ? { model, completion: createRegistryCompletion({ modelRegistry: registry }) } : undefined;
+  return model
+    ? {
+        model,
+        completion: createRegistryCompletion({ modelRegistry: registry }),
+        streamSimple: (m, c, o) => registry.streamSimple(m, c, o),
+      }
+    : undefined;
 }
 
 /**
@@ -106,7 +133,7 @@ async function defaultResolveModel(provider: string, modelId: string) {
 async function resolveExtractionModel(
   job: WorkerJob,
   deps: WorkerDeps,
-): Promise<{ resolved: { model: Model<Api>; completion: CompletionInterface }; fallback: boolean } | undefined> {
+): Promise<{ resolved: ResolvedWorkerModel; fallback: boolean } | undefined> {
   const ex = job.extract;
   const resolve = deps.resolveModel ?? defaultResolveModel;
   const primary = await resolve(ex.provider!, ex.modelId!);
@@ -126,8 +153,14 @@ async function resolveExtractionModel(
 }
 
 interface ExtractionOutcome {
-  entry?: GraftEntryV1;
+  entry?: GraftEntry;
   failed?: { error: string };
+}
+
+/** Job files may predate v2: upgrade the frozen previous entry. */
+function previousOf(prev: StoredGraftEntry | undefined): StoredGraftEntry | undefined {
+  const data = prev ? toGraftEntry(prev.data) : undefined;
+  return prev && data ? { ...prev, data } : undefined;
 }
 
 async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<ExtractionOutcome> {
@@ -152,6 +185,52 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
           contextWindow: Math.min(ex.usage.contextWindow, resolved.model.contextWindow || ex.usage.contextWindow),
         }
       : ex.usage;
+  const previous = previousOf(ex.previous);
+  const signal = AbortSignal.timeout(ex.budgetMs);
+
+  // Record jobs: tool-calling builder first (no free-text JSON to truncate),
+  // on its own slice of the budget so the one-shot fallback keeps time to run.
+  if (job.mode === "record" && ex.builder && job.sessionFile) {
+    const builderSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.round(ex.budgetMs * BUILDER_BUDGET_SHARE))]);
+    let built: BuilderResult;
+    try {
+      built = await runCheckpointBuilder({
+        cwd: job.cwd,
+        sessionFile: job.sessionFile,
+        model: resolved.model,
+        completion: resolved.completion,
+        thinkingLevel: ex.thinkingLevel,
+        previous,
+        coverageStartId: ex.coverageStartId,
+        coverageEndId: ex.coverageEndId,
+        hasHumanTurn: ex.hasHumanTurn,
+        maxTokens: ex.maxTokens,
+        maxLineageDepth: ex.maxLineageDepth,
+        signal: builderSignal,
+        gitRunner: deps.gitRunner,
+      });
+    } catch (error) {
+      built = { status: "failed", error: error instanceof Error ? error.message : String(error) };
+    }
+    logWorker({
+      mode: job.mode,
+      sessionId: job.sessionId,
+      producer: "builder",
+      status: built.status,
+      usage: built.usage,
+      rounds: built.rounds,
+      stopReason: built.stopReason,
+      ...(built.truncated ? { truncated: true } : {}),
+      ...(built.refs ? { refs: built.refs } : {}),
+      ...(fallback ? { model: `${resolved.model.provider}/${resolved.model.id}` } : {}),
+      // Builder failure is recoverable (one-shot follows): a warning, not an error.
+      ...(built.error ? { warning: `builder: ${built.error}` } : {}),
+    });
+    if (built.status === "appended" && built.entry) return { entry: built.entry };
+    // Whole-job budget gone: nothing left for the fallback.
+    if (signal.aborted) return { failed: { error: built.error || "worker budget exceeded" } };
+  }
+
   let res: ExtractResult;
   try {
     res = await extractState({
@@ -161,7 +240,8 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
       sessionId: job.sessionId,
       // Already reconciled against the wire snapshot in the parent.
       projection: ex.wireMessages as never,
-      previous: ex.previous,
+      previous,
+      refIndex: refIndexFromRows(ex.refs),
       window: {
         coverageStartId: ex.coverageStartId,
         coverageEndId: ex.coverageEndId,
@@ -174,7 +254,7 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
       completion: resolved.completion,
       thinkingBudgets: ex.thinkingBudgets as never,
       gitRunner: deps.gitRunner,
-      signal: AbortSignal.timeout(ex.budgetMs),
+      signal,
     });
   } catch (error) {
     res = { status: "failed", error: error instanceof Error ? error.message : String(error) };
@@ -182,8 +262,12 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
   logWorker({
     mode: job.mode,
     sessionId: job.sessionId,
+    producer: "oneshot",
     status: res.status,
     usage: res.usage,
+    stopReason: res.stopReason,
+    ...(res.truncated ? { truncated: true } : {}),
+    ...(res.refs ? { refs: res.refs } : {}),
     coldRisk: Boolean(fallback) || ex.coldRisk || res.coldRisk,
     ...(fallback ? { model: `${resolved.model.provider}/${resolved.model.id}` } : {}),
     ...(res.error ? { error: res.error } : {}),
@@ -191,6 +275,15 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
   if (res.status === "appended") return { entry: res.entry };
   if (res.status === "failed") return { failed: { error: res.error || "extraction failed" } };
   return {};
+}
+
+async function workerSummarizer(
+  ns: NonNullable<NonNullable<WorkerJob["splice"]>["nativeSummary"]>,
+  deps: WorkerDeps,
+): Promise<NativeSummarizer | undefined> {
+  const resolved = await (deps.resolveModel ?? defaultResolveModel)(ns.provider, ns.modelId).catch(() => undefined);
+  if (!resolved?.streamSimple) return undefined;
+  return createNativeSummarizer({ model: resolved.model, streamSimple: resolved.streamSimple, thinkingLevel: ns.thinkingLevel });
 }
 
 export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promise<void> {
@@ -254,7 +347,8 @@ export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promi
       includeSidecar: false,
     });
     const reduced = reduceGraftEntries(loaded.entries.map((e) => e.data));
-    if (loaded.entries.length === 0 || isEmptyReduced(reduced)) {
+    const summarizer = sp.nativeSummary && sp.nativeSummary.mode !== "off" ? await workerSummarizer(sp.nativeSummary, deps) : undefined;
+    if ((loaded.entries.length === 0 || isEmptyReduced(reduced)) && !summarizer) {
       logWorker({ mode: job.mode, sessionId: job.sessionId, status: "skipped_empty_ledger" });
       return;
     }
@@ -274,7 +368,26 @@ export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promi
       maxLineageDepth: sp.maxLineageDepth,
       maxRecoveredTokens: sp.maxRecoveredTokens,
       sessionName: job.sessionName,
+      ...(sp.nativeSummary
+        ? {
+            nativeSummary: {
+              mode: sp.nativeSummary.mode,
+              maxTokens: sp.nativeSummary.maxTokens,
+              staleRounds: sp.nativeSummary.staleRounds,
+              ...(summarizer ? { summarize: summarizer } : {}),
+            },
+          }
+        : {}),
     });
+    if (compiled.nativeSummary) {
+      logWorker({ mode: job.mode, sessionId: job.sessionId, ...compiled.nativeSummary, status: `native_summary_${compiled.nativeSummary.status}`, ...(compiled.nativeSummary.error ? { warning: compiled.nativeSummary.error } : {}) });
+    }
+    if ((loaded.entries.length === 0 || isEmptyReduced(reduced)) && compiled.nativeSummary?.status !== "ok") {
+      // Fail closed: no ledger and no summary means nothing worth forking.
+      rmSync(compiled.fork, { force: true });
+      logWorker({ mode: job.mode, sessionId: job.sessionId, status: "skipped_empty_ledger" });
+      return;
+    }
     if (!passesAlignedShrinkage(sp.currentTokens, compiled.parentApproxTokens, compiled.approxTokens, sp.shrinkageRatio)) {
       rmSync(compiled.fork, { force: true });
       logWorker({ mode: job.mode, sessionId: job.sessionId, status: "skipped_no_shrinkage", before: sp.currentTokens, after: compiled.approxTokens });

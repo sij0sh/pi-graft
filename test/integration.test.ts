@@ -12,7 +12,7 @@ import type {
 import { createGraftExtension, type GraftDependencies } from "../src/index.ts";
 import { defaultConfig } from "../src/config.ts";
 import { lastMessageEntryId } from "../src/lineage.ts";
-import { ENTRY_CUSTOM_TYPE, isGraftEntryV1, type GraftEntryV1 } from "../src/schema.ts";
+import { ENTRY_CUSTOM_TYPE, isGraftEntry, type GraftEntryV1 } from "../src/schema.ts";
 import { appendSidecar, sidecarPathFor, writeWorkerFailure } from "../src/sidecar.ts";
 import type { WorkerJob } from "../src/spawn.ts";
 import { existsSync } from "node:fs";
@@ -218,7 +218,7 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
         assert.ok(graftEntries.length >= 1, "compile must see the freshly recorded pi-graft.v1 entry");
         const latest = graftEntries[graftEntries.length - 1]!;
         const payload = (latest as unknown as { data: unknown }).data;
-        assert.equal(isGraftEntryV1(payload), true);
+        assert.equal(isGraftEntry(payload), true);
         const inv = (payload as { invariants: Array<{ statement: string }> }).invariants[0]!.statement;
 
         forkPath = join(host.sessionDir, "fork.jsonl");
@@ -271,7 +271,7 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
     assert.deepEqual(host.order, ["extract", "append", "compile"]);
     assert.equal(host.appended.length, 1, "exactly one record expected");
     assert.equal(host.appended[0]!.customType, ENTRY_CUSTOM_TYPE);
-    assert.equal(isGraftEntryV1(host.appended[0]!.data), true);
+    assert.equal(isGraftEntry(host.appended[0]!.data), true);
     const payload = host.appended[0]!.data as { invariants: Array<{ statement: string; authority: string }> };
     assert.ok(payload.invariants.some((i) => /never mutate req\.body/i.test(i.statement)), "fresh invariant from correction");
     assert.equal(compileCalls.length, 1);

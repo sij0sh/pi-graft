@@ -5,7 +5,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { ExtractUsage } from "./extract.ts";
 import { uncoveredWindow } from "./lineage.ts";
-import { findLatestEntry, type GraftEntryV1, type StoredGraftEntry } from "./schema.ts";
+import { findLatestEntry, type GraftEntry, type StoredGraftEntry } from "./schema.ts";
 import { isContextStale } from "./switch.ts";
 
 /**
@@ -17,7 +17,7 @@ import { isContextStale } from "./switch.ts";
 export type RecordReason = "manual" | "splice" | "compact" | "idle" | "mid_session" | "shutdown";
 
 export type RecordOutcome =
-  | { status: "appended"; entry: GraftEntryV1; usage?: ExtractUsage; coldRisk?: boolean }
+  | { status: "appended"; entry: GraftEntry; usage?: ExtractUsage; coldRisk?: boolean }
   | { status: "skipped"; reason: string; error?: string };
 
 export type AutoTrigger = "idle" | "mid_session";
@@ -66,7 +66,7 @@ export function registerCommands(pi: ExtensionAPI, host: CommandHost): void {
   pi.registerCommand("fork-compact", spliceCommand);
 
   pi.registerCommand("annotate", {
-    description: "Record a cache-warm pi-graft.v1 state checkpoint now (--force re-runs when up to date)",
+    description: "Record a cache-warm pi-graft.v2 state checkpoint now (--force re-runs when up to date)",
     handler: async (args, cmdCtx) => {
       const force = args.split(/\s+/).includes("--force");
       const out = await host.runRecord(cmdCtx, "manual", { force });
@@ -76,7 +76,7 @@ export function registerCommands(pi: ExtensionAPI, host: CommandHost): void {
         host.notify(
           cmdCtx,
           `pi-graft: recorded (${e.topics.join(", ") || "no topics"}; ${active} active decisions; ` +
-            `goal: ${e.rolling_state.goal || "n/a"}; ${cacheRatio(out.usage)})`,
+            `goal: ${e.continuation.goal || "n/a"}; ${cacheRatio(out.usage)})`,
           "info",
         );
         return;
@@ -109,17 +109,17 @@ export function registerCommands(pi: ExtensionAPI, host: CommandHost): void {
       cmdCtx,
       [
         `pi-graft (${d.producer_model}, leaf ${d.coverage_end_id.slice(0, 8)})${sourceTag}:`,
-        `  goal: ${d.rolling_state.goal || "(none)"}`,
-        `  next: ${d.rolling_state.next_step || "(none)"}`,
+        `  goal: ${d.continuation.goal || "(none)"}`,
+        `  next: ${d.continuation.next_step || "(none)"}`,
         `  topics: ${d.topics.join(", ") || "(none)"}`,
-        `  decisions: ${active} active / ${d.decisions.length} total | pitfalls: ${d.pitfalls.length} | invariants: ${d.invariants.length} | dead_ends: ${d.dead_ends.length}`,
+        `  decisions: ${active} active / ${d.decisions.length} total | pitfalls: ${d.pitfalls.length} | invariants: ${d.invariants.length} | dead_ends: ${d.dead_ends.length} | critical: ${d.critical_context.length} | verification: ${d.verification.length} | modified: ${d.modified_files.length}`,
         `  git: ${d.git_head ? d.git_head.slice(0, 8) : "n/a"} (${d.dirty_files.length} dirty) | uncovered: ${window.rounds} rounds`,
       ].join("\n"),
       "info",
     );
   };
   pi.registerCommand("graft", {
-    description: "Show the latest pi-graft.v1 state and uncovered rounds on this branch",
+    description: "Show the latest pi-graft ledger state and uncovered rounds on this branch",
     handler: graftStatusHandler,
   });
   pi.registerCommand("reel", {

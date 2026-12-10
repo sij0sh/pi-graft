@@ -14,6 +14,7 @@ import {
   SEED_PRODUCER,
   findLatestEntry,
   reduceGraftEntries,
+  type GraftEntry,
   type GraftEntryV1,
 } from "../src/schema.ts";
 
@@ -132,7 +133,9 @@ describe("session_before_compact ledger takeover", () => {
 
 describe("render", () => {
   it("goal block carries open issues and completed work", () => {
-    const text = buildGoalBlock("g", { in_progress: [], next_step: "n", open_issues: ["oi"], completed: ["done1"] }, []);
+    const reduced = reduceGraftEntries([data()]);
+    reduced.rolling_state = { in_progress: [], open_issues: ["oi"], completed: ["done1"] };
+    const text = buildGoalBlock("g", reduced);
     assert.match(text, /Open issues \(unresolved\):\n- oi/);
     assert.match(text, /Already done:\n- done1/);
   });
@@ -162,7 +165,7 @@ describe("fork seeding", () => {
     assert.ok(latest);
     assert.equal(latest.data.producer_model, SEED_PRODUCER);
     assert.equal(latest.data.has_human_turn, false);
-    assert.equal(latest.data.rolling_state.goal, "ship feature");
+    assert.equal(latest.data.continuation.goal, "ship feature");
     assert.equal(reopened.getSessionName(), "my session");
     assert.equal(latest.data.recover_hints, undefined, "hints are consumed by the fork, never seeded");
     const win = uncoveredWindow(branch, latest);
@@ -174,7 +177,7 @@ describe("fork seeding", () => {
       has_human_turn: true,
       invariants: [{ statement: "asst-inv", paths: [], authority: "assistant" }],
     });
-    const seed = { ...reduceGraftEntries([parent]), schema_version: 1, coverage_start_id: null, coverage_end_id: "f1", has_human_turn: false, git_head: null, dirty_files: [], producer_model: SEED_PRODUCER } as GraftEntryV1;
+    const seed = { ...reduceGraftEntries([parent]), schema_version: 2, coverage_start_id: null, coverage_end_id: "f1", has_human_turn: false, git_head: null, dirty_files: [], producer_model: SEED_PRODUCER } as GraftEntry;
     const once = reduceGraftEntries([parent]);
     const twice = reduceGraftEntries([parent, seed]);
     assert.deepEqual(twice, once);

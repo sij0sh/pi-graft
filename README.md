@@ -43,7 +43,7 @@ Every path - a slash command, an automatic threshold, a shutdown, a compaction -
 `extract -> record -> compile -> switch`
 
 1. **extract** - One extra request to the **same** model asks for JSON only: topics, decisions, pitfalls, invariants, dead ends, key files, rolling state. It replays the transcript as the provider last saw it and appends a single prompt, so the cache covers everything but that prompt.
-2. **record** - Code merges the delta into the previous notes - earlier statements are copied forward verbatim - and appends one `pi-graft.v1` entry to the parent session. The entry carries which turns it covers, whether a human spoke, the git head, and dirty files.
+2. **record** - Code merges the delta into the previous notes - earlier statements are copied forward verbatim - and appends one `pi-graft.v2` entry to the parent session. The entry carries which turns it covers, whether a human spoke, the git head, and dirty files.
 3. **compile** - The whole lineage is folded oldest to newest, path-relevant items are reactivated, and a curated checkpoint plus the verbatim tail goes to `retcon`. It writes the fork: brief, live reads, hand-off, last rounds.
 4. **switch** - Only a command context may switch sessions, so automatic triggers dispatch `/splice --auto` to get one. The fork is deleted instead of used if the branch moved, or - for an automatic fork - if it is not small enough. A mid-run switch resumes with "Continue with the task."
 
@@ -107,7 +107,7 @@ Touches: `context_with_system snapshot`, `disableContinuation: true`, `6,144-tok
 ### 3. The ledger and its merge
 
 Source: `src/schema.ts`
-Touches: `schemas/pi-graft-entry.v1.json`, `pi-graft.v1`, `src/remember-plugin.ts`
+Touches: `schemas/pi-graft-entry.v2.json`, `pi-graft.v2`, `src/remember-plugin.ts`
 
 **What it does.** The ledger is what survives a session: topics, decisions (with ids and status), pitfalls, invariants, dead ends, key files, and a rolling state - goal, completed, in progress, open issues, next step. It lives in session entries the model never reads.
 
@@ -138,7 +138,7 @@ Touches: `retcon.compileSession`, `src/render.ts`, `src/lineage.ts`, `16 files, 
 - Lineage first: `loadLineageEntries` walks the `parentSession` chain, so an abandoned `/tree` branch never leaks in.
 - Working paths - dirty files, paths touched in the tail, key files - reactivate items the caps had evicted earlier.
 - Turn 1 is the goal block, turn 2 the live reads (`git status`, a bounded diff, up to 16 files), turn 3 the hand-off line, then the last 4 complete rounds.
-- The fork is built in a temp directory, moved in atomically, repaired so every assistant turn carries Pi's usage fields, then seeded with a `pi-graft.v1` watermark.
+- The fork is built in a temp directory, moved in atomically, repaired so every assistant turn carries Pi's usage fields, then seeded with a `pi-graft.v2` watermark.
 
 **Why it matters.** Reads must be real, because replayed tool output is a description of a file, not the file. The seed matters too: without it the next checkpoint would count the synthetic prelude as human work. The fork is adapted to the session's own provider format, including signed thinking, so Claude and Gemini sessions load it unchanged.
 
@@ -246,7 +246,7 @@ Every part is either derived from the notes, read live at compile time, or copie
 | **Live reads** | `git status`, a bounded diff when the tree is dirty, and up to 16 text files read from disk, 48 KB in total. | The assistant sees actual content, so it has no reason to open anything again. |
 | **Hand-off** | "Context refreshed from session lineage. Branch main @ abc1234567 (dirty). Next: ..." | One line that closes the prelude and states the next action. |
 | **Verbatim tail** | The last 4 complete rounds, aborted partial replies removed, trimmed to 16k tokens with tool pairs kept intact. | Tone, half-finished edits and in-flight detail survive exactly. |
-| **Seed entry** | A hidden `pi-graft.v1` watermark at the fork's last message. The model never reads it. | The next checkpoint covers only new work. |
+| **Seed entry** | A hidden `pi-graft.v2` watermark at the fork's last message. The model never reads it. | The next checkpoint covers only new work. |
 
 From a replay of one real session on an earlier version: 65.6k tokens to 14.6k (78% smaller), compiled in under a second. Live cache-hit measurements on real providers are still being collected; the shrink gate is what protects users meanwhile.
 
@@ -342,7 +342,7 @@ A fresh session has no notes yet. Once the session passes 10% of the window, pi-
 pi remove npm:pi-graft
 ```
 
-Session files keep the `pi-graft.v1` entries they already have; nothing rewrites them. Delete `~/.pi/agent/pi-graft.json` to drop saved thresholds.
+Session files keep the `pi-graft.v1` entries they already have; they are read and upgraded in memory, nothing rewrites them. Delete `~/.pi/agent/pi-graft.json` to drop saved thresholds.
 
 <sub>Full config, triggers, guards, debugging and the live-Pi runbook: [docs/reference.md](docs/reference.md).</sub>
 

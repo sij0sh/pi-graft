@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { isEntryCustomType, isGraftEntryV1, ENTRY_CUSTOM_TYPE, type GraftEntryV1, type StoredGraftEntry } from "./schema.ts";
+import { isEntryCustomType, toGraftEntry, upgradeEntry, ENTRY_CUSTOM_TYPE, type AnyGraftEntry, type GraftEntry, type StoredGraftEntry } from "./schema.ts";
 
 /**
  * Sidecar write-back for detached workers. A worker never appends to an
@@ -91,13 +91,13 @@ export function clearWorkerFailure(sessionFile: string | undefined): void {
 
 export interface SidecarRecord {
   timestamp: string;
-  data: GraftEntryV1;
+  data: GraftEntry;
 }
 
-export function appendSidecar(sessionFile: string, entry: GraftEntryV1): void {
+export function appendSidecar(sessionFile: string, entry: AnyGraftEntry): void {
   const path = sidecarPathFor(sessionFile);
   mkdirSync(dirname(path), { recursive: true });
-  const line: SidecarRecord = { timestamp: new Date().toISOString(), data: entry };
+  const line: SidecarRecord = { timestamp: new Date().toISOString(), data: upgradeEntry(entry) };
   appendFileSync(path, `${JSON.stringify(line)}\n`, { encoding: "utf8", mode: 0o600 });
 }
 
@@ -114,9 +114,8 @@ function readRecords(path: string): SidecarRecord[] {
     if (!line.trim()) continue;
     try {
       const parsed = JSON.parse(line) as Partial<SidecarRecord>;
-      if (parsed && typeof parsed.timestamp === "string" && isGraftEntryV1(parsed.data)) {
-        out.push({ timestamp: parsed.timestamp, data: parsed.data });
-      }
+      const data = parsed && typeof parsed.timestamp === "string" ? toGraftEntry(parsed.data) : undefined;
+      if (data) out.push({ timestamp: parsed.timestamp!, data });
     } catch {
       // Partial line from an interrupted write.
     }

@@ -211,7 +211,7 @@ describe("extraction retry + gates", () => {
 
   it("up to date: never calls the model", async () => {
     const branch = [msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y")];
-    const prev = { entryId: "c1", timestamp: "t", data: { ...(DELTA as object), coverage_end_id: "a1" } as never as GraftEntryV1 };
+    const prev = { entryId: "c1", timestamp: "t", data: { ...(DELTA as object), coverage_end_id: "a1" } as never };
     const { completion, calls } = recordingCompletion([]);
     const out = await extractState(baseInput(branch, completion, prev));
     assert.equal(out.status, "up_to_date");

@@ -106,7 +106,7 @@ describe("sidecar write-back", () => {
     appendSidecar(file, graftEntry("elsewhere"));
     const out = loadLineageEntries(file, [msg("a1", null)], { existsSync: () => false, readFileSync: () => { throw new Error("none"); } });
     assert.equal(out.entries.length, 1);
-    assert.equal(out.entries[0]!.data.rolling_state.goal, "from-sidecar");
+    assert.equal(out.entries[0]!.data.continuation.goal, "from-sidecar");
     assert.equal(out.lastCoverageEndId, "a1");
   });
 });

@@ -6,7 +6,7 @@
     "package.json, mise.toml",
     "docs/reference.md, docs/architecture.md, docs/deployment.md",
     "src/index.ts, src/extract.ts, src/schema.ts, src/assemble.ts, src/splice.ts, src/switch.ts, src/compact.ts, src/spawn.ts, src/worker-job.ts, src/sidecar.ts, src/lineage.ts, src/slices.ts, src/guards.ts, src/config.ts, src/commands.ts",
-    "schemas/pi-graft-entry.v1.json",
+    "schemas/pi-graft-entry.v2.json",
     "test/ (140 tests), evals/ (scenario files + recorded results)",
     "npm test (140 pass), node probe of the /graft handler"
   ],
@@ -67,7 +67,7 @@
         },
         {
           "name": "record",
-          "body": "Code merges the delta into the previous notes - earlier statements are copied forward verbatim - and appends one `pi-graft.v1` entry to the parent session. The entry carries which turns it covers, whether a human spoke, the git head, and dirty files."
+          "body": "Code merges the delta into the previous notes - earlier statements are copied forward verbatim - and appends one `pi-graft.v2` entry to the parent session. The entry carries which turns it covers, whether a human spoke, the git head, and dirty files."
         },
         {
           "name": "compile",
@@ -126,8 +126,8 @@
           "name": "The ledger and its merge",
           "file": "src/schema.ts",
           "tools": [
-            "schemas/pi-graft-entry.v1.json",
-            "pi-graft.v1",
+            "schemas/pi-graft-entry.v2.json",
+            "pi-graft.v2",
             "src/remember-plugin.ts"
           ],
           "what": "The ledger is what survives a session: topics, decisions (with ids and status), pitfalls, invariants, dead ends, key files, and a rolling state - goal, completed, in progress, open issues, next step. It lives in session entries the model never reads.",
@@ -154,7 +154,7 @@
             "Lineage first: `loadLineageEntries` walks the `parentSession` chain, so an abandoned `/tree` branch never leaks in.",
             "Working paths - dirty files, paths touched in the tail, key files - reactivate items the caps had evicted earlier.",
             "Turn 1 is the goal block, turn 2 the live reads (`git status`, a bounded diff, up to 16 files), turn 3 the hand-off line, then the last 4 complete rounds.",
-            "The fork is built in a temp directory, moved in atomically, repaired so every assistant turn carries Pi's usage fields, then seeded with a `pi-graft.v1` watermark."
+            "The fork is built in a temp directory, moved in atomically, repaired so every assistant turn carries Pi's usage fields, then seeded with a `pi-graft.v2` watermark."
           ],
           "why": "Reads must be real, because replayed tool output is a description of a file, not the file. The seed matters too: without it the next checkpoint would count the synthetic prelude as human work. The fork is adapted to the session's own provider format, including signed thinking, so Claude and Gemini sessions load it unchanged."
         },
@@ -264,7 +264,7 @@
         ],
         [
           "**Seed entry**",
-          "A hidden `pi-graft.v1` watermark at the fork's last message. The model never reads it.",
+          "A hidden `pi-graft.v2` watermark at the fork's last message. The model never reads it.",
           "The next checkpoint covers only new work."
         ]
       ],
