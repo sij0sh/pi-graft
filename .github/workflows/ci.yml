@@ -12,7 +12,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       # `retcon` is a private git dependency; authenticate with a read-only
@@ -24,6 +24,6 @@ jobs:
         run: |
           mkdir -p ~/.ssh
           ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts
-      - uses: jdx/mise-action@v3
+      - uses: jdx/mise-action@v5
       - run: mise run setup
       - run: mise run check

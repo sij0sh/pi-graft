@@ -5,7 +5,7 @@ Python 3.9+, standard library only.
 Runs:
 1. All 7 convictions via sibling check_convictions.py.
 2. Local `mise run check` (with recursion guard).
-3. GitHub CI status, annotations, and failed logs for pushed HEAD commits.
+3. GitHub Actions status, failed jobs/steps, annotations, and job logs for pushed HEAD commits.
 """
 from __future__ import annotations
 
@@ -35,6 +35,10 @@ API_HEADERS = {
     'Accept': 'application/vnd.github+json',
     'User-Agent': 'foundation-check-guardrails',
 }
+ANSI_RE = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')
+LOG_TS_RE = re.compile(r'^\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ')
+LOG_TAIL_LINES = 30
+LOG_ERROR_LINES = 20
 
 
 def git_cmd(root: Path, *args: str) -> tuple[int, str]:
@@ -83,10 +87,16 @@ def github_api_get(endpoint: str, use_gh: bool) -> tuple[Any | None, str | None]
             proc = subprocess.run(
                 ['gh', 'api', endpoint], capture_output=True, text=True, timeout=20,
             )
-            if proc.returncode == 0:
-                return json.loads(proc.stdout), None
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
+        except (OSError, subprocess.SubprocessError) as exc:
+            return None, f'Failed to run `gh api {endpoint}`: {exc}'
+        if proc.returncode != 0:
+            msg = (proc.stderr or proc.stdout).strip()
+            first = msg.splitlines()[0] if msg else f'exit {proc.returncode}'
+            return None, f'`gh api {endpoint}` failed: {first}; check `gh auth status` (needs Actions: read).'
+        try:
+            return json.loads(proc.stdout), None
+        except ValueError as exc:
+            return None, f'Invalid JSON from `gh api {endpoint}`: {exc}'
     url = f'https://api.github.com/{endpoint.lstrip("/")}'
     req = urllib.request.Request(url, headers=API_HEADERS)
     try:
@@ -103,59 +113,72 @@ def github_api_get(endpoint: str, use_gh: bool) -> tuple[Any | None, str | None]
         return None, f'Failed to query GitHub API ({endpoint}): {exc}'
 
 
-def fetch_failed_gh_logs(owner: str, repo: str, sha: str) -> list[str]:
-    if shutil.which('gh') is None:
-        return []
+def clean_log_lines(raw: str) -> list[str]:
+    return [LOG_TS_RE.sub('', ANSI_RE.sub('', line)).rstrip() for line in raw.splitlines()]
+
+
+def fetch_failed_job_log(owner: str, repo: str, job_id: int, job_name: str) -> list[str]:
     try:
         proc = subprocess.run(
-            ['gh', 'run', 'list', '-R', f'{owner}/{repo}', '--commit', sha, '--json', 'databaseId,conclusion'],
-            capture_output=True, text=True, timeout=20,
+            ['gh', 'api', '--allow-escape-sequences', f'repos/{owner}/{repo}/actions/jobs/{job_id}/logs'],
+            capture_output=True, text=True, timeout=30,
         )
-        if proc.returncode != 0:
-            return []
-        runs = json.loads(proc.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except (OSError, subprocess.SubprocessError):
         return []
-    lines: list[str] = []
-    for run_info in runs:
-        if run_info.get('conclusion') not in FAIL_CONCLUSIONS:
-            continue
-        run_id = str(run_info.get('databaseId', ''))
-        if not run_id:
-            continue
-        try:
-            log_proc = subprocess.run(
-                ['gh', 'run', 'view', run_id, '-R', f'{owner}/{repo}', '--log-failed'],
-                capture_output=True, text=True, timeout=30,
-            )
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if log_proc.returncode == 0 and log_proc.stdout.strip():
-            tail = log_proc.stdout.strip().splitlines()[-30:]
-            lines.append(f'Failed logs for run {run_id} (last {len(tail)} lines):')
-            lines.extend(tail)
-    return lines
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return []
+    lines = [ln for ln in clean_log_lines(proc.stdout) if ln.strip()]
+    errors = [ln for ln in lines if '##[error]' in ln][:LOG_ERROR_LINES]
+    tail = lines[-LOG_TAIL_LINES:]
+    out = [f'  log for job "{job_name}":']
+    if errors:
+        out.append('  ##[error] lines:')
+        out.extend(f'    {ln}' for ln in errors)
+    out.append(f'  last {len(tail)} lines:')
+    out.extend(f'    {ln}' for ln in tail)
+    return out
 
 
 def collect_failure_details(
-    owner: str, repo: str, sha: str, failed_runs: list[dict[str, Any]], use_gh: bool,
+    owner: str, repo: str, failed_runs: list[dict[str, Any]], use_gh: bool,
 ) -> list[str]:
     details: list[str] = []
-    for cr in failed_runs:
-        name = cr.get('name', 'unnamed')
-        concl = cr.get('conclusion', 'failure')
-        url = cr.get('html_url', '')
-        details.append(f'Check "{name}" finished with {concl}' + (f' ({url})' if url else ''))
-        cr_id = cr.get('id')
-        if cr_id is not None:
-            ann_data, _ = github_api_get(f'repos/{owner}/{repo}/check-runs/{cr_id}/annotations', use_gh)
+    for run_info in failed_runs:
+        name = run_info.get('name', 'unnamed')
+        concl = run_info.get('conclusion', 'failure')
+        url = run_info.get('html_url', '')
+        details.append(f'Workflow "{name}" finished with {concl}' + (f' ({url})' if url else ''))
+        run_id = run_info.get('id')
+        if run_id is None:
+            continue
+        jobs_data, err = github_api_get(f'repos/{owner}/{repo}/actions/runs/{run_id}/jobs?per_page=100', use_gh)
+        if err:
+            details.append(f'  {err}')
+            continue
+        jobs = jobs_data.get('jobs', []) if isinstance(jobs_data, dict) else []
+        for job in jobs:
+            if job.get('conclusion') not in FAIL_CONCLUSIONS:
+                continue
+            j_name = job.get('name', 'unnamed')
+            j_url = job.get('html_url', '')
+            details.append(f'  job "{j_name}" [{job.get("conclusion")}]' + (f' ({j_url})' if j_url else ''))
+            for step in job.get('steps') or []:
+                if step.get('conclusion') in FAIL_CONCLUSIONS:
+                    details.append(f'    step {step.get("number", "?")} "{step.get("name", "unnamed")}" [{step.get("conclusion")}]')
+            job_id = job.get('id')
+            if not isinstance(job_id, int):
+                continue
+            # Job id doubles as check-run id; annotations are best-effort (needs Checks: read).
+            ann_data, _ = github_api_get(f'repos/{owner}/{repo}/check-runs/{job_id}/annotations', use_gh)
             if isinstance(ann_data, list):
-                for ann in ann_data[:10]:
+                for ann in ann_data:
+                    if ann.get('annotation_level') != 'failure':
+                        continue
                     loc = f'{ann.get("path", "")}:{ann.get("start_line", "")}'
                     msg = str(ann.get('message', '')).strip().splitlines()[0] if ann.get('message') else ''
-                    details.append(f'  annotation {loc} [{ann.get("annotation_level", "")}]: {msg}')
-    if use_gh:
-        details.extend(fetch_failed_gh_logs(owner, repo, sha))
+                    details.append(f'    annotation {loc}: {msg}')
+            if use_gh:
+                details.extend(fetch_failed_job_log(owner, repo, job_id, j_name))
     return details
 
 
@@ -189,21 +212,21 @@ def check_ci_feedback(
     owner, repo = gh_repo
     use_gh = shutil.which('gh') is not None
     deadline = time.monotonic() + max(0, timeout_s)
-    endpoint = f'repos/{owner}/{repo}/commits/{sha}/check-runs'
+    endpoint = f'repos/{owner}/{repo}/actions/runs?head_sha={sha}&per_page=100'
 
     while True:
         payload, err = github_api_get(endpoint, use_gh)
         if err or not isinstance(payload, dict):
             return 'fail', [err or f'Unexpected GitHub API response for {endpoint}.']
-        runs = payload.get('check_runs') or []
+        runs = payload.get('workflow_runs') or []
         if not runs:
-            return 'na', [f'No GitHub check runs reported for {sha[:12]}.']
+            return 'na', [f'No GitHub Actions runs reported for {sha[:12]}.']
         pending = [r for r in runs if r.get('status') != 'completed']
         if not pending:
             failed = [r for r in runs if r.get('conclusion') in FAIL_CONCLUSIONS]
             if failed:
-                return 'fail', collect_failure_details(owner, repo, sha, failed, use_gh)
-            return 'pass', [f'{len(runs)} check run(s) passed for {sha[:12]}.']
+                return 'fail', collect_failure_details(owner, repo, failed, use_gh)
+            return 'pass', [f'{len(runs)} workflow run(s) passed for {sha[:12]}.']
         names = ', '.join(str(r.get('name', 'unnamed')) for r in pending)
         if not wait or time.monotonic() >= deadline:
             return 'fail', [f'CI still in progress for {sha[:12]}: {names}']

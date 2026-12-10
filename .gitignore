@@ -5,7 +5,4 @@ __pycache__/
 .env.*
 !.env.example
 evals/results/
-.agents/artifacts/
-.agents/plans/
-.agents/readme/
 AGENTS.md
