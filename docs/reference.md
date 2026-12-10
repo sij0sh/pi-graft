@@ -181,7 +181,10 @@ Background records + shutdown splice run in a detached `unref()` Node child
   0600). Worker unlinks it on read; orphans >1h reaped.
 - Worker loads zero extensions; rebuilds `ModelRuntime` + `ModelRegistry`
   from the agent dir (models.json/auth.json). Extension-registered providers
-  are not visible → `model_not_found` (logged, no record). Pi peer deps
+  are not visible → fall back, in order, to `splice.model`, Pi settings
+  default, `splice.defaultProvider/defaultModel` (cold, no shared KV prefix;
+  headroom gated on the smaller window; `model_fallback` logged). None
+  resolvable → `model_not_found` (logged, failure marker). Pi peer deps
   resolved via Pi's own install (resolve hook).
 - `PI_GRAFT_WORKER=1` in the child: the extension never mounts there.
 - Record mode → `<sessionFile>.graft.ndjson` sidecar (never `*.jsonl`).
@@ -197,7 +200,22 @@ Background records + shutdown splice run in a detached `unref()` Node child
   opportunistic records; shutdown forks without extraction.
 - In-memory sessions (no file) or an injected `createCompletion` → old
   in-process path (`SHUTDOWN_EXTRACT_CAP_MS` budget).
-- Debug: `PI_GRAFT_DEBUG=1` → `<agentDir>/graft-jobs/worker.log`.
+- Debug: `PI_GRAFT_DEBUG=1` → `<agentDir>/graft-jobs/worker.log` (errors and
+  warnings always logged).
+
+## Automatic splice outcomes
+
+- Every automatic splice past the gate logs one line to
+  `<agentDir>/graft-jobs/splice.log`: `{trigger, outcome, reason, tokens}`.
+  Reasons: `forked`, `fork_left` (shutdown), `empty_ledger`, `no_anchor`,
+  `no_shrinkage`, `conversation_moved`, `switch_failed`, `error`,
+  `stale_context`; mid-session skips: `run_took_over`, `wait_idle_timeout`.
+- Any failure pauses automatic splicing until context grows
+  `suppressedBypassTokens`; 2 failures in a row → one warning per session.
+- Mid-session: abort → wait ≤30s for idle. Another run took over (e.g. a
+  hook started one on abort) or no settle → skip, no resume. On no fork,
+  "Continue with the task." only if the branch still ends mid-task
+  (`aborted`/`toolUse`), never after the agent finished on its own.
 
 ## Tail-overflow limitation
 

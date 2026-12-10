@@ -43,7 +43,7 @@ export interface WorkerDeps {
 }
 
 export function logWorker(event: Record<string, unknown>): void {
-  if (!process.env.PI_GRAFT_DEBUG && !event.error) return;
+  if (!process.env.PI_GRAFT_DEBUG && !event.error && !event.warning) return;
   try {
     const file = join(jobsDir(), "worker.log");
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -99,6 +99,32 @@ async function defaultResolveModel(provider: string, modelId: string) {
   return model ? { model, completion: createRegistryCompletion({ modelRegistry: registry }) } : undefined;
 }
 
+/**
+ * Session model first; else the first resolvable `fallbackModels` entry (a
+ * zero-extension worker cannot see extension-registered providers).
+ */
+async function resolveExtractionModel(
+  job: WorkerJob,
+  deps: WorkerDeps,
+): Promise<{ resolved: { model: Model<Api>; completion: CompletionInterface }; fallback: boolean } | undefined> {
+  const ex = job.extract;
+  const resolve = deps.resolveModel ?? defaultResolveModel;
+  const primary = await resolve(ex.provider!, ex.modelId!);
+  if (primary) return { resolved: primary, fallback: false };
+  for (const f of ex.fallbackModels ?? []) {
+    const alt = await resolve(f.provider, f.modelId).catch(() => undefined);
+    if (!alt) continue;
+    logWorker({
+      mode: job.mode,
+      sessionId: job.sessionId,
+      status: "model_fallback",
+      warning: `session model ${ex.provider}/${ex.modelId} not resolvable in worker; using ${f.provider}/${f.modelId} (cold)`,
+    });
+    return { resolved: alt, fallback: true };
+  }
+  return undefined;
+}
+
 interface ExtractionOutcome {
   entry?: GraftEntryV1;
   failed?: { error: string };
@@ -111,11 +137,21 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
   if (job.sessionFile && readSidecar(job.sessionFile).some((e) => e.data.coverage_end_id === ex.coverageEndId)) {
     return {};
   }
-  const resolved = await (deps.resolveModel ?? defaultResolveModel)(ex.provider, ex.modelId);
-  if (!resolved) {
-    logWorker({ mode: job.mode, sessionId: job.sessionId, status: "model_not_found", model: `${ex.provider}/${ex.modelId}` });
-    return { failed: { error: `model_not_found (${ex.provider}/${ex.modelId})` } };
+  const picked = await resolveExtractionModel(job, deps);
+  if (!picked) {
+    const error = `model_not_found (${ex.provider}/${ex.modelId})`;
+    logWorker({ mode: job.mode, sessionId: job.sessionId, status: "model_not_found", error });
+    return { failed: { error } };
   }
+  const { resolved, fallback } = picked;
+  // A fallback model has its own window: gate headroom on the smaller one.
+  const usage =
+    fallback && ex.usage
+      ? {
+          tokens: ex.usage.tokens,
+          contextWindow: Math.min(ex.usage.contextWindow, resolved.model.contextWindow || ex.usage.contextWindow),
+        }
+      : ex.usage;
   let res: ExtractResult;
   try {
     res = await extractState({
@@ -133,7 +169,7 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
         rounds: ex.rounds,
         hasHumanTurn: ex.hasHumanTurn,
       },
-      usage: ex.usage,
+      usage,
       config: { maxTokens: ex.maxTokens },
       completion: resolved.completion,
       thinkingBudgets: ex.thinkingBudgets as never,
@@ -143,7 +179,15 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
   } catch (error) {
     res = { status: "failed", error: error instanceof Error ? error.message : String(error) };
   }
-  logWorker({ mode: job.mode, sessionId: job.sessionId, status: res.status, usage: res.usage, coldRisk: ex.coldRisk || res.coldRisk, ...(res.error ? { error: res.error } : {}) });
+  logWorker({
+    mode: job.mode,
+    sessionId: job.sessionId,
+    status: res.status,
+    usage: res.usage,
+    coldRisk: Boolean(fallback) || ex.coldRisk || res.coldRisk,
+    ...(fallback ? { model: `${resolved.model.provider}/${resolved.model.id}` } : {}),
+    ...(res.error ? { error: res.error } : {}),
+  });
   if (res.status === "appended") return { entry: res.entry };
   if (res.status === "failed") return { failed: { error: res.error || "extraction failed" } };
   return {};

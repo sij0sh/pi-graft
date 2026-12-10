@@ -9,7 +9,7 @@ import type {
   ExtensionContext,
   SessionEntry,
 } from "@earendil-works/pi-coding-agent";
-import { AUTO_PENDING_TTL_MS, ENTRY_CUSTOM_TYPE, createGraftExtension, resolveSpliceModel, type GraftDependencies } from "../src/index.ts";
+import { AUTO_PENDING_TTL_MS, ENTRY_CUSTOM_TYPE, createGraftExtension, resolveSpliceModel, workerFallbackModels, type GraftDependencies } from "../src/index.ts";
 import { checkPreconditions, nextSuppressionFloor, passesAlignedShrinkage, passesShrinkage } from "../src/guards.ts";
 import { lastMessageEntryId } from "../src/lineage.ts";
 import { defaultConfig, type SpliceConfig } from "../src/config.ts";
@@ -21,6 +21,7 @@ function createSpliceExtension(
 ) {
   const { loadConfig, ...rest } = deps;
   return createGraftExtension({
+    logSplice: () => {},
     ...rest,
     loadConfig: async () => ({
       ...defaultConfig(),
@@ -39,6 +40,12 @@ function msg(id: string, role: string): SessionEntry {
     timestamp: "2026-12-03T10:00:00Z",
     message: { role, content: [{ type: "text", text: "t" }], timestamp: 1 },
   } as unknown as SessionEntry;
+}
+
+function abortedMsg(id: string): SessionEntry {
+  const e = msg(id, "assistant") as unknown as { message: Record<string, unknown> };
+  e.message.stopReason = "aborted";
+  return e as unknown as SessionEntry;
 }
 
 function graft(id: string, end: string, goal = "current task"): SessionEntry {
@@ -492,6 +499,7 @@ describe("splice extension", () => {
       abort: () => {
         aborted += 1;
         idle = true;
+        host.branch.push(abortedMsg(`ab${aborted}`));
       },
       waitForIdle: async () => {},
       getContextUsage: () => ({ tokens: 100_000, contextWindow: 200_000, percent: 80 }),
@@ -611,5 +619,143 @@ describe("splice extension", () => {
 
     await host.commands.get("splice")!("", host.cmdCtx);
     assert.equal(compiles, 1, "manual /splice still compiles on empty ledger");
+  });
+
+  /** Mid-session host: turn_end at 80% dispatches `/splice --auto` on `cmdCtx`; plain texts land in `resumes`. */
+  function midSessionHarness(over: {
+    waitForIdle?: (host: ReturnType<typeof fakeSpliceHost>) => Promise<void>;
+    compile?: () => Promise<unknown>;
+    autoWaitIdleMs?: number;
+  }) {
+    const host = fakeSpliceHost();
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"), graft("g1", "a1"));
+    let idle = false;
+    let tokens = 100_000;
+    const state = { aborted: 0, compiles: 0, resumes: [] as string[], log: [] as Array<Record<string, unknown>> };
+    const usage = () => ({ tokens, contextWindow: 200_000, percent: 80 });
+    const cmdCtx = {
+      ...host.cmdCtx,
+      isIdle: () => idle,
+      abort: () => {
+        state.aborted += 1;
+        idle = true;
+        host.branch.push(abortedMsg(`ab${state.aborted}`));
+      },
+      waitForIdle: async () => over.waitForIdle?.(host),
+      getContextUsage: usage,
+    } as unknown as ExtensionCommandContext;
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1 }),
+      compile: (async () => {
+        state.compiles += 1;
+        return over.compile ? over.compile() : fakeResult();
+      }) as never,
+      switchToFork: (async () => true) as never,
+      logSplice: (e: Record<string, unknown>) => state.log.push(e),
+      ...(over.autoWaitIdleMs !== undefined ? { autoWaitIdleMs: over.autoWaitIdleMs } : {}),
+    } as never);
+    (host.pi as unknown as { sendUserMessage: unknown }).sendUserMessage = async (text: string) => {
+      if (text.startsWith("/")) await host.commands.get("splice")!("--auto", cmdCtx);
+      else state.resumes.push(text);
+    };
+    ext(host.pi);
+    let turns = 0;
+    const turn = async () => {
+      idle = false;
+      if (turns++ > 0) host.branch.push(msg(`t${turns}`, "assistant"));
+      const ctx = { ...host.ctx, getContextUsage: usage } as unknown as ExtensionContext;
+      for (const h of host.handlers.get("turn_end") ?? []) await h({}, ctx);
+      await new Promise((r) => setTimeout(r, 30));
+    };
+    return { host, state, turn, grow: (n: number) => (tokens += n) };
+  }
+
+  it("mid-session --auto bails without compile or resume when another run took over after the abort", async () => {
+    const h = midSessionHarness({
+      // Another extension's run-end hook started a run that finished on its own.
+      waitForIdle: async (host) => {
+        host.branch.push(msg("a-other", "assistant"));
+      },
+    });
+    await h.turn();
+    assert.equal(h.state.aborted, 1);
+    assert.equal(h.state.compiles, 0);
+    assert.deepEqual(h.state.resumes, []);
+    assert.equal(h.state.log.at(-1)?.reason, "run_took_over");
+  });
+
+  it("mid-session --auto gives up when the aborted run does not settle in time", async () => {
+    const h = midSessionHarness({ waitForIdle: () => new Promise(() => {}), autoWaitIdleMs: 5 });
+    await h.turn();
+    assert.equal(h.state.compiles, 0);
+    assert.deepEqual(h.state.resumes, []);
+    assert.equal(h.state.log.at(-1)?.reason, "wait_idle_timeout");
+  });
+
+  it("never resumes an agent that finished on its own while the splice ran", async () => {
+    let host: ReturnType<typeof fakeSpliceHost> | undefined;
+    const h = midSessionHarness({
+      compile: async () => {
+        // The run ended normally before the switch: the fork is discarded.
+        const s = msg("a-done", "assistant") as unknown as { message: Record<string, unknown> };
+        s.message.stopReason = "stop";
+        host!.branch.push(s as unknown as SessionEntry);
+        return fakeResult();
+      },
+    });
+    host = h.host;
+    await h.turn();
+    assert.equal(h.state.compiles, 1);
+    assert.deepEqual(h.state.resumes, []);
+    assert.equal(h.state.log.at(-1)?.reason, "conversation_moved");
+  });
+
+  it("any auto-splice failure pauses splicing until context grows, logs it, and warns on the 2nd in a row", async () => {
+    const h = midSessionHarness({
+      compile: async () => {
+        throw new Error("git exploded");
+      },
+    });
+    await h.turn();
+    assert.equal(h.state.compiles, 1);
+    assert.deepEqual(h.state.resumes, ["Continue with the task."], "stopped mid-task -> resumed");
+    assert.deepEqual(
+      { outcome: h.state.log.at(-1)?.outcome, reason: h.state.log.at(-1)?.reason, error: h.state.log.at(-1)?.error },
+      { outcome: "failed", reason: "error", error: "git exploded" },
+    );
+    await h.turn(); // same tokens: suppressed, no abort, no compile
+    assert.equal(h.state.compiles, 1);
+    assert.equal(h.state.aborted, 1);
+    assert.ok(!h.host.notices.some((n) => n.includes("auto-splice failed")));
+    h.grow(defaultConfig().splice.suppressedBypassTokens);
+    await h.turn();
+    assert.equal(h.state.compiles, 2);
+    assert.equal(h.host.notices.filter((n) => n.includes("auto-splice failed 2x in a row (error)")).length, 1);
+  });
+
+  it("a successful auto splice is logged and resets the failure streak", async () => {
+    const h = midSessionHarness({});
+    await h.turn();
+    assert.equal(h.state.log.at(-1)?.outcome, "forked");
+    assert.deepEqual(h.state.resumes, []);
+  });
+});
+
+describe("worker fallback models", () => {
+  it("dedupes, drops blanks and the session model, keeps priority order", () => {
+    assert.deepEqual(
+      workerFallbackModels({ provider: "mistral-vibe", id: "glm" }, [
+        undefined,
+        { provider: "mistral-vibe", id: "glm" },
+        { provider: "a", id: "1" },
+        { provider: " ", id: "x" },
+        { provider: "a", id: "1" },
+        { provider: "commandcode", id: "deepseek/deepseek-v4.1-flash" },
+      ]),
+      [
+        { provider: "a", modelId: "1" },
+        { provider: "commandcode", modelId: "deepseek/deepseek-v4.1-flash" },
+      ],
+    );
   });
 });

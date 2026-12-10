@@ -176,6 +176,45 @@ export function lastMessageEntryId(branch: readonly SessionEntry[]): string | nu
   return null;
 }
 
+function lastAssistantStopReason(branch: readonly SessionEntry[]): string | undefined {
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    const e = branch[i]!;
+    if (e.type !== "message") continue;
+    const m = e.message as { role?: string; stopReason?: unknown };
+    if (m.role === "assistant") return typeof m.stopReason === "string" ? m.stopReason : undefined;
+    if (m.role === "user") return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * True when the branch ends mid-task: the last assistant turn was aborted or
+ * still owed a tool round. False once the agent finished on its own (`stop`)
+ * or a user turn came after it.
+ */
+export function endsMidTask(branch: readonly SessionEntry[]): boolean {
+  const reason = lastAssistantStopReason(branch);
+  return reason === "aborted" || reason === "toolUse";
+}
+
+/**
+ * True when another run took over after `beforeId` (the last message before
+ * an abort): a user turn, or an assistant turn that is not the aborted one.
+ * Unknown `beforeId` counts as taken over.
+ */
+export function runTookOver(branch: readonly SessionEntry[], beforeId: string | null): boolean {
+  if (!beforeId) return true;
+  const at = branch.findIndex((e) => e.id === beforeId);
+  if (at < 0) return true;
+  for (const e of branch.slice(at + 1)) {
+    if (e.type !== "message") continue;
+    const m = e.message as { role?: string; stopReason?: unknown };
+    if (m.role === "user") return true;
+    if (m.role === "assistant" && m.stopReason !== "aborted") return true;
+  }
+  return false;
+}
+
 export function hasUnresolvedToolCalls(branch: readonly SessionEntry[]): boolean {
   const calls = new Set<string>();
   const results = new Set<string>();

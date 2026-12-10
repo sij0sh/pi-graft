@@ -6,6 +6,8 @@ import {
   SEED_PRODUCER,
 } from "../src/schema.ts";
 import {
+  endsMidTask,
+  runTookOver,
   extractTailMessages,
   findLatestParentEntry,
   hasUnresolvedToolCalls,
@@ -199,5 +201,25 @@ describe("tail extraction skips the splice-seed synthetic prefix", () => {
     ];
     const tail = extractTailMessages(branch, 4);
     assert.deepEqual(tail.messages.map((m) => (m.content as Array<{ text: string }>)[0]!.text), ["real ask", "real reply"]);
+  });
+});
+
+describe("abort bookkeeping", () => {
+  const m = (id: string, role: string, stopReason?: string) =>
+    ({ type: "message", id, parentId: null, timestamp: "t", message: { role, content: [], ...(stopReason ? { stopReason } : {}) } }) as unknown as SessionEntry;
+  const custom = { type: "custom", id: "c", parentId: null, timestamp: "t", customType: "x", data: {} } as unknown as SessionEntry;
+
+  it("runTookOver: only the aborted turn (plus non-messages) after the abort point is ours", () => {
+    assert.equal(runTookOver([m("a", "assistant", "toolUse"), m("b", "assistant", "aborted"), custom], "a"), false);
+    assert.equal(runTookOver([m("a", "assistant"), m("b", "assistant", "aborted"), m("c", "assistant", "stop")], "a"), true);
+    assert.equal(runTookOver([m("a", "assistant"), m("u", "user")], "a"), true);
+    assert.equal(runTookOver([m("a", "assistant")], "missing"), true);
+  });
+
+  it("endsMidTask: aborted/toolUse yes; finished or user-last no", () => {
+    assert.equal(endsMidTask([m("a", "assistant", "aborted"), custom]), true);
+    assert.equal(endsMidTask([m("a", "assistant", "toolUse"), m("r", "toolResult")]), true);
+    assert.equal(endsMidTask([m("a", "assistant", "stop")]), false);
+    assert.equal(endsMidTask([m("a", "assistant", "aborted"), m("u", "user")]), false);
   });
 });

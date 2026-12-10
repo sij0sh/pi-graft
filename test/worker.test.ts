@@ -138,6 +138,53 @@ describe("worker: record mode", () => {
     await runWorkerJob(job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf }), deps({ n: 0 }));
     assert.equal(consumeWorkerFailure(s.file), undefined);
   });
+
+  it("falls back to a built-in model when the session provider is unresolvable, logging the switch", async () => {
+    const s = realSession();
+    const calls = { n: 0 };
+    const real = fakeResolve(calls)!;
+    const tried: string[] = [];
+    const j = job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf });
+    j.extract = {
+      ...j.extract,
+      provider: "ext-only",
+      modelId: "m",
+      fallbackModels: [
+        { provider: "gone", modelId: "x" },
+        { provider: "commandcode", modelId: "deepseek/deepseek-v4.1-flash" },
+      ],
+    };
+    await runWorkerJob(
+      j,
+      deps(calls, {
+        resolveModel: async (provider, id) => {
+          tried.push(`${provider}/${id}`);
+          return provider === "commandcode" ? real(provider, id) : undefined;
+        },
+      }),
+    );
+    assert.deepEqual(tried, ["ext-only/m", "gone/x", "commandcode/deepseek/deepseek-v4.1-flash"]);
+    assert.equal(readSidecar(s.file).length, 1);
+    assert.equal(consumeWorkerFailure(s.file), undefined);
+    const log = readFileSync(join(process.env.PI_CODING_AGENT_DIR!, "graft-jobs", "worker.log"), "utf8");
+    assert.match(log, /"status":"model_fallback"/);
+  });
+
+  it("logs model_not_found to worker.log without PI_GRAFT_DEBUG", async () => {
+    const s = realSession();
+    const before = process.env.PI_GRAFT_DEBUG;
+    delete process.env.PI_GRAFT_DEBUG;
+    try {
+      await runWorkerJob(
+        job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf }),
+        deps({ n: 0 }, { resolveModel: async () => undefined }),
+      );
+    } finally {
+      if (before !== undefined) process.env.PI_GRAFT_DEBUG = before;
+    }
+    const log = readFileSync(join(process.env.PI_CODING_AGENT_DIR!, "graft-jobs", "worker.log"), "utf8");
+    assert.match(log, /"status":"model_not_found","error":"model_not_found \(p\/m\)"/);
+  });
 });
 
 describe("worker: shutdown_splice mode", () => {

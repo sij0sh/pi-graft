@@ -9,9 +9,9 @@ import type { compileSplicedFork } from "./assemble.ts";
 import type { AutoTrigger, RecordOutcome, RecordReason } from "./commands.ts";
 import type { ModelPair, SpliceConfig } from "./config.ts";
 import { checkPreconditions, nextSuppressionFloor, passesAlignedShrinkage, type TriggerKind } from "./guards.ts";
-import { hasUnresolvedToolCalls, lastMessageEntryId, loadLineageEntries } from "./lineage.ts";
+import { endsMidTask, hasUnresolvedToolCalls, lastMessageEntryId, loadLineageEntries, runTookOver } from "./lineage.ts";
 import { isEmptyReduced, reduceGraftEntries } from "./schema.ts";
-import type { WorkerSpliceJob } from "./spawn.ts";
+import { appendJobLog, type WorkerSpliceJob } from "./spawn.ts";
 import {
   AUTO_DISPATCH_FALLBACK_NOTICE,
   canSwitchDirectly,
@@ -29,6 +29,16 @@ import {
 const NO_SHRINKAGE_NOTICE = "pi-graft: fork skipped (net shrinkage < 15%); continuing on current session";
 const RESUME_PROMPT = "Continue with the task.";
 const DISABLED_NOTICE = "pi-graft splice is disabled in pi-graft.json";
+/** Consecutive failed automatic splices before one warning. */
+export const AUTO_FAILURE_NOTIFY_AFTER = 2;
+/** Max wait for an aborted run to settle before the auto splice gives up. */
+export const AUTO_WAIT_IDLE_MS = 30_000;
+/** Automatic splice outcomes, one JSON line each, under `graft-jobs/`. */
+export const SPLICE_LOG = "splice.log";
+
+export function defaultSpliceLog(event: Record<string, unknown>): void {
+  appendJobLog(SPLICE_LOG, event);
+}
 /** In-process shutdown extraction budget (fallback when no detached worker). */
 export const SHUTDOWN_EXTRACT_CAP_MS = 3_000;
 
@@ -78,6 +88,9 @@ export interface SpliceState {
   shrinkageNotified: boolean;
   pendingAutoSplice: { trigger: AutoTrigger; messageId: string; at: number } | undefined;
   autoDispatchNotified: boolean;
+  /** Automatic splices that got past the gate and did not fork, in a row. */
+  consecutiveAutoFailures: number;
+  autoFailureNotified: boolean;
 }
 
 export interface SpliceEnv {
@@ -90,10 +103,64 @@ export interface SpliceEnv {
   switchFork: typeof switchToFork;
   getPiDefaults(pi: ExtensionAPI): ModelPair | undefined;
   now(): number;
+  /** Outcome sink for automatic splices (default: `graft-jobs/splice.log`). */
+  log?(event: Record<string, unknown>): void;
+  /** Bound on waiting for an aborted run to settle (default `AUTO_WAIT_IDLE_MS`). */
+  waitIdleMs?: number;
 }
 
 export function createSpliceRunner(env: SpliceEnv) {
   const { pi, state, getSpliceConfig, runRecord, notify, compile, switchFork, getPiDefaults, now } = env;
+  const log = (event: Record<string, unknown>): void => {
+    try {
+      (env.log ?? defaultSpliceLog)(event);
+    } catch {
+      // logging never breaks a splice
+    }
+  };
+  const sessionIdOf = (ctx: ExtensionContext): string | undefined => safe(() => ctx.sessionManager.getSessionId());
+
+  /**
+   * Logs an automatic splice outcome. Any failure past the gate pauses
+   * automatic splicing until the context grows `suppressedBypassTokens`, so a
+   * failure that repeats cannot abort the run every turn; the second failure
+   * in a row warns once.
+   */
+  const settleAuto = (
+    ctx: ExtensionContext,
+    trigger: TriggerKind,
+    ok: boolean,
+    reason: string,
+    currentTokens: number | null,
+    config: SpliceConfig,
+    extra: Record<string, unknown> = {},
+  ): boolean => {
+    log({ sessionId: sessionIdOf(ctx), trigger, outcome: ok ? "forked" : "failed", reason, tokens: currentTokens, ...extra });
+    if (ok) {
+      state.consecutiveAutoFailures = 0;
+      state.autoFailureNotified = false;
+      return true;
+    }
+    if (trigger === "shutdown" || reason === "stale_context") return false;
+    state.consecutiveAutoFailures += 1;
+    if (currentTokens !== null) {
+      state.suppressedUntilTokens = nextSuppressionFloor(currentTokens, config.suppressedBypassTokens);
+    }
+    // No-shrinkage has its own notice.
+    if (
+      reason !== "no_shrinkage" &&
+      state.consecutiveAutoFailures >= AUTO_FAILURE_NOTIFY_AFTER &&
+      !state.autoFailureNotified
+    ) {
+      state.autoFailureNotified = true;
+      notify(
+        ctx,
+        `pi-graft: auto-splice failed ${state.consecutiveAutoFailures}x in a row (${reason}); paused until context grows ${config.suppressedBypassTokens} tokens`,
+        "warning",
+      );
+    }
+    return false;
+  };
 
   /** Shared pre-compile gate: snapshot, config, preconditions. */
   const gate = async (ctx: ExtensionContext, trigger: TriggerKind, fromAutoSplice = false) => {
@@ -202,11 +269,14 @@ export function createSpliceRunner(env: SpliceEnv) {
     }
 
     const currentTokens = usage?.tokens ?? null;
+    // Outcome of an attempt past the gate: manual runs report via notify instead.
+    const done = (ok: boolean, reason: string, extra?: Record<string, unknown>): boolean =>
+      trigger === "manual" ? ok : settleAuto(ctx, trigger, ok, reason, currentTokens, config, extra);
     const paths = safe(() => {
       const file = ctx.sessionManager.getSessionFile?.();
       return { file, dir: file ? dirname(file) : (config.fallbackSessionDir ?? ctx.sessionManager.getSessionDir()) };
     });
-    if (!paths) return false;
+    if (!paths) return done(false, "no_session_paths");
 
     state.spliceInFlight = true;
     try {
@@ -214,7 +284,7 @@ export function createSpliceRunner(env: SpliceEnv) {
       await runRecord(ctx, trigger === "shutdown" ? "shutdown" : "splice", {
         ...(trigger === "shutdown" ? { budgetMs: SHUTDOWN_EXTRACT_CAP_MS } : {}),
       });
-      if (isContextStale(ctx)) return false;
+      if (isContextStale(ctx)) return done(false, "stale_context");
 
       // 2. compile from the branch as it stands now (with the fresh entry).
       const freshBranch = ctx.sessionManager.getBranch();
@@ -223,10 +293,10 @@ export function createSpliceRunner(env: SpliceEnv) {
           maxLineageDepth: config.maxLineageDepth,
         });
         const reduced = reduceGraftEntries(loaded.entries.map((e) => e.data));
-        if (loaded.entries.length === 0 || isEmptyReduced(reduced)) return false;
+        if (loaded.entries.length === 0 || isEmptyReduced(reduced)) return done(false, "empty_ledger");
       }
       const anchorMessageId = lastMessageEntryId(freshBranch);
-      if (!anchorMessageId) return false;
+      if (!anchorMessageId) return done(false, "no_anchor");
       const spliceModel = resolveSpliceModel(ctx, config, getPiDefaults(pi));
       const result = await compile({
         cwd: ctx.cwd,
@@ -264,22 +334,21 @@ export function createSpliceRunner(env: SpliceEnv) {
       if (trigger !== "manual" && currentTokens !== null) {
         if (!passesAlignedShrinkage(currentTokens, result.parentApproxTokens, result.approxTokens, config.shrinkageRatio)) {
           rmSync(result.fork, { force: true });
-          state.suppressedUntilTokens = nextSuppressionFloor(currentTokens, config.suppressedBypassTokens);
           if (!state.shrinkageNotified) {
             state.shrinkageNotified = true;
             notify(ctx, NO_SHRINKAGE_NOTICE, "warning");
           }
-          return false;
+          return done(false, "no_shrinkage", { parentApproxTokens: result.parentApproxTokens, approxTokens: result.approxTokens });
         }
       }
       // Shutdown: leave the fork on disk for the next `pi --continue`.
-      if (trigger === "shutdown") return true;
-      if (!switchCtx) return false;
+      if (trigger === "shutdown") return done(true, "fork_left");
+      if (!switchCtx) return done(false, "no_switch_context");
 
       // 3. switch, unless the conversation moved while compiling.
       if (isContextStale(ctx) || lastMessageEntryId(ctx.sessionManager.getBranch()) !== anchorMessageId) {
         rmSync(result.fork, { force: true });
-        return false;
+        return done(false, "conversation_moved");
       }
       const switched = await switchFork(switchCtx, result.fork, {
         ...(opts.resumeAfter ? { resumePrompt: RESUME_PROMPT } : {}),
@@ -287,19 +356,20 @@ export function createSpliceRunner(env: SpliceEnv) {
       if (!switched) {
         state.failedAtLeafId = initialLeafId;
         rmSync(result.fork, { force: true });
-        return false;
+        return done(false, "switch_failed");
       }
       const before = currentTokens !== null ? `${currentTokens}` : "?";
       const recovered = result.recoveredSlices?.length ? `, recovered ${result.recoveredSlices.length} prior slice(s)` : "";
       notify(ctx, `pi-splice: forked (${trigger}) ${before} -> ~${result.approxTokens} tok${recovered}`, "info");
-      return true;
+      return done(true, "forked", { approxTokens: result.approxTokens });
     } catch (error) {
       // Fail-closed: leave the current session untouched for native compaction.
       state.failedAtLeafId = initialLeafId;
+      const message = error instanceof Error ? error.message : String(error);
       if (trigger === "manual") {
-        notify(ctx, `pi-splice failed: ${error instanceof Error ? error.message : String(error)}`, "error");
+        notify(ctx, `pi-splice failed: ${message}`, "error");
       }
-      return false;
+      return done(false, "error", { error: message.slice(0, 500) });
     } finally {
       state.spliceInFlight = false;
     }
@@ -323,11 +393,18 @@ export function createSpliceRunner(env: SpliceEnv) {
       }
       let stopped = false;
       if (trigger === "mid_session") {
+        const skip = (reason: string): void =>
+          log({ sessionId: sessionIdOf(cmdCtx), trigger, outcome: "skipped", reason });
         try {
           if (!cmdCtx.isIdle()) {
+            const beforeAbort = lastMessageEntryId(cmdCtx.sessionManager.getBranch());
             cmdCtx.abort();
             stopped = true;
-            await cmdCtx.waitForIdle();
+            // Abort fires other extensions' run-end hooks, which may start a new
+            // run (e.g. a commit reminder): never wait out someone else's run.
+            if (!(await settlesWithin(cmdCtx, env.waitIdleMs ?? AUTO_WAIT_IDLE_MS))) return skip("wait_idle_timeout");
+            if (isContextStale(cmdCtx)) return;
+            if (runTookOver(cmdCtx.sessionManager.getBranch(), beforeAbort)) return skip("run_took_over");
           }
           if (isContextStale(cmdCtx) || hasUnresolvedToolCalls(cmdCtx.sessionManager.getBranch())) return;
         } catch {
@@ -335,7 +412,9 @@ export function createSpliceRunner(env: SpliceEnv) {
         }
       }
       const forked = await runSplice(cmdCtx, trigger, { cmdCtx, resumeAfter: stopped, fromAutoSplice: true });
-      if (!forked && stopped) {
+      // Resume only a run this splice actually stopped mid-task; never prod an
+      // agent that already finished on its own.
+      if (!forked && stopped && safe(() => endsMidTask(cmdCtx.sessionManager.getBranch()))) {
         try {
           if (!isContextStale(cmdCtx)) await pi.sendUserMessage(RESUME_PROMPT);
         } catch {
@@ -348,4 +427,17 @@ export function createSpliceRunner(env: SpliceEnv) {
   };
 
   return { runSplice, runAutoSplice, planShutdown };
+}
+
+/** `waitForIdle` bounded by `ms`; false on timeout (the run is still going). */
+async function settlesWithin(ctx: ExtensionCommandContext, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([ctx.waitForIdle().then(() => true as const), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }

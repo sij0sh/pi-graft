@@ -68,6 +68,10 @@ export interface GraftDependencies {
    * (a worker cannot use an in-memory completion).
    */
   spawnWorker?: ((job: WorkerJob) => number | undefined) | null;
+  /** Automatic splice outcome sink. Default: `graft-jobs/splice.log`. */
+  logSplice?: (event: Record<string, unknown>) => void;
+  /** Bound on waiting for an aborted run before a mid-session splice gives up. */
+  autoWaitIdleMs?: number;
 }
 
 /** Opt-in payload dumps for cache-parity debugging (`PI_GRAFT_DEBUG_DIR`). */
@@ -80,6 +84,23 @@ function debugDump(kind: string, payload: unknown): void {
   } catch {
     // debug only
   }
+}
+
+/** Distinct non-session model pairs, in priority order, for the worker's fallback. */
+export function workerFallbackModels(
+  session: { provider: string; id: string },
+  candidates: ReadonlyArray<ModelPair | undefined>,
+): Array<{ provider: string; modelId: string }> {
+  const seen = new Set([`${session.provider}/${session.id}`]);
+  const out: Array<{ provider: string; modelId: string }> = [];
+  for (const c of candidates) {
+    const provider = c?.provider?.trim();
+    const modelId = c?.id?.trim();
+    if (!provider || !modelId || seen.has(`${provider}/${modelId}`)) continue;
+    seen.add(`${provider}/${modelId}`);
+    out.push({ provider, modelId });
+  }
+  return out;
 }
 
 /** Floor of the 10-point usage band `percent` falls in. */
@@ -135,6 +156,8 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       shrinkageNotified: false,
       pendingAutoSplice: undefined,
       autoDispatchNotified: false,
+      consecutiveAutoFailures: 0,
+      autoFailureNotified: false,
     };
 
     /** Usage-derived thresholds: stale once the context shrinks (fork or compaction). */
@@ -160,6 +183,8 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       splice.newRoundsSinceFork = 0;
       splice.failedAtLeafId = undefined;
       splice.pendingAutoSplice = undefined;
+      splice.consecutiveAutoFailures = 0;
+      splice.autoFailureNotified = false;
     };
 
     const getConfig = (ctx: ExtensionContext): Promise<GraftConfig> => {
@@ -351,6 +376,8 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       switchFork,
       getPiDefaults,
       now,
+      ...(deps.logSplice ? { log: deps.logSplice } : {}),
+      ...(deps.autoWaitIdleMs !== undefined ? { waitIdleMs: deps.autoWaitIdleMs } : {}),
     });
 
     // ---------------------------------------------------------------- detached worker jobs
@@ -388,6 +415,11 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
         enabled: true,
         provider: ctx.model.provider,
         modelId: ctx.model.id,
+        fallbackModels: workerFallbackModels(ctx.model, [
+          config.splice.model,
+          safe(() => getPiDefaults(pi)),
+          { provider: config.splice.defaultProvider, id: config.splice.defaultModel },
+        ]),
         thinkingLevel: ctx.thinkingLevel ?? safe(() => pi.getThinkingLevel()),
         thinkingBudgets: settings?.thinkingBudgets,
         maxTokens: config.extract.maxTokens,

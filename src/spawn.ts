@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, getPackageDir } from "@earendil-works/pi-coding-agent";
@@ -19,6 +19,12 @@ export interface WorkerExtractJob {
   enabled: boolean;
   provider?: string;
   modelId?: string;
+  /**
+   * Built-in models to try, in order, when the worker cannot resolve the
+   * session model (e.g. a provider registered by another extension, which a
+   * zero-extension worker never loads). Cold: no shared KV prefix.
+   */
+  fallbackModels?: Array<{ provider: string; modelId: string }>;
   thinkingLevel?: string;
   thinkingBudgets?: Record<string, unknown>;
   maxTokens: number;
@@ -65,6 +71,19 @@ export interface WorkerJob {
 
 export function jobsDir(): string {
   return join(getAgentDir(), "graft-jobs");
+}
+
+/** Best-effort JSONL line under `graft-jobs/` (0600). Never throws. */
+export function appendJobLog(fileName: string, event: Record<string, unknown>): void {
+  try {
+    const dir = jobsDir();
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    appendFileSync(join(dir, fileName), `${JSON.stringify({ ts: new Date().toISOString(), pid: process.pid, ...event })}\n`, {
+      mode: 0o600,
+    });
+  } catch {
+    // best-effort
+  }
 }
 
 export function locksDir(): string {
