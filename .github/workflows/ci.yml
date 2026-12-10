@@ -16,10 +16,10 @@ jobs:
         with:
           fetch-depth: 0
       # `retcon` is a private git dependency; authenticate with a read-only
-      # deploy key stored as the GITHUB_SSH_KEY repository secret.
+      # deploy key stored as the RETCON_DEPLOY_KEY repository secret.
       - uses: webfactory/ssh-agent@v0.9.0
         with:
-          ssh-private-key: ${{ secrets.GITHUB_SSH_KEY }}
+          ssh-private-key: ${{ secrets.RETCON_DEPLOY_KEY }}
       - name: Trust github.com host key
         run: |
           mkdir -p ~/.ssh
