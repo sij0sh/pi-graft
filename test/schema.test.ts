@@ -193,9 +193,9 @@ describe("uniform paths + selectForFork reactivation", () => {
     assert.ok(reactivated.decisions.some((d) => d.id === "D-old"));
     assert.ok(reactivated.pitfalls.some((p) => p.statement === "Old pitfall"));
     const cold = selectForFork(lineage, ["unrelated/file.ts"]);
-    // v2: decisions are never path-scoped (only pitfalls are).
+    // v2: nothing is path-filtered; working paths only order/reactivate.
     assert.ok(cold.decisions.some((d) => d.id === "D-old"));
-    assert.ok(!cold.pitfalls.some((p) => p.statement === "Old pitfall"));
+    assert.ok(cold.pitfalls.some((p) => p.statement === "Old pitfall"));
   });
 });
 

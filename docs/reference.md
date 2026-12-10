@@ -135,7 +135,8 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
   when the ledger is empty, legacy (v1-upgraded), or stale
   (`> compactMaxUncoveredRounds` uncovered rounds); `"off"`. Summary failure:
   brief goes out without it; empty ledger + no summary: no fork. Env
-  `PI_GRAFT_NATIVE_SUMMARY` overrides (bench arms).
+  `PI_GRAFT_NATIVE_SUMMARY` overrides (bench arms). Prompt asks for 80% of
+  `nativeSummaryMaxTokens` (headroom); clip at 100%.
   Summary decision labels (`- **D4** (new): `, `### D4: `, `D4.`, en dash) stripped: ledger alone owns D# ids. Fork brief "Settled decisions" also lists retired ids as one-liners (`D1 (superseded by D4): …`).
 - `extract.workerBuilder`: detached record worker runs the builder agent
   (falls back to the one-shot JSON extraction on failure).
@@ -203,8 +204,8 @@ One reduced checkpoint, two consumers: fork Turn 1 and the
   to its toolResult entry), else the item is dropped; `verified` needs a
   toolResult ref, else `unverified`. Decision ids stable across the lineage
   (a reused id for a new statement gets a fresh id).
-- Fork selection path-filters **pitfalls only**; decisions, invariants, dead
-  ends, critical context, verification, modified files always kept (count caps).
+- Fork selection path-filters nothing: all items kept (count caps). Pitfalls
+  touching working paths win the cap over off-scope ones.
 - v1 entries read and upgraded in memory; nothing rewrites session files.
 
 ## Detached worker

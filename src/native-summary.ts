@@ -30,7 +30,7 @@ export interface NativeSummaryResult {
 export type NativeSummarizer = (req: NativeSummaryRequest) => Promise<NativeSummaryResult>;
 
 const FOCUS = (maxTokens: number): string =>
-  `Keep the whole summary under ~${maxTokens} tokens. Preserve the opening brief, goals, constraints, and all specifics: ` +
+  `Keep the whole summary under ~${Math.floor(maxTokens * 0.8)} tokens. Preserve the opening brief, goals, constraints, and all specifics: ` +
   `causes of bugs/incidents (ids, counts), rationale and numeric thresholds behind decisions, decisions about files not ` +
   `currently being edited, every file the session changed, and every test/verification command with its result (e.g. "npm test → 62/62"). ` +
   `Do not number or label decisions (no D1/D2 ids); state each decision with its rationale.`;

@@ -1226,10 +1226,12 @@ export function reduceGraftEntries(entries: readonly AnyGraftEntry[]): ReducedGr
 }
 
 /**
- * Fork view. Only pitfalls are path-scoped (`workingPaths`); decisions
- * (active, plus retired ones so every issued id stays visible), invariants, dead ends, critical context, verification and
- * modified files are always kept (count caps, newest first) so decisions
- * about files not currently in play survive the fork.
+ * Fork view. Nothing is path-filtered: decisions (active, plus retired ones
+ * so every issued id stays visible), pitfalls, invariants, dead ends, critical
+ * context, verification and modified files are always kept (count caps, newest
+ * first) so facts about files not currently in play survive the fork.
+ * `workingPaths` only orders pitfalls (in-scope win the cap) and drives
+ * reactivation.
  *
  * Path-anchored reactivation: walk full S1..Sn lineage and recover items
  * evicted by MAX_* caps whenever `workingPaths` touches one of their paths.
@@ -1286,15 +1288,18 @@ export function selectForFork(lineageIn: readonly AnyGraftEntry[], workingPaths:
       reactivated.dead_ends.unshift(x);
     }
   }
-  // Pitfalls only: keep items touching working paths (plus reactivated
-  // ones, which overlap by construction); empty-path items fail open.
-  const scoped = <T extends { paths: readonly string[] }>(items: readonly T[]): T[] =>
-    items.filter((i) => i.paths.length === 0 || overlaps(i.paths));
+  // Pitfalls: all kept; off-scope ride first so the tail cap drops them
+  // before in-scope (empty paths count as in scope) or reactivated ones.
+  const inScope = (p: LedgerPitfall): boolean => p.paths.length === 0 || overlaps(p.paths);
   return {
     ...reduced,
     // Tail-kept caps (`slice(-N)`): reactivated items go last so they survive.
     decisions: [...retiredDecisions, ...activeDecisions, ...reactivated.decisions].slice(-MAX_DECISIONS),
-    pitfalls: [...scoped(reduced.pitfalls), ...reactivated.pitfalls].slice(-MAX_PITFALLS),
+    pitfalls: [
+      ...reduced.pitfalls.filter((p) => !inScope(p)),
+      ...reduced.pitfalls.filter(inScope),
+      ...reactivated.pitfalls,
+    ].slice(-MAX_PITFALLS),
     invariants: [...reduced.invariants, ...reactivated.invariants].slice(0, MAX_INVARIANTS),
     dead_ends: [...reduced.dead_ends, ...reactivated.dead_ends].slice(-MAX_DEAD_ENDS),
   };

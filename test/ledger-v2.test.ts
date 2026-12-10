@@ -23,6 +23,7 @@ import {
   isGraftEntry,
   looksTruncatedJson,
   MAX_DECISIONS,
+  MAX_PITFALLS,
   mergeGraftFields,
   parseGraftDeltaOutput,
   reduceGraftEntries,
@@ -214,7 +215,7 @@ describe("merge (v2)", () => {
     assert.equal(b.continuation.goal, "g");
   });
 
-  it("selectForFork path-filters pitfalls only", () => {
+  it("selectForFork path-filters nothing (off-scope pitfalls kept)", () => {
     const lineage = [
       v2({
         decisions: [{ id: "D3", statement: "treat b1c4698 as durable", status: "active", paths: ["src/other.ts"] }],
@@ -229,7 +230,15 @@ describe("merge (v2)", () => {
     assert.equal(view.invariants.length, 1);
     assert.equal(view.dead_ends.length, 1);
     assert.equal(view.critical_context.length, 1);
-    assert.equal(view.pitfalls.length, 0);
+    assert.equal(view.pitfalls.length, 1);
+  });
+
+  it("selectForFork: in-scope pitfalls win the cap over off-scope", () => {
+    const off = Array.from({ length: MAX_PITFALLS }, (_, i) => ({ statement: `off ${i}`, paths: ["src/other.ts"] }));
+    const lineage = [v2({ pitfalls: [{ statement: "20% shutdown threshold", paths: ["src/current.ts"] }, ...off] })];
+    const view = selectForFork(lineage, ["src/current.ts"]);
+    assert.equal(view.pitfalls.length, MAX_PITFALLS);
+    assert.ok(view.pitfalls.some((p) => p.statement === "20% shutdown threshold"));
   });
 
   it("selectForFork keeps retired ids (rendered as one-liners), active win the cap", () => {
