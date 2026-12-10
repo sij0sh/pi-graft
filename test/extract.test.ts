@@ -260,6 +260,11 @@ describe("wire snapshot reconciliation", () => {
     assert.match(buildExtractionPrompt(undefined, { rounds: 0 }), /first checkpoint/);
     assert.match(buildExtractionPrompt(DELTA as never, { rounds: 3 }), /last 3 assistant round/);
   });
+  it("prompt asks pitfalls for trigger → consequence, not bare facts", () => {
+    const prompt = buildExtractionPrompt(undefined, { rounds: 0 });
+    assert.match(prompt, /trigger → consequence/);
+    assert.match(prompt, /name the action it constrains and the consequence of crossing it/);
+  });
 
   it("retired decisions ride as ids only in PREVIOUS STATE", () => {
     const prev = {

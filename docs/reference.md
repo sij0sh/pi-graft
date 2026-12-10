@@ -200,6 +200,8 @@ One reduced checkpoint, two consumers: fork Turn 1 and the
 - Section order: goal/approach/next → earlier context (native summary) →
   critical context → decisions (why) → dead ends → verification → modified
   files → open issues → invariants → pitfalls.
+- Pitfalls recorded as trigger → consequence (action constrained + effect of
+  crossing a threshold); bare facts rejected by prompt.
 - Code rules: refs must name a known entry (entry id, or tool call id mapped
   to its toolResult entry), else the item is dropped; `verified` needs a
   toolResult ref, else `unverified`. Decision ids stable across the lineage

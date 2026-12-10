@@ -396,7 +396,7 @@ Read the session with the read tools (raw entries, oldest session first), then c
 ${CHECKPOINT_SHAPE}
 
 ${checkpointRules("the [ref=...] ids shown in read_turns / read_turn_range / search results (tool call ids also work)")}
-9. Before submitting, read every required turn. Batch reads with read_turns (passing all remaining required turn numbers at once) so you finish in as few rounds as possible. Never re-read a turn you already inspected or that was elided. Turns marked "synthetic" are a prior fork's generated brief: prefer original entries when available.`;
+11. Before submitting, read every required turn. Batch reads with read_turns (passing all remaining required turn numbers at once) so you finish in as few rounds as possible. Never re-read a turn you already inspected or that was elided. Turns marked "synthetic" are a prior fork's generated brief: prefer original entries when available.`;
 
 export interface BuilderInput {
   cwd: string;
