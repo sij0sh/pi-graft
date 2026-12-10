@@ -6,7 +6,7 @@
 
 - **Runtime:** Node `22.19.0` (pinned in [mise.toml](../mise.toml)). No Python: the `remember` Fact-Plugin is [src/remember-plugin.ts](../src/remember-plugin.ts).
 - **`retcon` dependency:** pinned to a git tag in [package.json](../package.json) (`"retcon": "git+ssh://git@github.com/sij0sh/retcon.git#vX.Y.Z"`). `retcon` ships only built `dist/` (gitignored), so npm runs its `prepare` script (`tsc -p tsconfig.build.json`) at install time; no prebuilt artifact is needed. Bump the tag when retcon bumps. Switch to a published `retcon` semver range once the name is available on npm.
-- **Credentials:** `NPM_TOKEN` (npm publish), `GITHUB_SSH_KEY` (git push/tags), and `~/.pi/agent/auth.json` via `/login` (live Pi verification).
+- **Credentials:** `NPM_TOKEN` (npm publish), `GITHUB_SSH_KEY` (git push/tags; also the CI repository secret that lets Actions install the private `retcon` git dependency), and `~/.pi/agent/auth.json` via `/login` (live Pi verification).
 
 ## Pre-Publish Verification
 
