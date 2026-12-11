@@ -8,6 +8,8 @@ export const DEFAULT_MAX_TOKENS = 6_144;
 export interface ModelPair {
   provider: string;
   id: string;
+  /** Pi api id (e.g. "openai-responses"); retcon infers it from the tail when absent. */
+  api?: string;
 }
 
 /**
@@ -168,7 +170,12 @@ function parseModelPair(value: unknown, label: string): ModelPair | undefined {
   const id = typeof rec.id === "string" ? rec.id.trim() : "";
   if (!provider && !id) return undefined;
   if (!provider || !id) throw new Error(`${label} must specify both provider and id`);
-  return { provider, id };
+  let api: string | undefined;
+  if (rec.api !== undefined) {
+    if (typeof rec.api !== "string" || !rec.api.trim()) throw new Error(`${label}.api must be a non-empty string`);
+    api = rec.api.trim();
+  }
+  return { provider, id, ...(api ? { api } : {}) };
 }
 
 function parseBool(value: unknown, label: string): boolean {

@@ -145,7 +145,12 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
   extraction first (not on overflow). Overflow uses the latest entry; none →
   native. `"native"` leaves Pi's summarizer alone.
 - Splice (fork target) model: `splice.model` > session model (`/model`) > Pi
-  `defaultProvider`/`defaultModel` > builtin.
+  `defaultProvider`/`defaultModel` > builtin. The fork target's Pi `api` id
+  travels with whichever branch wins (session model: `ctx.model.api`;
+  `splice.model`: its optional `api` field) and is passed to retcon; when no
+  branch names one, retcon infers it from the spliced tail. This matters for
+  signed APIs (e.g. `meta/muse-ember-1.1` on `openai-responses`), where a
+  guessed plaintext dialect would poison replayed thinking signatures.
 - Env: `PI_GRAFT_EXTRACT_ENABLED`, `PI_GRAFT_SPLICE_ENABLED`.
 - Auth: Pi's own (`auth.json` / `/login`).
 

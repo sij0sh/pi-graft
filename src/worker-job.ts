@@ -372,6 +372,7 @@ export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promi
       sessionFile: job.sessionFile,
       sessionDir: job.sessionDir,
       branch,
+      api: sp.api,
       provider: sp.provider,
       model: sp.model,
       thinking: sp.thinking,

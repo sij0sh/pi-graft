@@ -247,6 +247,73 @@ describe("splice model resolution", () => {
     );
   });
 
+  it("session model api travels with the session model", () => {
+    assert.deepEqual(
+      resolveSpliceModel(ctxWith({ api: "openai-responses", provider: "meta", id: "muse-ember-1.1" }), base, {
+        provider: "P",
+        id: "p",
+      }),
+      { api: "openai-responses", provider: "meta", model: "muse-ember-1.1" },
+    );
+  });
+
+  it("config splice.model does not inherit the session model's api (different model)", () => {
+    const resolved = resolveSpliceModel(
+      ctxWith({ api: "openai-responses", provider: "meta", id: "muse-ember-1.1" }),
+      { ...base, model: { provider: "A", id: "a" } },
+      undefined,
+    );
+    assert.deepEqual(resolved, { provider: "A", model: "a" });
+    assert.equal(resolved.api, undefined);
+  });
+
+  it("config splice.model.api and Pi-defaults api propagate on their own branches", () => {
+    assert.deepEqual(
+      resolveSpliceModel(
+        ctxWith(undefined),
+        { ...base, model: { provider: "meta", id: "muse-ember-1.1", api: "openai-responses" } },
+        undefined,
+      ),
+      { api: "openai-responses", provider: "meta", model: "muse-ember-1.1" },
+    );
+    assert.deepEqual(
+      resolveSpliceModel(ctxWith(undefined), base, { provider: "P", id: "p", api: "anthropic-messages" }),
+      { api: "anthropic-messages", provider: "P", model: "p" },
+    );
+  });
+
+  it("manual splice passes the session model api to compile", async () => {
+    const host = fakeSpliceHost();
+    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
+    (host.cmdCtx as unknown as { model: unknown }).model = {
+      api: "openai-responses",
+      provider: "meta",
+      id: "muse-ember-1.1",
+    };
+    let seen: { api?: string; provider: string; model: string } | undefined;
+    const ext = createSpliceExtension({
+      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1 }),
+      getPiDefaults: () => ({ provider: "P", id: "p" }),
+      compile: (async (input: { api?: string; provider: string; model: string }) => {
+        seen = { api: input.api, provider: input.provider, model: input.model };
+        return {
+          fork: "/tmp/pi-graft-fork.jsonl",
+          approxTokens: 10,
+          messageCount: 1,
+          files: [],
+          gitRepo: false,
+          tailAppended: 1,
+          thinkingStripped: true,
+          tailGuard: { engaged: false, droppedToEmpty: false },
+        };
+      }) as never,
+      switchToFork: (async () => true) as never,
+    } as never);
+    ext(host.pi);
+    await host.commands.get("splice")!("", host.cmdCtx);
+    assert.deepEqual(seen, { api: "openai-responses", provider: "meta", model: "muse-ember-1.1" });
+  });
+
   it("manual splice passes file model to compile ahead of injected Pi defaults", async () => {
     const host = fakeSpliceHost();
     host.branch.push(msg("u1", "user"), msg("a1", "assistant"));

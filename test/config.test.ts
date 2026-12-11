@@ -27,6 +27,20 @@ describe("splice.model config", () => {
     assert.deepEqual(config.splice.model, { provider: "A", id: "a" });
   });
 
+  it("splice.model api is parsed when present", async () => {
+    const config = await loadConfig(
+      trustedProject({ splice: { model: { provider: "meta", id: "muse-ember-1.1", api: "openai-responses" } } }),
+    );
+    assert.deepEqual(config.splice.model, { provider: "meta", id: "muse-ember-1.1", api: "openai-responses" });
+  });
+
+  it("non-string splice.model api throws", async () => {
+    await assert.rejects(
+      loadConfig(trustedProject({ splice: { model: { provider: "A", id: "a", api: 42 } } })),
+      /splice\.model\.api must be a non-empty string/,
+    );
+  });
+
   it("empty model object means unset", async () => {
     const config = await loadConfig(trustedProject({ splice: { model: {} } }));
     assert.equal(config.splice.model, undefined);

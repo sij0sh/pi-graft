@@ -47,6 +47,8 @@ export interface WorkerExtractJob {
 }
 
 export interface WorkerSpliceJob {
+  /** Pi api id for provider/model; absent in pre-upgrade job files (retcon then infers it from the tail). */
+  api?: string;
   provider: string;
   model: string;
   thinking: string;

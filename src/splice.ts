@@ -54,23 +54,41 @@ export function defaultGetPiDefaults(pi: ExtensionAPI): ModelPair | undefined {
   return provider && id ? { provider, id } : undefined;
 }
 
+export interface ResolvedSpliceModel {
+  /** Pi api id (e.g. "openai-responses"); absent when no source names one — retcon infers it from the tail. */
+  api?: string;
+  provider: string;
+  model: string;
+}
+
+const nonEmpty = (v: string | undefined): string | undefined => {
+  const t = typeof v === "string" ? v.trim() : "";
+  return t || undefined;
+};
+
 /**
  * Fork-compaction (retcon target) model, highest wins: `splice.model` >
  * session `ctx.model` > Pi settings defaults > builtin default.
+ * `api` only ever travels with the model it belongs to: `ctx.model.api`
+ * is kept solely on the session-model branch, never leaked onto a
+ * config-pinned (or default) provider/model pair.
  */
 export function resolveSpliceModel(
   ctx: Pick<ExtensionContext, "model">,
   config: Pick<SpliceConfig, "model" | "defaultProvider" | "defaultModel">,
   piDefaults: ModelPair | undefined,
-): { provider: string; model: string } {
+): ResolvedSpliceModel {
   if (config.model?.provider && config.model.id) {
-    return { provider: config.model.provider, model: config.model.id };
+    const api = nonEmpty(config.model.api);
+    return { provider: config.model.provider, model: config.model.id, ...(api ? { api } : {}) };
   }
   if (ctx.model?.provider && ctx.model.id) {
-    return { provider: ctx.model.provider, model: ctx.model.id };
+    const api = nonEmpty(ctx.model.api);
+    return { provider: ctx.model.provider, model: ctx.model.id, ...(api ? { api } : {}) };
   }
   if (piDefaults?.provider && piDefaults.id) {
-    return { provider: piDefaults.provider, model: piDefaults.id };
+    const api = nonEmpty(piDefaults.api);
+    return { provider: piDefaults.provider, model: piDefaults.id, ...(api ? { api } : {}) };
   }
   return { provider: config.defaultProvider, model: config.defaultModel };
 }
@@ -246,6 +264,7 @@ export function createSpliceRunner(env: SpliceEnv) {
             },
           }
         : {}),
+      api: spliceModel.api,
       provider: spliceModel.provider,
       model: spliceModel.model,
       thinking: ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "low",
@@ -335,6 +354,7 @@ export function createSpliceRunner(env: SpliceEnv) {
         sessionFile: paths.file,
         sessionDir: paths.dir,
         branch: freshBranch.slice(),
+        api: spliceModel.api,
         provider: spliceModel.provider,
         model: spliceModel.model,
         thinking: ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "low",

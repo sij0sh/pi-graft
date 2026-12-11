@@ -8,6 +8,7 @@ import {
   type CuratedCheckpoint,
   compileSession,
   gitState,
+  inferApiFor,
   type Msg,
   prepareTail,
   type ThinkingLevel as RetconThinking,
@@ -44,6 +45,8 @@ export interface SpliceBuildInput {
   sessionFile: string | undefined;
   sessionDir: string;
   branch: SessionEntry[];
+  /** Pi api id for provider/model (e.g. "openai-responses"); inferred from the tail when omitted. */
+  api?: string;
   provider: string;
   model: string;
   /** Pi thinking level; mapped onto retcon's narrower scale. */
@@ -353,7 +356,13 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
   const keyPaths = reduced.key_files.map((k) => resolveOrientPath(input.cwd, k.path, aliases) ?? k.path);
   const workingPaths = new Set<string>([...dirtyPaths, ...extractedTail.touchedPaths, ...keyPaths]);
   const forked = selectForFork(lineage, [...workingPaths]);
-  const dialect = resolveDialect({ provider: input.provider, model: input.model, thinking });
+  // Explicit api wins; else infer from the tail so the local dialect decision
+  // (native-summary prep, thinkingStripped) and retcon's cannot drift apart.
+  const effectiveApi =
+    typeof input.api === "string" && input.api.trim()
+      ? input.api.trim()
+      : inferApiFor(tailMessages, input.provider, input.model);
+  const dialect = resolveDialect({ api: effectiveApi, provider: input.provider, model: input.model, thinking });
 
   // Step 1: Pi native summary (always by default, or fallback when empty/legacy/stale).
   let earlierContext: string | undefined;
@@ -515,10 +524,13 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
       parentSession: input.sessionFile,
       target: {
         harness: "pi",
+        // No forced dialect: retcon resolves from { api, provider, model, thinking }
+        // (and fails closed on a signed api under plaintext_inject), so the two
+        // layers cannot lock in a stale name/heuristic.
+        api: effectiveApi,
         provider: input.provider,
         model: input.model,
         thinking,
-        dialect: dialect.name,
       },
     });
     if (!compiled.fork) throw new Error("retcon did not emit a fork file");

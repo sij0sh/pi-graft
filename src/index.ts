@@ -688,4 +688,4 @@ export {
 } from "./schema.ts";
 export { absorbSidecar, readSidecar, sidecarPathFor } from "./sidecar.ts";
 export type { WorkerJob } from "./spawn.ts";
-export { resolveSpliceModel, SHUTDOWN_EXTRACT_CAP_MS } from "./splice.ts";
+export { type ResolvedSpliceModel, resolveSpliceModel, SHUTDOWN_EXTRACT_CAP_MS } from "./splice.ts";
