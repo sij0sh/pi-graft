@@ -6,3 +6,4 @@ __pycache__/
 !.env.example
 evals/results/
 AGENTS.md
+.agents/artifacts/
