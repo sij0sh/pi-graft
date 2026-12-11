@@ -1,6 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "entry": ["src/worker.ts", "src/remember-plugin.ts", "test/*.test.ts"],
+  "entry": ["src/index.ts", "src/worker.ts", "src/remember-plugin.ts", "test/*.test.ts"],
   "project": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.mjs", "evals/**/*.mjs"],
   "ignoreExportsUsedInFile": true
 }

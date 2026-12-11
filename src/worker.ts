@@ -1,5 +1,5 @@
 /**
- * Detached worker entrypoint: `node --experimental-strip-types worker.ts <job.json>`.
+ * Detached worker entrypoint: `node worker.ts <job.json>` (dev) or `node worker.js` (dist).
  *
  * Only `node:` imports here: the job file is read and unlinked first (it
  * holds the unredacted transcript), then a resolve hook maps Pi peer deps

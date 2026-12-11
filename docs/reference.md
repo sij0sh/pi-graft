@@ -31,8 +31,9 @@ compactions/forks across the `parentSession` lineage). The next fork then:
 Requires Node `>=22.19` and Pi coding agent `^1.7.0`.
 
 ```bash
-npm install pi-graft
-# retcon is pinned to a git tag and builds its dist/ via npm prepare (see docs/deployment.md for publishing)
+pi install npm:pi-graft
+# installs pi-graft (prebuilt dist/) plus @retcon/core from npm; no build step.
+# Local checkout: run `npm run build` once, then point Pi at the checkout.
 ```
 
 ```json
@@ -54,11 +55,13 @@ supersession and the human-authority lock match the extension exactly.
 Register via any one of:
 
 ```bash
-export REMEMBER_PLUGINS='[{"name":"pi-graft","custom_types":["pi-graft.v2","pi-graft.v1"],"command":["node","--experimental-strip-types","--no-warnings","/abs/path/to/pi-graft/src/remember-plugin.ts"],"tables":["graft_deltas","graft_items"]}]'
+export REMEMBER_PLUGINS='[{"name":"pi-graft","custom_types":["pi-graft.v2","pi-graft.v1"],"command":["pi-graft-remember-plugin"],"tables":["graft_deltas","graft_items"]}]'
+# (or ["node", "/abs/path/to/node_modules/pi-graft/dist/remember-plugin.js"] when the bin shim is not on PATH;
+#  from a checkout without a build: ["node", "--experimental-strip-types", "--no-warnings", "/abs/path/to/pi-graft/src/remember-plugin.ts"])
 ```
 
 ```bash
-remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v2","pi-graft.v1"],"command":["node","--experimental-strip-types","--no-warnings","/abs/path/to/pi-graft/src/remember-plugin.ts"]}' query "SELECT * FROM graft_items LIMIT 5"
+remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v2","pi-graft.v1"],"command":["pi-graft-remember-plugin"]}' query "SELECT * FROM graft_items LIMIT 5"
 ```
 
 ```json
@@ -67,14 +70,14 @@ remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v2","pi-graft.v1
     {
       "name": "pi-graft",
       "custom_types": ["pi-graft.v2", "pi-graft.v1"],
-      "command": ["node", "--experimental-strip-types", "--no-warnings", "/abs/path/to/pi-graft/src/remember-plugin.ts"]
+      "command": ["pi-graft-remember-plugin"]
     }
   ]
 }
 ```
 
 `schemas/pi-graft-entry.v2.json` is the wire SSOT (v1 read and upgraded in memory); extension and plugin share `src/schema.ts`.
-Node refuses type-stripping under `node_modules/`: point `command` at a checkout, not an npm install path.
+Node refuses type-stripping under `node_modules/`, so npm installs run the compiled `dist/remember-plugin.js` (via the `pi-graft-remember-plugin` bin shim, plain Node, no strip-types flags); `--experimental-strip-types .../src/remember-plugin.ts` works only from a checkout.
 
 > **XDG note:** `remember` today reads plugins from `$REMEMBER_PLUGINS`,
 > `--plugin`, and `settings.json` inside the skill repo. Until the 8-line

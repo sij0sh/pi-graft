@@ -1,12 +1,13 @@
+#!/usr/bin/env node
 /**
  * Stateless `remember` Fact-Plugin for `pi-graft.v2` (v1 and legacy `pi-reel.v1`
- * upgraded on read) custom entries: `node --experimental-strip-types remember-plugin.ts`, JSON
+ * upgraded on read) custom entries: `pi-graft-remember-plugin` (or `node dist/remember-plugin.js`), JSON
  * request on stdin, JSON result on stdout. Folds entries with the extension's
  * own `mergeGraftFields` (supersession, human-authority lock, caps), so the
  * mirror can never drift from `src/schema.ts`. `remember` stays blind to the
  * wire format; this file is the only adapter.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -309,4 +310,14 @@ function main(): number {
   return 0;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main();
+// realpath: npm `bin` shims may invoke this file through a symlink.
+const invokedAsScript =
+  process.argv[1] &&
+  (() => {
+    try {
+      return realpathSync(resolve(process.argv[1]!)) === realpathSync(fileURLToPath(import.meta.url));
+    } catch {
+      return resolve(process.argv[1]!) === fileURLToPath(import.meta.url);
+    }
+  })();
+if (invokedAsScript) process.exitCode = main();

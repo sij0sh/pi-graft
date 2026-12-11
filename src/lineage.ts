@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import type { CustomEntry, SessionEntry, SessionHeader } from "@earendil-works/pi-coding-agent";
-import { type Msg, tailRounds } from "retcon";
+import { type Msg, tailRounds } from "@retcon/core";
 import {
   activeBranch,
   loadPiLineage,

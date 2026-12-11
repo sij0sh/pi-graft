@@ -17,3 +17,21 @@
 
 - Easier: Zero build artifacts to keep in sync; edits to `src/` are immediately live in tests and Pi runs.
 - Harder: Source files must remain valid under Node's `--experimental-strip-types` restrictions (explicit `.ts` extensions, `import type` / `verbatimModuleSyntax`), and runtime consumers require Node `>=22.19`.
+
+## Amendment (2026-12-11): published tarballs ship compiled `dist/`
+
+Node refuses `--experimental-strip-types` for files under `node_modules/`
+(`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`), which broke the two
+subprocess entrypoints (`src/worker.ts` via `src/spawn.ts`, and
+`src/remember-plugin.ts` under `remember`) for `pi install npm:pi-graft`
+users. Pi's own loader handles `src/*.ts` fine, but those subprocesses are
+launched by plain Node.
+
+- Dev/tests: unchanged — direct TS (`tsc --noEmit`, strip-types test runs).
+- Published tarball: `prepack` emits `dist/` (`tsconfig.build.json`,
+  `rewriteRelativeImportExtensions`); `pi.extensions`/`exports` point at
+  `dist/index.js`, `bin` exposes `pi-graft-remember-plugin`, and
+  `src/spawn.ts` detects compiled mode (`import.meta.url` ends `.js`) to
+  run `worker.js` with no strip-types flags.
+- Local checkout loads require one `npm run build` first (or use a built
+  `dist/` left by `npm run check`).

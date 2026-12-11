@@ -383,18 +383,17 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
       dependencies?: Record<string, string>;
     };
     assert.equal(pkg.name, "pi-graft");
-    assert.deepEqual(pkg.pi?.extensions, ["./src/index.ts"]);
-    assert.equal(pkg.exports?.["."], "./src/index.ts");
-    assert.deepEqual(Object.keys(pkg.exports ?? {}).sort(), [".", "./schema"]);
+    assert.deepEqual(pkg.pi?.extensions, ["./dist/index.js"]);
+    assert.equal(pkg.exports?.["."], "./dist/index.js");
+    assert.deepEqual(Object.keys(pkg.exports ?? {}).sort(), [".", "./remember-plugin", "./schema"]);
     assert.ok(pkg.exports?.["./schema"]?.endsWith(".json"));
-    // retcon must be a distributable spec: either a published semver range or a
-    // git URL pinned to a ref (npm runs retcon's `prepare` build on install).
-    const dep = pkg.dependencies?.retcon ?? "";
-    assert.equal(dep.startsWith("file:"), false, "retcon must not be a local file dep");
-    assert.ok(
-      /^[\^~]?\d+\.\d+\.\d+/.test(dep) || /^git\+(ssh|https):\/\/.+#.+$/.test(dep),
-      `retcon dep must be semver or a pinned git URL, got ${dep}`,
-    );
+    assert.equal(pkg.exports?.["./remember-plugin"], "./dist/remember-plugin.js");
+    // @retcon/core must be a distributable published semver range, never a
+    // local file dep or git URL (its tarball ships prebuilt dist/).
+    const dep = pkg.dependencies?.["@retcon/core"] ?? "";
+    assert.equal(pkg.dependencies?.retcon, undefined, "old unscoped retcon dep must be gone");
+    assert.equal(dep.startsWith("file:"), false, "@retcon/core must not be a local file dep");
+    assert.ok(/^[\^~]?\d+\.\d+\.\d+/.test(dep), `@retcon/core dep must be a semver range, got ${dep}`);
   });
 });
 

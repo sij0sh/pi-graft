@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
-import { dropPairs, type Msg, pairs, rounds } from "retcon";
+import { dropPairs, type Msg, pairs, rounds } from "@retcon/core";
 import { sanitizeForContext } from "./normalize.ts";
 import { listSessionSlices, type PiBranch, type PiSessionFs, type PiSlice, slicesOfBranch } from "./pi-session.ts";
 import { type GraftEntry, isEntryCustomType, isSeedEntry, type RecoverHints, toGraftEntry } from "./schema.ts";

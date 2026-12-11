@@ -2,7 +2,7 @@
 // Pure readers (fs injectable). Abandoned `/tree` branches never leak in: everything walks parentId
 // from the leaf back to the root. Absorbed from retcon <= 0.1.26 (pi-graft is its only consumer).
 import { existsSync as fsExists, readFileSync as fsRead } from "node:fs";
-import { approxTokens, type Msg } from "retcon";
+import { approxTokens, type Msg } from "@retcon/core";
 
 export type SliceStartKind = "root" | "compaction";
 export type SliceEndKind = "compaction" | "clean_stop" | "tool_turn_end" | "aborted";

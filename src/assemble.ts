@@ -1,20 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import {
+  apiFor,
   approxTokens,
   type CuratedCheckpoint,
   compileSession,
   gitState,
   inferApiFor,
+  isBinaryFile,
   type Msg,
   prepareTail,
   type ThinkingLevel as RetconThinking,
   resolveDialect,
-} from "retcon";
-import { isBinaryFile } from "retcon/manifest";
+} from "@retcon/core";
 import type { NativeSummaryMode } from "./config.ts";
 import { listDirtyFiles } from "./git.ts";
 import { extractTailMessages, lastMessageEntryId, loadLineageEntries } from "./lineage.ts";
@@ -318,24 +318,6 @@ function forkFileName(): string {
   return `${ts}_${randomUUID()}.jsonl`;
 }
 
-/** Moves `src` into `dest` atomically on the destination filesystem (handles cross-device EXDEV). */
-function moveFileAtomic(src: string, dest: string): void {
-  try {
-    renameSync(src, dest);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
-    const staging = `${dest}.tmp-${randomUUID()}`;
-    try {
-      copyFileSync(src, staging);
-      renameSync(staging, dest);
-    } catch (copyErr) {
-      rmSync(staging, { force: true });
-      throw copyErr;
-    }
-    rmSync(src, { force: true });
-  }
-}
-
 export async function compileSplicedFork(input: SpliceBuildInput): Promise<SpliceBuildResult> {
   const thinking = mapThinkingLevel(input.thinking);
   const maxTailTokens = input.maxTailTokens ?? 16_000;
@@ -362,7 +344,12 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     typeof input.api === "string" && input.api.trim()
       ? input.api.trim()
       : inferApiFor(tailMessages, input.provider, input.model);
-  const dialect = resolveDialect({ api: effectiveApi, provider: input.provider, model: input.model, thinking });
+  const dialect = resolveDialect({
+    ...(effectiveApi ? { api: effectiveApi } : {}),
+    provider: input.provider,
+    model: input.model,
+    thinking,
+  });
 
   // Step 1: Pi native summary (always by default, or fallback when empty/legacy/stale).
   let earlierContext: string | undefined;
@@ -391,6 +378,12 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
                 dialect: thinking === "off" ? "none" : dialect.kind,
                 prune: true,
                 maxTailTokens,
+                // Same identity compileSession stamps, so signed-api stripping here matches the fork.
+                closingIdentity: {
+                  api: effectiveApi ?? apiFor(input.provider, input.model),
+                  provider: input.provider,
+                  model: input.model,
+                },
               })
             : { messages: [] as Msg[] };
         const dropTail = survivingTailDropCount(tailMessages, prepared.messages);
@@ -509,60 +502,63 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     options: { maxReadBytes: 48_000, prompt_style: "plain" },
   };
 
-  const tmpRoot = mkdtempSync(join(tmpdir(), "pi-splice-"));
+  const compiled = await compileSession({
+    cwd: input.cwd,
+    checkpoint,
+    format: "jsonl",
+    tail: tailMessages,
+    tailPrune: true,
+    maxTailTokens,
+    refreshTailReads: true,
+    includeGitDiff: repo.dirty,
+    parentSession: input.sessionFile,
+    target: {
+      harness: "pi",
+      // No forced dialect: @retcon/core resolves from { api, provider, model, thinking }
+      // (and fails closed on a signed api under plaintext_inject), so the two
+      // layers cannot lock in a stale name/heuristic.
+      ...(effectiveApi ? { api: effectiveApi } : {}),
+      provider: input.provider,
+      model: input.model,
+      thinking,
+    },
+  });
+  if (!compiled.jsonl) throw new Error("retcon did not emit fork jsonl");
+
+  // Stage inside the destination dir and rename: fork creation stays atomic
+  // on the destination filesystem without a temp tree or cross-device move.
+  mkdirSync(input.sessionDir, { recursive: true });
+  const dest = join(input.sessionDir, forkFileName());
+  const staging = `${dest}.tmp-${randomUUID()}`;
   try {
-    const compiled = await compileSession({
-      cwd: input.cwd,
-      checkpoint,
-      outDir: tmpRoot,
-      format: "file",
-      tail: tailMessages,
-      tailPrune: true,
-      maxTailTokens,
-      refreshTailReads: true,
-      includeGitDiff: repo.dirty,
-      parentSession: input.sessionFile,
-      target: {
-        harness: "pi",
-        // No forced dialect: retcon resolves from { api, provider, model, thinking }
-        // (and fails closed on a signed api under plaintext_inject), so the two
-        // layers cannot lock in a stale name/heuristic.
-        api: effectiveApi,
-        provider: input.provider,
-        model: input.model,
-        thinking,
-      },
-    });
-    if (!compiled.fork) throw new Error("retcon did not emit a fork file");
-
-    mkdirSync(input.sessionDir, { recursive: true });
-    const dest = join(input.sessionDir, forkFileName());
-    moveFileAtomic(compiled.fork, dest);
-    seedFork(dest, input.sessionDir, reduced, {
-      gitHead: repo.repo ? repo.head : null,
-      dirtyFiles: dirtyPaths,
-      sessionName: input.sessionName,
-    });
-
-    return {
-      fork: dest,
-      parentApproxTokens: activeParentTokens(input.branch),
-      approxTokens: compiled.approxTokens,
-      messageCount: compiled.messageCount,
-      files: compiled.files,
-      gitRepo: compiled.gitRepo,
-      tailAppended: compiled.tailMessages,
-      recoveredSlices: recovered?.slices ?? [],
-      ...(nativeOutcome ? { nativeSummary: nativeOutcome } : {}),
-      thinkingStripped: dialect.kind !== "plaintext_inject",
-      tailGuard: {
-        engaged: (compiled.tailReport?.trimmed ?? 0) > 0,
-        droppedToEmpty: tailMessages.length > 0 && compiled.tailMessages === 0,
-      },
-    };
-  } finally {
-    rmSync(tmpRoot, { recursive: true, force: true });
+    writeFileSync(staging, compiled.jsonl, "utf8");
+    renameSync(staging, dest);
+  } catch (error) {
+    rmSync(staging, { force: true });
+    throw error;
   }
+  seedFork(dest, input.sessionDir, reduced, {
+    gitHead: repo.repo ? repo.head : null,
+    dirtyFiles: dirtyPaths,
+    sessionName: input.sessionName,
+  });
+
+  return {
+    fork: dest,
+    parentApproxTokens: activeParentTokens(input.branch),
+    approxTokens: compiled.approxTokens,
+    messageCount: compiled.messageCount,
+    files: compiled.files,
+    gitRepo: compiled.gitRepo,
+    tailAppended: compiled.tailMessages,
+    recoveredSlices: recovered?.slices ?? [],
+    ...(nativeOutcome ? { nativeSummary: nativeOutcome } : {}),
+    thinkingStripped: compiled.dialect !== "plaintext_inject",
+    tailGuard: {
+      engaged: (compiled.tailReport?.trimmed ?? 0) > 0,
+      droppedToEmpty: tailMessages.length > 0 && compiled.tailMessages === 0,
+    },
+  };
 }
 
 /**

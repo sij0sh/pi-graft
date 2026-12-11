@@ -11,12 +11,13 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCE_DIRS = ["src", "test", "evals"];
 const CODE_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]);
 const SKIP_DIRS = new Set(["node_modules", ".git", "results"]);
+const RETCON_PKGS = ["retcon", "@retcon/core"];
 
 const BOUNDARY_RULES = [
   {
     id: "INV-GRAFT-005",
     fromPrefix: "src/schema.ts",
-    forbidPkg: ["retcon"],
+    forbidPkg: RETCON_PKGS,
     forbidPrefixes: [
       "src/index.ts",
       "src/extract.ts",
@@ -40,7 +41,7 @@ const BOUNDARY_RULES = [
   {
     id: "INV-GRAFT-005",
     fromPrefix: "src/config.ts",
-    forbidPkg: ["retcon"],
+    forbidPkg: RETCON_PKGS,
     forbidPrefixes: [
       "src/index.ts",
       "src/extract.ts",
@@ -64,7 +65,7 @@ const BOUNDARY_RULES = [
   {
     id: "INV-GRAFT-005",
     fromPrefix: "src/normalize.ts",
-    forbidPkg: ["retcon"],
+    forbidPkg: RETCON_PKGS,
     forbidPrefixes: [
       "src/index.ts",
       "src/extract.ts",
@@ -88,7 +89,7 @@ const BOUNDARY_RULES = [
   {
     id: "INV-GRAFT-005",
     fromPrefix: "src/git.ts",
-    forbidPkg: ["retcon"],
+    forbidPkg: RETCON_PKGS,
     forbidPrefixes: [
       "src/index.ts",
       "src/extract.ts",
@@ -112,14 +113,14 @@ const BOUNDARY_RULES = [
   {
     id: "INV-GRAFT-006",
     fromPrefix: "src/extract.ts",
-    forbidPkg: ["retcon"],
+    forbidPkg: RETCON_PKGS,
     forbidPrefixes: ["src/assemble.ts", "src/compact.ts"],
     message: "src/extract.ts must stay retcon-free: extraction runs on the unmodified live prefix, before compile",
   },
   {
     id: "INV-GRAFT-007",
     fromPrefix: "src/sidecar.ts",
-    forbidPkg: ["retcon"],
+    forbidPkg: RETCON_PKGS,
     forbidPrefixes: [
       "src/index.ts",
       "src/extract.ts",
@@ -138,7 +139,7 @@ const BOUNDARY_RULES = [
   {
     id: "INV-GRAFT-007",
     fromPrefix: "src/spawn.ts",
-    forbidPkg: ["retcon"],
+    forbidPkg: RETCON_PKGS,
     forbidPrefixes: [
       "src/index.ts",
       "src/extract.ts",
@@ -156,7 +157,7 @@ const BOUNDARY_RULES = [
   {
     id: "INV-GRAFT-007",
     fromPrefix: "src/worker.ts",
-    forbidPkg: ["retcon", "@earendil-works/pi-coding-agent", "@earendil-works/pi-ai"],
+    forbidPkg: [...RETCON_PKGS, "@earendil-works/pi-coding-agent", "@earendil-works/pi-ai"],
     forbidPrefixes: ["src/index.ts"],
     message: "src/worker.ts bootstrap: node: imports only until its resolve hook is registered",
   },
@@ -177,7 +178,7 @@ const BOUNDARY_RULES = [
   {
     id: "INV-GRAFT-005",
     fromPrefix: "src/remember-plugin.ts",
-    forbidPkg: ["retcon", "@earendil-works/pi-coding-agent", "@earendil-works/pi-ai"],
+    forbidPkg: [...RETCON_PKGS, "@earendil-works/pi-coding-agent", "@earendil-works/pi-ai"],
     forbidPrefixes: [
       "src/index.ts",
       "src/extract.ts",
@@ -276,7 +277,7 @@ export function checkBoundaries() {
     for (const spec of extractSpecifiers(content)) {
       const target = resolveImportTarget(file, spec);
       for (const rule of activeRules) {
-        if (target.pkg && rule.forbidPkg.includes(target.pkg)) {
+        if (target.pkg && rule.forbidPkg.some((pkg) => target.pkg === pkg || target.pkg.startsWith(`${pkg}/`))) {
           violations.push(`${rule.id} ${file} -> ${spec}: ${rule.message}`);
         }
         if (

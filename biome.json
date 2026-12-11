@@ -20,6 +20,6 @@
     }
   },
   "files": {
-    "includes": ["**", "!**/node_modules", "!**/.agents", "!**/evals/results", "!**/package-lock.json"]
+    "includes": ["**", "!**/node_modules", "!**/.agents", "!**/dist", "!**/evals/results", "!**/package-lock.json"]
   }
 }

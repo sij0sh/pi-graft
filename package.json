@@ -1,6 +1,6 @@
 {
   "name": "pi-graft",
-  "version": "0.2.31",
+  "version": "0.2.32",
   "type": "module",
   "description": "Layer-3 session continuity for Pi: cache-warm state extraction plus retcon fork-compaction",
   "keywords": [
@@ -10,26 +10,33 @@
     "node": ">=22.19"
   },
   "files": [
-    "src",
+    "dist",
     "schemas",
     "README.md"
   ],
+  "bin": {
+    "pi-graft-remember-plugin": "./dist/remember-plugin.js"
+  },
   "pi": {
     "extensions": [
-      "./src/index.ts"
+      "./dist/index.js"
     ]
   },
   "exports": {
-    ".": "./src/index.ts",
-    "./schema": "./schemas/pi-graft-entry.v2.json"
+    ".": "./dist/index.js",
+    "./schema": "./schemas/pi-graft-entry.v2.json",
+    "./remember-plugin": "./dist/remember-plugin.js"
   },
   "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test:dist": "npm run build && printf '{\"schema_version\":1,\"entries\":[],\"parent_sessions\":{}}' | node dist/remember-plugin.js > /dev/null",
     "typecheck": "tsc --noEmit",
     "arch": "node scripts/check-boundaries.mjs",
     "lint": "biome check . && npm run arch",
     "knip": "knip",
     "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
-    "check": "npm run typecheck && npm run lint && npm run knip && npm test",
+    "check": "npm run typecheck && npm run lint && npm run knip && npm test && npm run test:dist",
     "eval": "node evals/run.mjs",
     "eval:live": "node evals/run.mjs --live"
   },
@@ -38,7 +45,7 @@
     "@earendil-works/pi-coding-agent": "*"
   },
   "dependencies": {
-    "retcon": "git+https://github.com/sij0sh/retcon.git#v0.1.29"
+    "@retcon/core": "^0.1.30"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",

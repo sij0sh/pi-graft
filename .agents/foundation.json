@@ -1,7 +1,7 @@
 {
   "na": [],
   "must_not_change": [
-    "Direct TypeScript execution with no dist build step (Node >=22.19, single extension entrypoint src/index.ts).",
+    "Direct TypeScript in dev/tests (Node >=22.19, src/index.ts entrypoint); published tarballs emit dist/ on prepack (single compiled entrypoint dist/index.js) so node_modules installs need no type-stripping.",
     "Cache-warm extraction (src/extract.ts) stays retcon-free and completes before compilation.",
     "Lifecycle hooks, config loading, and remember context enrichment fail open without crashing Pi.",
     "evals/ stays black-box isolated from src/ and test/, and default npm run eval runs --offline.",

@@ -111,8 +111,11 @@ export function locksDir(): string {
   return join(jobsDir(), "locks");
 }
 
+/** True when this module is the compiled `dist/spawn.js` (published tarball), not dev `src/spawn.ts`. */
+const RUNNING_COMPILED_JS = import.meta.url.endsWith(".js");
+
 export function workerScriptPath(): string {
-  return fileURLToPath(new URL("./worker.ts", import.meta.url));
+  return fileURLToPath(new URL(RUNNING_COMPILED_JS ? "./worker.js" : "./worker.ts", import.meta.url));
 }
 
 function safePackageDir(): string | undefined {
@@ -123,11 +126,10 @@ function safePackageDir(): string | undefined {
   }
 }
 
-/** Node flags for running `.ts` directly (Bun needs none). */
+/** Node flags for running `.ts` directly (compiled `.js` and Bun need none). */
 export function workerExecArgv(): string[] {
-  return (process.versions as Record<string, string | undefined>).bun
-    ? []
-    : ["--experimental-strip-types", "--no-warnings"];
+  if (RUNNING_COMPILED_JS || (process.versions as Record<string, string | undefined>).bun) return [];
+  return ["--experimental-strip-types", "--no-warnings"];
 }
 
 /**

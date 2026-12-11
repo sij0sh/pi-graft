@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { ENTRY_CUSTOM_TYPE } from "../src/schema.ts";
 import { consumeWorkerFailure, readSidecar, sidecarPathFor } from "../src/sidecar.ts";
@@ -346,6 +347,27 @@ describe("worker: detached process", () => {
     const log = readFileSync(join(jobs, "worker.log"), "utf8");
     assert.match(log, /model_not_found/);
     assert.equal(existsSync(sidecarPathFor(s.file)), false);
+  });
+});
+
+describe("compiled dist entrypoints", () => {
+  const distSpawn = join(fileURLToPath(new URL("../dist/spawn.js", import.meta.url)));
+  it("dist/spawn.js resolves worker.js with no strip-types flags (node_modules-safe)", {
+    skip: !existsSync(distSpawn) || undefined,
+  }, () => {
+    const out = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import(${JSON.stringify(pathToFileURL(distSpawn).href)}).then((m) => console.log(JSON.stringify({ p: m.workerScriptPath(), a: m.workerExecArgv() })))`,
+      ],
+      { encoding: "utf8", timeout: 30_000 },
+    );
+    assert.equal(out.status, 0, out.stderr);
+    const got = JSON.parse(out.stdout.trim()) as { p: string; a: string[] };
+    assert.ok(got.p.endsWith(`${join("dist", "worker.js")}`) || got.p.endsWith("/worker.js"));
+    assert.deepEqual(got.a, []);
   });
 });
 

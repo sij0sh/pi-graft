@@ -1,14 +1,14 @@
 # Packaging and Publishing (`pi-graft`)
 
-`pi-graft` is distributed as an npm package and GitHub repository consumed directly as a Pi coding-agent extension (`pi.extensions: ["./src/index.ts"]` plus the `./schema` subpath export). No build/transpile step is required before publishing; Node `>=22.19` and Pi `^1.7.0` execute the TypeScript files directly.
+`pi-graft` is distributed as an npm package and GitHub repository consumed directly as a Pi coding-agent extension (`pi.extensions: ["./dist/index.js"]` plus the `./schema` subpath export). The published tarball ships prebuilt `dist/` (`prepack` runs `tsc -p tsconfig.build.json`), because Node refuses `--experimental-strip-types` under `node_modules/` for the detached worker and the `remember` Fact-Plugin subprocesses. Dev and tests still run `src/*.ts` directly; a local checkout needs one `npm run build` before Pi loads it.
 
 ## Prerequisites
 
 - **Runtime:** Node `22.19.0` (pinned in [mise.toml](../mise.toml)). No Python: the `remember` Fact-Plugin is [src/remember-plugin.ts](../src/remember-plugin.ts).
-- **`retcon` dependency:** pinned to a git tag in [package.json](../package.json) (`"retcon": "git+https://github.com/sij0sh/retcon.git#vX.Y.Z"`). `retcon` ships only built `dist/` (gitignored), so npm runs its `prepare` script (`tsc -p tsconfig.build.json`) at install time; no prebuilt artifact is needed. Bump the tag when retcon bumps. Switch to a published `retcon` semver range once the name is available on npm.
+- **`@retcon/core` dependency:** published semver range in [package.json](../package.json) (`"@retcon/core": "^0.1.30"`). `@retcon/core` ships prebuilt `dist/` in its tarball (no `prepare` build at consumer install). Bump the range when `@retcon/core` bumps; it is published via GitHub Actions OIDC Trusted Publishing (no `NPM_TOKEN`).
 - **Credentials:** `NPM_TOKEN` (npm publish), `GITHUB_SSH_KEY` (git push/tags), and `~/.pi/agent/auth.json` via `/login` (live Pi verification).
 
-CI needs no secrets: `retcon` is public and installs over HTTPS.
+CI needs no secrets: `@retcon/core` is public on npm and installs over HTTPS.
 
 ## Pre-Publish Verification
 
@@ -25,6 +25,7 @@ mise exec -- npm run eval
 2. `npm run lint` (`biome check .` + `npm run arch` boundary enforcement)
 3. `npm run knip` (unused files, dependencies, and exports)
 4. `npm test` (`node --experimental-strip-types --no-warnings --test test/*.test.ts`)
+5. `npm run test:dist` (build `dist/`, smoke-run `dist/remember-plugin.js`)
 
 ## Live-Pi Verification Gate
 
@@ -39,8 +40,8 @@ Before tagging a public release, verify against a live credentialed Pi session (
 
 ## Release Steps
 
-1. **Pin the `retcon` dependency:**
-   - Set `dependencies.retcon` in [package.json](../package.json) to the target git tag (`git+https://github.com/sij0sh/retcon.git#vX.Y.Z`) or a published semver range.
+1. **Pin the `@retcon/core` dependency:**
+   - Set `dependencies["@retcon/core"]` in [package.json](../package.json) to the target semver range.
    - Regenerate `package-lock.json` (`mise exec -- npm install`) and re-run `mise exec -- npm run check`.
 2. **Verify package tarball contents:**
 
@@ -48,7 +49,7 @@ Before tagging a public release, verify against a live credentialed Pi session (
    npm pack --dry-run
    ```
 
-   Confirm only the intended `files` (`src`, `schemas`, `README.md`, `package.json`, and license/docs if added) are packed, and that `.env*`, `evals/results/`, and `.agents/` are absent.
+   Confirm only the intended `files` (`dist`, `schemas`, `README.md`, `package.json`, and license/docs if added) are packed, and that `.env*`, `evals/results/`, `src/`, and `.agents/` are absent. Also smoke-test the tarball from a clean dir: install it and run `node node_modules/pi-graft/dist/remember-plugin.js` plus an ESM import of `dist/index.js` (plain Node, no strip-types).
 3. **Publish & tag:**
 
    ```bash

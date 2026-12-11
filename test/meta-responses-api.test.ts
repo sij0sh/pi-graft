@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { describe, it } from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { type Msg, signatureIntegrity } from "retcon";
+import { type Msg, signatureIntegrity } from "@retcon/core";
 import { compileSplicedFork } from "../src/assemble.ts";
 import type { WorkerJob } from "../src/spawn.ts";
 import { runWorkerJob, type WorkerDeps } from "../src/worker-job.ts";
