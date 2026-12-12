@@ -103,11 +103,20 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "workerBuilder": true
   },
   "brief": {
-    "nativeSummary": "always",
+    "nativeSummary": "fallback",
     "nativeSummaryMaxTokens": 2000
+  },
+  "models": {
+    "background": { "provider": "commandcode", "id": "deepseek/deepseek-v4.1-flash", "thinkingLevel": "low" },
+    "builder": { "provider": "", "id": "" },
+    "summary": { "provider": "", "id": "" },
+    "extract": { "provider": "", "id": "" }
   },
   "splice": {
     "enabled": true,
+    "onIdle": { "enabled": true, "thresholdPercent": 20, "minimumTokens": 0 },
+    "onShutdown": { "enabled": true, "thresholdPercent": 20, "minimumTokens": 0, "minRoundsSinceFork": 1 },
+    "onMidSession": { "enabled": true, "thresholdPercent": 70 },
     "model": { "provider": "commandcode", "id": "deepseek/deepseek-v4.1-flash" },
     "idleThresholdPercent": 20,
     "midSessionThresholdPercent": 70,
@@ -130,13 +139,42 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
 
 - `extract` thresholds sit below `splice` ones: record-only checkpoints land
   before a fork or overflow needs them.
-- Extraction always uses the **session** model/thinking (cache key). No
-  extraction model override.
+- `models` (all optional; unset/`null`/blank `{ "provider": "", "id": "" }` =
+  inherit session model; blank resets a global value from the project file;
+  half-set pair throws; `thinkingLevel` ∈ off|minimal|low|medium|high|xhigh,
+  default session thinking):
+
+  | Call site                                               | Resolution                               | Cache           |
+  | ------------------------------------------------------- | ---------------------------------------- | --------------- |
+  | Worker builder agent                                    | `builder` → `background` → session       | always cold     |
+  | Worker one-shot extract (record, shutdown)              | `builder` → `background` → session       | warm on session |
+  | Native summary (in-process + shutdown)                  | `summary` → `background` → session       | always cold     |
+  | In-process extract (`/annotate`, `/splice`, compaction) | `extract` → session (never `background`) | warm on session |
+
+  Configured model not in the registry → `model_not_found` (notified /
+  logged / failure marker); never silently billed to the session model.
+  Built-in fallbacks (see Detached worker) apply only to an inherited session
+  model. Target ≠ session model → headroom gated on the smaller window,
+  `coldRisk`, no session id / `thinkingBudgets` sent, and the 4.5 min
+  cache-TTL gate is skipped (session cache irrelevant).
+- Env (split vars; ids may contain `/` `:`): `PI_GRAFT_BG_PROVIDER` /
+  `_MODEL` / `_THINKING`; per role `PI_GRAFT_BUILDER_*`, `PI_GRAFT_SUMMARY_*`,
+  `PI_GRAFT_EXTRACT_*`. Both blank = reset to session model; one alone
+  throws naming both.
+- `splice.onIdle` / `onShutdown` / `onMidSession`: per-trigger `enabled`,
+  `thresholdPercent` (unset = flat `idleThresholdPercent` for idle+shutdown,
+  `midSessionThresholdPercent` for mid-session), `minimumTokens` (absolute
+  floor, ANDed with percent; 0 = none), `minRoundsSinceFork` (unset =
+  `splice.minRoundsSinceFork`; shutdown default 1 so a resumed session still
+  exits onto a fork). Flat key + differing per-trigger threshold in one file
+  → throws. Manual `/splice` and `compactTakeover` ignore these. Env:
+  `PI_GRAFT_SPLICE_ON_IDLE`, `_ON_SHUTDOWN`, `_ON_MID_SESSION` (true/false/1/0),
+  `PI_GRAFT_SPLICE_IDLE_MIN_TOKENS`, `PI_GRAFT_SPLICE_SHUTDOWN_MIN_TOKENS`.
 - `brief.nativeSummary`: Pi's native compaction summary of the parent span
   (minus only the post-trim surviving spliced tail) goes into fork Turn 1 under
-  `Earlier context:`. `"always"` (default) = every fork; `"fallback"` = only
-  when the ledger is empty, legacy (v1-upgraded), or stale
-  (`> compactMaxUncoveredRounds` uncovered rounds); `"off"`. Summary failure:
+  `Earlier context:`. `"fallback"` (default) = only when the ledger is empty,
+  legacy (v1-upgraded), or stale (`> compactMaxUncoveredRounds` uncovered
+  rounds); `"always"` = every fork; `"off"`. Summary failure:
   brief goes out without it; empty ledger + no summary: no fork. Env
   `PI_GRAFT_NATIVE_SUMMARY` overrides (bench arms). Prompt asks for 80% of
   `nativeSummaryMaxTokens` (headroom); clip at 100%.
@@ -164,7 +202,8 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
   `tokenDeltaThreshold`, `roundDeltaThreshold`, `maxDistilledChars` ignored.
 - `splice.flushLedgerBeforeSplice`, `splice.ledgerFlushTimeoutMs`: ignored.
 - `PI_GRAFT_LEDGER_ENABLED` (+ `PI_REEL_*`/`PI_LEDGER_*`) → `extract.enabled`;
-  `*_LEDGER_PROVIDER`/`*_LEDGER_MODEL` ignored.
+  `*_LEDGER_PROVIDER`/`*_LEDGER_MODEL` ignored (use `PI_GRAFT_EXTRACT_*` /
+  `PI_GRAFT_BG_*`).
 - `pi-graft:flush` / `pi-reel:flush` / `pi-ledger:flush` events: gone.
 
 ### pi-reel compatibility
@@ -183,13 +222,13 @@ absent; `/reel` aliases `/graft`.
 
 ## Triggers
 
-| Event                    | Action                                                                                                                                                          |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent_settled`          | ≥ `splice.idleThresholdPercent` → splice; else ≥ `extract.idleThresholdPercent` + `minNewRounds` → record-only (detached worker)                                |
-| `turn_end`               | ≥ `splice.midSessionThresholdPercent` → stop run, splice, resume; else ≥ `extract.midSessionThresholdPercent` → record-only once per 10% band (detached worker) |
-| `session_shutdown`       | freeze job → detached worker: record + write-only fork for `pi --continue`; Pi exits immediately                                                                |
-| `session_before_compact` | refresh (non-overflow) + ledger summary                                                                                                                         |
-| `context_with_system`    | observe only: snapshot of the transcript as sent (prefix anchor) + cache-TTL stamp                                                                              |
+| Event                    | Action                                                                                                                                                     |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent_settled`          | `splice.onIdle` gates pass → splice (live `switchSession`); else ≥ `extract.idleThresholdPercent` + `minNewRounds` → record-only (detached worker)         |
+| `turn_end`               | `splice.onMidSession` gates pass → stop run, splice, resume; else ≥ `extract.midSessionThresholdPercent` → record-only once per 10% band (detached worker) |
+| `session_shutdown`       | `splice.onShutdown` gates pass → freeze job → detached worker: record + write-only fork for `pi --continue`; Pi exits immediately                          |
+| `session_before_compact` | refresh (non-overflow) + ledger summary                                                                                                                    |
+| `context_with_system`    | observe only: snapshot of the transcript as sent (prefix anchor) + cache-TTL stamp                                                                         |
 
 Guards: no extraction while a tool call is unresolved, no headroom
 (`tokens + prompt + maxTokens ≥ window`), or nothing new. Forks get a
@@ -208,12 +247,17 @@ One reduced checkpoint, two consumers: fork Turn 1 and the
 - Section order: goal/approach/next → earlier context (native summary) →
   critical context → decisions (why) → dead ends → verification → modified
   files → open issues → invariants → pitfalls.
-- Pitfalls recorded as trigger → consequence (action constrained + effect of
-  crossing a threshold); bare facts rejected by prompt.
+- Pitfalls carry stable lineage ids (`P1`, `P2`, …), optional `trigger` /
+  `consequence` fields, and `status` (`active` | `superseded`) + `supersedes`.
+  Pre-submit code validation rejects active pitfalls that lack a causal
+  trigger → consequence (bounded retry, fail-open). Superseded pitfalls are
+  omitted from rendered briefs and carried as `retired_pitfall_ids` in
+  `PREVIOUS STATE`.
 - Code rules: refs must name a known entry (entry id, or tool call id mapped
   to its toolResult entry), else the item is dropped; `verified` needs a
-  toolResult ref, else `unverified`. Decision ids stable across the lineage
-  (a reused id for a new statement gets a fresh id).
+  toolResult ref, else `unverified`. Decision (`D#`) and pitfall (`P#`) ids
+  are stable across the lineage (a reused id for a new statement gets a fresh
+  id).
 - Fork selection path-filters nothing: all items kept (count caps). Pitfalls
   touching working paths, global ones and threshold/limit ones win the cap
   over off-scope ones.
@@ -257,7 +301,9 @@ Background records + shutdown splice run in a detached `unref()` Node child
 - Per-session `O_EXCL` lock (`graft-jobs/locks/`); shutdown waits ≤15s for a
   running record worker. Dead-PID locks reaped.
 - Cache-TTL gate: stamp on `context_with_system`; >4.5 min → skip
-  opportunistic records; shutdown forks without extraction.
+  opportunistic records; shutdown forks without extraction. Skipped when the
+  worker target is a configured non-session model (`models.builder` /
+  `background`).
 - In-memory sessions (no file) or an injected `createCompletion` → old
   in-process path (`SHUTDOWN_EXTRACT_CAP_MS` budget).
 - Debug: `PI_GRAFT_DEBUG=1` → `<agentDir>/graft-jobs/worker.log` (errors,

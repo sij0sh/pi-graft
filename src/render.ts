@@ -132,7 +132,10 @@ export function renderCheckpoint(
   );
 
   // 10. Pitfalls
-  list("Pitfalls", [...reduced.pitfalls.map((p) => p.statement), ...(opts.extraPitfalls ?? [])]);
+  list("Pitfalls", [
+    ...reduced.pitfalls.filter((p) => p.status !== "superseded").map((p) => p.statement),
+    ...(opts.extraPitfalls ?? []),
+  ]);
 
   if (!fork) {
     list(

@@ -227,6 +227,30 @@ describe("extraction retry + gates", () => {
     assert.equal(out.status, "up_to_date");
     assert.equal(calls.length, 0);
   });
+
+  it("nudges once on a bare threshold pitfall and accepts the causal rewrite", async () => {
+    const branch = [msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y")];
+    const bare = {
+      ...DELTA,
+      pitfalls: [{ id: "P1", statement: "Context is at 24%, above the 20% idle threshold", paths: [] }],
+    };
+    const causal = {
+      ...DELTA,
+      pitfalls: [
+        {
+          id: "P1",
+          trigger: "closing session while context > 20%",
+          consequence: "triggers another splice",
+          paths: [],
+        },
+      ],
+    };
+    const { completion, calls } = recordingCompletion([reply(JSON.stringify(bare)), reply(JSON.stringify(causal))]);
+    const out = await extractState(baseInput(branch, completion));
+    assert.equal(out.status, "appended");
+    assert.equal(calls.length, 2);
+    assert.equal(out.entry?.pitfalls[0]?.statement, "closing session while context > 20% → triggers another splice");
+  });
 });
 
 describe("wire snapshot reconciliation", () => {
@@ -263,21 +287,36 @@ describe("wire snapshot reconciliation", () => {
   it("prompt asks pitfalls for trigger → consequence, not bare facts", () => {
     const prompt = buildExtractionPrompt(undefined, { rounds: 0 });
     assert.match(prompt, /trigger → consequence/);
-    assert.match(prompt, /name the action it constrains and the consequence of crossing it/);
+    assert.match(prompt, /"trigger":/);
+    assert.match(prompt, /"consequence":/);
+    assert.match(prompt, /A bare fact .* is rejected as a pitfall/);
   });
 
-  it("retired decisions ride as ids only in PREVIOUS STATE", () => {
+  it("retired decisions and pitfalls ride as ids only in PREVIOUS STATE", () => {
     const prev = {
       ...DELTA,
       decisions: [
         { id: "D1", statement: "Investigate only; do not patch yet", status: "superseded" },
         { id: "D2", statement: "Patch meshops.py", status: "active" },
       ],
+      pitfalls: [
+        { id: "P1", statement: "Context is at 24%, above 20% threshold", status: "superseded", paths: [] },
+        {
+          id: "P2",
+          statement: "Closing while context > 20% → triggers another splice",
+          status: "active",
+          supersedes: "P1",
+          paths: [],
+        },
+      ],
     };
     const prompt = buildExtractionPrompt(prev as never, { rounds: 1 });
     assert.ok(!prompt.includes("Investigate only"));
     assert.ok(prompt.includes("Patch meshops.py"));
     assert.match(prompt, /"retired_decision_ids":\["D1"\]/);
+    assert.ok(!prompt.includes("Context is at 24%"));
+    assert.ok(prompt.includes("triggers another splice"));
+    assert.match(prompt, /"retired_pitfall_ids":\["P1"\]/);
   });
 });
 

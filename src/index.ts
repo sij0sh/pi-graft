@@ -4,9 +4,18 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { compileSplicedFork } from "./assemble.ts";
 import { AUTO_DISPATCH_ARG, cacheRatio, type RecordOutcome, type RecordReason, registerCommands } from "./commands.ts";
 import { handleBeforeCompact } from "./compact.ts";
-import { loadConfig as defaultLoadConfig, type GraftConfig, type ModelPair } from "./config.ts";
+import {
+  loadConfig as defaultLoadConfig,
+  type GraftConfig,
+  type ModelConfig,
+  type ModelPair,
+  type ModelsConfig,
+  resolveBackgroundModel,
+  workerFallbackModels,
+} from "./config.ts";
 import {
   type CompletionInterface,
+  clampUsage,
   createRegistryCompletion,
   type ExtractResult,
   extractState,
@@ -65,20 +74,42 @@ export interface GraftDependencies {
   autoWaitIdleMs?: number;
   /**
    * Native summarizer for the fork brief. `null` disables it. Default: Pi's
-   * summarizer on the session model, unless `createCompletion` is injected.
+   * summarizer on `models.summary` → `models.background` → the session
+   * model, unless `createCompletion` is injected.
    */
   createSummarizer?: ((ctx: ExtensionContext) => NativeSummarizer | undefined) | null;
 }
 
-function defaultCreateSummarizer(pi: ExtensionAPI) {
+/** True when `model` is not the live session model (no shared KV prefix). */
+function differsFromSession(ctx: Pick<ExtensionContext, "model">, model: { provider: string; id: string }): boolean {
+  const session = safe(() => ctx.model);
+  return !session || session.provider !== model.provider || session.id !== model.id;
+}
+
+/** Configured role model in the live registry; `undefined` = not found (fail loud, never bill the session model). */
+function findConfiguredModel(ctx: ExtensionContext, role: ModelConfig) {
+  return safe(() => ctx.modelRegistry.find(role.provider, role.id));
+}
+
+function defaultCreateSummarizer(pi: ExtensionAPI, getModels: () => ModelsConfig | undefined) {
   return (ctx: ExtensionContext): NativeSummarizer | undefined => {
+    const role = resolveBackgroundModel(getModels(), "summary");
+    const streamSimple: Parameters<typeof createNativeSummarizer>[0]["streamSimple"] = (m, c, o) =>
+      ctx.modelRegistry.streamSimple(m, c, o);
+    const sessionThinking = ctx.thinkingLevel ?? pi.getThinkingLevel();
+    if (role) {
+      const model = findConfiguredModel(ctx, role);
+      if (!model) {
+        // Explicit model missing: surface as a failed summary (logged), never a silent session-model call.
+        return async () => {
+          throw new Error(`model_not_found (${role.provider}/${role.id}, configured)`);
+        };
+      }
+      return createNativeSummarizer({ model, streamSimple, thinkingLevel: role.thinkingLevel ?? sessionThinking });
+    }
     const model = ctx.model;
     if (!model || model.api === "pi-virtual") return undefined;
-    return createNativeSummarizer({
-      model,
-      streamSimple: (m, c, o) => ctx.modelRegistry.streamSimple(m, c, o),
-      thinkingLevel: ctx.thinkingLevel ?? pi.getThinkingLevel(),
-    });
+    return createNativeSummarizer({ model, streamSimple, thinkingLevel: sessionThinking });
   };
 }
 
@@ -94,22 +125,7 @@ function debugDump(kind: string, payload: unknown): void {
   }
 }
 
-/** Distinct non-session model pairs, in priority order, for the worker's fallback. */
-export function workerFallbackModels(
-  session: { provider: string; id: string },
-  candidates: ReadonlyArray<ModelPair | undefined>,
-): Array<{ provider: string; modelId: string }> {
-  const seen = new Set([`${session.provider}/${session.id}`]);
-  const out: Array<{ provider: string; modelId: string }> = [];
-  for (const c of candidates) {
-    const provider = c?.provider?.trim();
-    const modelId = c?.id?.trim();
-    if (!provider || !modelId || seen.has(`${provider}/${modelId}`)) continue;
-    seen.add(`${provider}/${modelId}`);
-    out.push({ provider, modelId });
-  }
-  return out;
-}
+export { workerFallbackModels };
 
 /** Floor of the 10-point usage band `percent` falls in. */
 function midBand(percent: number): number {
@@ -136,10 +152,11 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
   return function piGraft(pi: ExtensionAPI): void {
     // Never mount inside our own detached worker (no recursive spawns).
     if (process.env[WORKER_ENV] === "1") return;
-    const createSummarizer = summarizerDep === null ? undefined : (summarizerDep ?? defaultCreateSummarizer(pi));
 
     // ---- per-session state ----
     let configPromise: Promise<GraftConfig> | undefined;
+    /** Last resolved config (sync access for the summarizer factory; gates await config first). */
+    let loadedConfig: GraftConfig | undefined;
     let configErrorReported = false;
     let deprecationsReported = false;
     let generation = 0;
@@ -157,6 +174,8 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     let recordWorker: { pid: number | undefined; leafId: string } | null = null;
     let consecutiveWorkerFailures = 0;
     let workerFailureNotified = false;
+    const createSummarizer =
+      summarizerDep === null ? undefined : (summarizerDep ?? defaultCreateSummarizer(pi, () => loadedConfig?.models));
 
     const splice: SpliceState = {
       spliceInFlight: false,
@@ -206,6 +225,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
         });
       }
       return configPromise.then((cfg) => {
+        loadedConfig = cfg;
         if (!deprecationsReported && cfg.deprecations.length > 0) {
           deprecationsReported = true;
           safe(() => ctx.ui.notify(`pi-graft: ${cfg.deprecations.join("; ")}`, "warning"));
@@ -250,6 +270,17 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       }) ?? 0;
 
     const cacheCold = (): boolean => lastProviderCallAt === undefined || now() - lastProviderCallAt > CACHE_WARM_MS;
+
+    /** Detached-worker extraction target differs from the session model (session KV cache irrelevant). */
+    const workerIsolated = (ctx: ExtensionContext, config: GraftConfig): boolean => {
+      const role = resolveBackgroundModel(config.models, "builder");
+      return Boolean(role && differsFromSession(ctx, role));
+    };
+    /** In-process extraction target differs from the session model. */
+    const inProcessIsolated = (ctx: ExtensionContext, config: GraftConfig): boolean => {
+      const role = resolveBackgroundModel(config.models, "extract");
+      return Boolean(role && differsFromSession(ctx, role));
+    };
 
     // ---------------------------------------------------------------- record step
 
@@ -313,32 +344,42 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       if (opts.signal) signals.push(opts.signal);
       if (budget) signals.push(budget);
 
+      const sessionThinking = ctx.thinkingLevel ?? safe(() => pi.getThinkingLevel());
+      const role = resolveBackgroundModel(config.models, "extract");
+      const target = role ? findConfiguredModel(ctx, role) : ctx.model;
+      const crossModel = Boolean(role && target && differsFromSession(ctx, target));
+
       const task = (async (): Promise<RecordOutcome> => {
         let result: ExtractResult;
-        try {
-          const settings = safe(() => pi.getSettings()) as { thinkingBudgets?: unknown } | undefined;
-          result = await extractState({
-            cwd: ctx.cwd,
-            model: ctx.model,
-            thinkingLevel: ctx.thinkingLevel ?? safe(() => pi.getThinkingLevel()),
-            sessionId,
-            projection: ctx.sessionManager.buildSessionProjection().messages,
-            snapshot: wireSnapshot as never,
-            previous,
-            window,
-            usage: safe(() => ctx.getContextUsage()) ?? undefined,
-            config: config.extract,
-            completion: resolveCompletion(ctx),
-            thinkingBudgets: settings?.thinkingBudgets as never,
-            gitRunner: deps.gitRunner,
-            signal: AbortSignal.any(signals),
-            force: opts.force,
-            refIndex: buildRefIndex(branch),
-            ...(process.env.PI_GRAFT_DEBUG_DIR ? { onPayload: (p: unknown) => debugDump("extract", p) } : {}),
-          });
-        } catch (error) {
-          result = { status: "failed", error: error instanceof Error ? error.message : String(error) };
-        }
+        if (role && !target) {
+          result = { status: "failed", error: `model_not_found (${role.provider}/${role.id}, configured)` };
+        } else
+          try {
+            const settings = safe(() => pi.getSettings()) as { thinkingBudgets?: unknown } | undefined;
+            const usage = safe(() => ctx.getContextUsage()) ?? undefined;
+            result = await extractState({
+              cwd: ctx.cwd,
+              model: target,
+              thinkingLevel: role?.thinkingLevel ?? sessionThinking,
+              sessionId,
+              crossModel,
+              projection: ctx.sessionManager.buildSessionProjection().messages,
+              snapshot: wireSnapshot as never,
+              previous,
+              window,
+              usage: crossModel && target ? clampUsage(usage, target) : usage,
+              config: config.extract,
+              completion: resolveCompletion(ctx),
+              thinkingBudgets: settings?.thinkingBudgets as never,
+              gitRunner: deps.gitRunner,
+              signal: AbortSignal.any(signals),
+              force: opts.force,
+              refIndex: buildRefIndex(branch),
+              ...(process.env.PI_GRAFT_DEBUG_DIR ? { onPayload: (p: unknown) => debugDump("extract", p) } : {}),
+            });
+          } catch (error) {
+            result = { status: "failed", error: error instanceof Error ? error.message : String(error) };
+          }
         if (process.env.PI_GRAFT_DEBUG) {
           // Opt-in telemetry for cache verification (`pi -p` drops UI notices).
           console.error(
@@ -368,7 +409,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
         if (config.extract.notifyOnExtract && !manual) {
           notify(ctx, `pi-graft: recorded (${reason}; ${cacheRatio(result.usage)})`, "info");
         }
-        if (result.coldRisk)
+        if (result.coldRisk && !crossModel)
           notify(ctx, "pi-graft: extraction prefix could not be anchored (cache:cold-risk)", "warning");
         return { status: "appended", entry: result.entry, usage: result.usage, coldRisk: result.coldRisk };
       })();
@@ -399,6 +440,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       ...(deps.logSplice ? { log: deps.logSplice } : {}),
       ...(deps.autoWaitIdleMs !== undefined ? { waitIdleMs: deps.autoWaitIdleMs } : {}),
       getBriefConfig: async (ctx) => (await getConfig(ctx)).brief,
+      getModelsConfig: async (ctx) => (await getConfig(ctx)).models,
       ...(createSummarizer ? { createSummarizer } : {}),
     });
 
@@ -423,7 +465,9 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       budgetMs: number,
     ): Promise<WorkerExtractJob> => {
       const off = noExtract(config, budgetMs);
-      if (!config.extract.enabled || !ctx.model) return off;
+      const role = resolveBackgroundModel(config.models, "builder");
+      const session = safe(() => ctx.model);
+      if (!config.extract.enabled || (!session && !role)) return off;
       const branch = ctx.sessionManager.getBranch();
       if (hasUnresolvedToolCalls(branch)) return off;
       const latestOnBranch = findLatestEntry(branch);
@@ -437,17 +481,32 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       );
       const settings = safe(() => pi.getSettings()) as { thinkingBudgets?: Record<string, unknown> } | undefined;
       const usage = safe(() => ctx.getContextUsage());
+      const sessionThinking = ctx.thinkingLevel ?? safe(() => pi.getThinkingLevel());
+      // Configured builder/background model: fail loud in the worker, no fallback.
+      // Inherited session model: built-in fallbacks for extension-registered providers.
+      const target = role
+        ? {
+            provider: role.provider,
+            modelId: role.id,
+            explicitModel: true,
+            isolated: differsFromSession(ctx, role),
+            thinkingLevel: role.thinkingLevel ?? sessionThinking,
+          }
+        : session && {
+            provider: session.provider,
+            modelId: session.id,
+            fallbackModels: workerFallbackModels(session, [
+              config.splice.model,
+              safe(() => getPiDefaults(pi)),
+              { provider: config.splice.defaultProvider, id: config.splice.defaultModel },
+            ]),
+            thinkingLevel: sessionThinking,
+          };
+      if (!target) return off;
       return {
         enabled: true,
-        provider: ctx.model.provider,
-        modelId: ctx.model.id,
-        fallbackModels: workerFallbackModels(ctx.model, [
-          config.splice.model,
-          safe(() => getPiDefaults(pi)),
-          { provider: config.splice.defaultProvider, id: config.splice.defaultModel },
-        ]),
-        thinkingLevel: ctx.thinkingLevel ?? safe(() => pi.getThinkingLevel()),
-        thinkingBudgets: settings?.thinkingBudgets,
+        ...target,
+        ...("isolated" in target && target.isolated ? {} : { thinkingBudgets: settings?.thinkingBudgets }),
         maxTokens: config.extract.maxTokens,
         wireMessages: messages as unknown[],
         coldRisk,
@@ -504,9 +563,11 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       if (!plan) return;
       const config = await getConfig(ctx);
       if (safe(() => isContextStale(ctx)) !== false) return;
-      const extract = cacheCold()
-        ? noExtract(config, SHUTDOWN_WORKER_BUDGET_MS)
-        : await freezeExtract(ctx, config, SHUTDOWN_WORKER_BUDGET_MS);
+      // Cold session cache only matters when extraction would replay it on the session model.
+      const extract =
+        cacheCold() && !workerIsolated(ctx, config)
+          ? noExtract(config, SHUTDOWN_WORKER_BUDGET_MS)
+          : await freezeExtract(ctx, config, SHUTDOWN_WORKER_BUDGET_MS);
       if (safe(() => isContextStale(ctx)) !== false) return;
       safe(() => spawnWorker({ ...jobBase(ctx, sessionFile), mode: "shutdown_splice", extract, splice: plan }));
     };
@@ -532,8 +593,11 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       const branch = safe(() => ctx.sessionManager.getBranch());
       if (!branch) return;
       if (uncoveredWindow(branch, findLatestEntry(branch)).rounds < ex.minNewRounds) return;
-      // Opportunistic: never pay a cold prefill just to take notes.
-      if (lastProviderCallAt !== undefined && cacheCold()) return;
+      // Opportunistic: never pay a cold prefill on the session model just to
+      // take notes. A configured non-session target is cold regardless.
+      const viaWorker = Boolean(spawnWorker && safe(() => ctx.sessionManager.getSessionFile?.()));
+      const isolated = viaWorker ? workerIsolated(ctx, config) : inProcessIsolated(ctx, config);
+      if (lastProviderCallAt !== undefined && cacheCold() && !isolated) return;
       if (await spawnRecord(ctx, config)) return;
       await runRecord(ctx, kind);
     };
@@ -557,13 +621,9 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
             }
           }
         }
-        const percent = safe(() => ctx.getContextUsage())?.percent ?? 0;
-        const spliceThreshold =
-          kind === "idle" ? config.splice.idleThresholdPercent : config.splice.midSessionThresholdPercent;
-        if (config.splice.enabled && percent >= spliceThreshold) {
-          // Splice records first; if it does not fire, fall back to record-only.
-          if (await runSplice(ctx, kind)) return;
-        }
+        // Trigger gating (enabled, threshold, token floor) lives in guards.ts.
+        // Splice records first; if it does not fire, fall back to record-only.
+        if (config.splice.enabled && (await runSplice(ctx, kind))) return;
         await maybeRecord(ctx, kind, config);
       })().catch(() => {
         // Background triggers must never crash the host.
@@ -575,6 +635,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     pi.on("session_start", () => {
       resetSession();
       configPromise = undefined;
+      loadedConfig = undefined;
       configErrorReported = false;
       inherited = undefined;
     });

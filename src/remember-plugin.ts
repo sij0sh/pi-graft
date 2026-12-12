@@ -180,7 +180,11 @@ export function reducePluginEntries(
     }
     // A superseding decision also re-stamps its target's status change.
     for (const dec of d.decisions) if (dec.supersedes) prov.set(`decision:${dec.supersedes}`, p);
-    for (const pit of d.pitfalls) prov.set(`statement:${pit.statement}`, p);
+    for (const pit of d.pitfalls) {
+      if (pit.id) prov.set(`pitfall:${pit.id}`, p);
+      if (pit.supersedes) prov.set(`pitfall:${pit.supersedes}`, p);
+      prov.set(`statement:${pit.statement}`, p);
+    }
     // Invariants may land as invariants or (demoted) pitfalls: key by statement.
     for (const inv of d.invariants) prov.set(`statement:${inv.statement}`, p);
     for (const de of d.dead_ends) prov.set(`dead_end:${de.approach}::${de.reason}`, p);
@@ -215,14 +219,14 @@ export function reducePluginEntries(
       ...at(`decision:${x.id}`),
     })),
     ...(reduced?.pitfalls ?? []).map((x, i) => ({
-      id: `P${i + 1}`,
+      id: x.id ?? `P${i + 1}`,
       kind: "pitfall",
-      status: "active",
+      status: (x.status ?? "active") as string,
       authority: "assistant",
       text: x.statement,
       reason: null as string | null,
       paths: cleanPaths(x.paths),
-      ...at(`statement:${x.statement}`),
+      ...(x.id && prov.has(`pitfall:${x.id}`) ? at(`pitfall:${x.id}`) : at(`statement:${x.statement}`)),
     })),
     ...(reduced?.dead_ends ?? []).map((x, i) => ({
       id: `X${i + 1}`,

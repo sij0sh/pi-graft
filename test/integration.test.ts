@@ -345,6 +345,51 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
     assert.equal(compiles, 1);
   });
 
+  it("models.extract: in-process extract runs isolated on the configured model; missing model fails loud", async () => {
+    const run = async (registryHas: boolean, contextWindow = 400_000) => {
+      const host = createFakeHost();
+      const seen: Array<{ model: { provider: string; id: string }; options: Record<string, unknown> }> = [];
+      const inner = annotatorCompletion();
+      const extractModel = { provider: "x", id: "y", contextWindow };
+      const registry = {
+        find: (p: string, id: string) => (registryHas && p === "x" && id === "y" ? extractModel : undefined),
+      };
+      (host.ctx as unknown as { modelRegistry: unknown }).modelRegistry = registry;
+      (host.cmdCtx as unknown as { modelRegistry: unknown }).modelRegistry = registry;
+      const notices: string[] = [];
+      (host.cmdCtx as unknown as { ui: unknown }).ui = { notify: (t: string) => notices.push(t) };
+      createGraftExtension({
+        loadConfig: async () => ({ ...graftConfig(), models: { extract: { provider: "x", id: "y" } } }),
+        createCompletion: () =>
+          ({
+            complete: async (model: never, context: never, options: Record<string, unknown>) => {
+              seen.push({ model, options });
+              return inner.complete();
+            },
+          }) as never,
+        gitRunner: async () => "",
+      })(host.pi);
+      pushTurn(host, "u1", "hi", "a1", "yo");
+      await host.commands.get("annotate")!("", host.cmdCtx);
+      return { seen, host, notices };
+    };
+    const ok = await run(true);
+    assert.equal(ok.seen.length, 1);
+    assert.equal(ok.seen[0]!.model.provider, "x");
+    assert.equal(ok.seen[0]!.options.sessionId, undefined, "no cross-model thread state");
+    assert.equal(ok.host.appended.length, 1);
+
+    // 100k used of the session's 200k, but the extract model only has 64k: clamped, no call.
+    const small = await run(true, 64_000);
+    assert.equal(small.seen.length, 0);
+    assert.equal(small.host.appended.length, 0);
+
+    const missing = await run(false);
+    assert.equal(missing.seen.length, 0, "never silently bills the session model");
+    assert.equal(missing.host.appended.length, 0);
+    assert.ok(missing.notices.some((n) => /model_not_found \(x\/y, configured\)/.test(n)));
+  });
+
   it("disabled splice no-ops (no compile, no switch)", async () => {
     const host = createFakeHost();
     let compiles = 0;
@@ -501,6 +546,64 @@ describe("detached worker wiring", () => {
     const shutdown = jobs.filter((j) => j.mode === "shutdown_splice");
     assert.equal(shutdown.length, 1);
     assert.equal(shutdown[0]!.extract.enabled, false);
+  });
+
+  it("cold cache + configured builder model: shutdown still extracts, on the configured model, isolated", async () => {
+    const host = createFakeHost();
+    const jobs: WorkerJob[] = [];
+    let t = 0;
+    createGraftExtension({
+      loadConfig: async () => ({
+        ...graftConfig(),
+        models: {
+          background: { provider: "cc", id: "bg/flash", thinkingLevel: "minimal" },
+          summary: { provider: "sum", id: "s" },
+        },
+      }),
+      spawnWorker: (job) => (jobs.push(job), undefined),
+      getPiDefaults: () => undefined,
+      now: () => t,
+    })(host.pi);
+    pushTurn(host, "u1", "hi", "a1", "yo");
+    for (const h of host.handlers.get("context_with_system") ?? []) h({ messages: [] }, host.ctx);
+    await fire(host, "turn_end");
+    t = 10 * 60_000;
+    for (const h of host.handlers.get("session_shutdown") ?? []) await h({}, host.ctx);
+    const shutdown = jobs.find((j) => j.mode === "shutdown_splice");
+    assert.ok(shutdown);
+    const ex = shutdown.extract;
+    assert.equal(ex.enabled, true, "cold session cache is irrelevant to a background model");
+    assert.equal(ex.provider, "cc");
+    assert.equal(ex.modelId, "bg/flash");
+    assert.equal(ex.thinkingLevel, "minimal");
+    assert.equal(ex.explicitModel, true);
+    assert.equal(ex.isolated, true);
+    assert.equal(ex.fallbackModels, undefined);
+    assert.equal(ex.thinkingBudgets, undefined);
+    const ns = shutdown.splice?.nativeSummary;
+    assert.equal(ns?.provider, "sum");
+    assert.equal(ns?.explicitModel, true);
+    assert.equal(ns?.fallbackModels, undefined);
+  });
+
+  it("onShutdown disabled: no shutdown job", async () => {
+    const host = createFakeHost();
+    const jobs: WorkerJob[] = [];
+    createGraftExtension({
+      loadConfig: async () => {
+        const c = graftConfig();
+        return { ...c, splice: { ...c.splice, onShutdown: { ...c.splice.onShutdown, enabled: false } } };
+      },
+      spawnWorker: (job) => (jobs.push(job), undefined),
+    })(host.pi);
+    pushTurn(host, "u1", "hi", "a1", "yo");
+    for (const h of host.handlers.get("context_with_system") ?? []) h({ messages: [] }, host.ctx);
+    await fire(host, "turn_end");
+    for (const h of host.handlers.get("session_shutdown") ?? []) await h({}, host.ctx);
+    assert.equal(
+      jobs.some((j) => j.mode === "shutdown_splice"),
+      false,
+    );
   });
 
   it("does not advance recordedMidBand until absorb() lands an entry, and notifies once on consecutive worker failures", async () => {

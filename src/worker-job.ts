@@ -4,7 +4,13 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { compileSplicedFork } from "./assemble.ts";
 import { type BuilderResult, runCheckpointBuilder } from "./builder.ts";
-import { type CompletionInterface, createRegistryCompletion, type ExtractResult, extractState } from "./extract.ts";
+import {
+  type CompletionInterface,
+  clampUsage,
+  createRegistryCompletion,
+  type ExtractResult,
+  extractState,
+} from "./extract.ts";
 import type { GitRunner } from "./git.ts";
 import { passesAlignedShrinkage } from "./guards.ts";
 import { loadLineageEntries } from "./lineage.ts";
@@ -129,29 +135,44 @@ async function defaultResolveModel(provider: string, modelId: string): Promise<R
 }
 
 /**
- * Session model first; else the first resolvable `fallbackModels` entry (a
- * zero-extension worker cannot see extension-registered providers).
+ * Target model first; else, only when it was the inherited session model,
+ * the first resolvable `fallbackModels` entry (a zero-extension worker cannot
+ * see extension-registered providers). An explicit `models.*` target never
+ * falls back: billing another model silently would hide the misconfiguration.
  */
-async function resolveExtractionModel(
+async function resolveWithFallback(
   job: WorkerJob,
+  target: {
+    provider: string;
+    modelId: string;
+    explicitModel?: boolean;
+    fallbackModels?: Array<{ provider: string; modelId: string }>;
+  },
   deps: WorkerDeps,
+  what: string,
 ): Promise<{ resolved: ResolvedWorkerModel; fallback: boolean } | undefined> {
-  const ex = job.extract;
   const resolve = deps.resolveModel ?? defaultResolveModel;
-  const primary = await resolve(ex.provider!, ex.modelId!);
+  const primary = await resolve(target.provider, target.modelId).catch(() => undefined);
   if (primary) return { resolved: primary, fallback: false };
-  for (const f of ex.fallbackModels ?? []) {
+  if (target.explicitModel) return undefined;
+  for (const f of target.fallbackModels ?? []) {
     const alt = await resolve(f.provider, f.modelId).catch(() => undefined);
     if (!alt) continue;
     logWorker({
       mode: job.mode,
       sessionId: job.sessionId,
       status: "model_fallback",
-      warning: `session model ${ex.provider}/${ex.modelId} not resolvable in worker; using ${f.provider}/${f.modelId} (cold)`,
+      warning: `${what}: session model ${target.provider}/${target.modelId} not resolvable in worker; using ${f.provider}/${f.modelId} (cold)`,
     });
     return { resolved: alt, fallback: true };
   }
   return undefined;
+}
+
+function modelNotFound(job: WorkerJob, provider: string, modelId: string, explicit: boolean | undefined): string {
+  const error = `model_not_found (${provider}/${modelId}${explicit ? ", configured" : ""})`;
+  logWorker({ mode: job.mode, sessionId: job.sessionId, status: "model_not_found", error });
+  return error;
 }
 
 interface ExtractionOutcome {
@@ -172,21 +193,17 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
   if (job.sessionFile && readSidecar(job.sessionFile).some((e) => e.data.coverage_end_id === ex.coverageEndId)) {
     return {};
   }
-  const picked = await resolveExtractionModel(job, deps);
-  if (!picked) {
-    const error = `model_not_found (${ex.provider}/${ex.modelId})`;
-    logWorker({ mode: job.mode, sessionId: job.sessionId, status: "model_not_found", error });
-    return { failed: { error } };
-  }
+  const picked = await resolveWithFallback(
+    job,
+    { provider: ex.provider, modelId: ex.modelId, explicitModel: ex.explicitModel, fallbackModels: ex.fallbackModels },
+    deps,
+    "extract",
+  );
+  if (!picked) return { failed: { error: modelNotFound(job, ex.provider, ex.modelId, ex.explicitModel) } };
   const { resolved, fallback } = picked;
-  // A fallback model has its own window: gate headroom on the smaller one.
-  const usage =
-    fallback && ex.usage
-      ? {
-          tokens: ex.usage.tokens,
-          contextWindow: Math.min(ex.usage.contextWindow, resolved.model.contextWindow || ex.usage.contextWindow),
-        }
-      : ex.usage;
+  // Not the session model: its own window (gate on the smaller one), no shared prefix.
+  const crossModel = fallback || Boolean(ex.isolated);
+  const usage = crossModel ? clampUsage(ex.usage, resolved.model) : ex.usage;
   const previous = previousOf(ex.previous);
   const signal = AbortSignal.timeout(ex.budgetMs);
 
@@ -227,7 +244,7 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
       stopReason: built.stopReason,
       ...(built.truncated ? { truncated: true } : {}),
       ...(built.refs ? { refs: built.refs } : {}),
-      ...(fallback ? { model: `${resolved.model.provider}/${resolved.model.id}` } : {}),
+      ...(crossModel ? { model: `${resolved.model.provider}/${resolved.model.id}` } : {}),
       // Builder failure is recoverable (one-shot follows): a warning, not an error.
       ...(built.error ? { warning: `builder: ${built.error}` } : {}),
     });
@@ -243,6 +260,7 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
       model: resolved.model,
       thinkingLevel: ex.thinkingLevel,
       sessionId: job.sessionId,
+      crossModel,
       // Already reconciled against the wire snapshot in the parent.
       projection: ex.wireMessages as never,
       previous,
@@ -273,8 +291,8 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
     stopReason: res.stopReason,
     ...(res.truncated ? { truncated: true } : {}),
     ...(res.refs ? { refs: res.refs } : {}),
-    coldRisk: Boolean(fallback) || ex.coldRisk || res.coldRisk,
-    ...(fallback ? { model: `${resolved.model.provider}/${resolved.model.id}` } : {}),
+    coldRisk: crossModel || ex.coldRisk || res.coldRisk,
+    ...(crossModel ? { model: `${resolved.model.provider}/${resolved.model.id}` } : {}),
     ...(res.error ? { error: res.error } : {}),
   });
   if (res.status === "appended") return { entry: res.entry };
@@ -283,14 +301,19 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
 }
 
 async function workerSummarizer(
+  job: WorkerJob,
   ns: NonNullable<NonNullable<WorkerJob["splice"]>["nativeSummary"]>,
   deps: WorkerDeps,
 ): Promise<NativeSummarizer | undefined> {
-  const resolved = await (deps.resolveModel ?? defaultResolveModel)(ns.provider, ns.modelId).catch(() => undefined);
-  if (!resolved?.streamSimple) return undefined;
+  const picked = await resolveWithFallback(job, ns, deps, "native summary");
+  if (!picked) {
+    modelNotFound(job, ns.provider, ns.modelId, ns.explicitModel);
+    return undefined;
+  }
+  if (!picked.resolved.streamSimple) return undefined;
   return createNativeSummarizer({
-    model: resolved.model,
-    streamSimple: resolved.streamSimple,
+    model: picked.resolved.model,
+    streamSimple: picked.resolved.streamSimple,
     thinkingLevel: ns.thinkingLevel,
   });
 }
@@ -361,7 +384,9 @@ export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promi
     });
     const reduced = reduceGraftEntries(loaded.entries.map((e) => e.data));
     const summarizer =
-      sp.nativeSummary && sp.nativeSummary.mode !== "off" ? await workerSummarizer(sp.nativeSummary, deps) : undefined;
+      sp.nativeSummary && sp.nativeSummary.mode !== "off"
+        ? await workerSummarizer(job, sp.nativeSummary, deps)
+        : undefined;
     if ((loaded.entries.length === 0 || isEmptyReduced(reduced)) && !summarizer) {
       logWorker({ mode: job.mode, sessionId: job.sessionId, status: "skipped_empty_ledger" });
       return;

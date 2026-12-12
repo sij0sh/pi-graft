@@ -26,6 +26,10 @@ export interface WorkerExtractJob {
    * zero-extension worker never loads). Cold: no shared KV prefix.
    */
   fallbackModels?: Array<{ provider: string; modelId: string }>;
+  /** provider/modelId came from `models.*` config: never fall back (fail loud with model_not_found). */
+  explicitModel?: boolean;
+  /** Target differs from the session model: cold, clamp headroom, omit session id + thinking budgets. */
+  isolated?: boolean;
   thinkingLevel?: string;
   thinkingBudgets?: Record<string, unknown>;
   maxTokens: number;
@@ -68,6 +72,10 @@ export interface WorkerSpliceJob {
     provider: string;
     modelId: string;
     thinkingLevel?: string;
+    /** From `models.summary`/`models.background`: no fallback when unresolvable. */
+    explicitModel?: boolean;
+    /** Inherited session model only: built-in models to try when it is unresolvable in the worker. */
+    fallbackModels?: Array<{ provider: string; modelId: string }>;
   };
 }
 

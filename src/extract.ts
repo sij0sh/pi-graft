@@ -6,10 +6,12 @@ import type { UncoveredWindow } from "./lineage.ts";
 import {
   applyRefRules,
   ENTRY_SCHEMA_VERSION,
+  findNonCausalPitfalls,
   type GraftDeltaFields,
   type GraftEntry,
   looksTruncatedJson,
   mergeGraftFields,
+  type PitfallIssue,
   parseGraftDeltaOutput,
   type ReducedGraft,
   type RefIndex,
@@ -53,7 +55,7 @@ export const CHECKPOINT_SHAPE = `{
   "dead_ends": [ { "approach": "failed approach", "reason": "why it failed or was abandoned", "paths": ["repo-relative/file.ts"], "evidence_refs": ["ref"] } ],
   "verification": [ { "text": "what was checked", "status": "verified | unverified", "command": "e.g. npm test", "result": "e.g. 62/62 pass", "refs": ["ref of the tool result showing it"] } ],
   "modified_files": [ { "path": "repo-relative/file.ts", "change": "what changed", "refs": ["ref"] } ],
-  "pitfalls": [ { "statement": "trigger → consequence: which action or condition causes what failure, and what to avoid (e.g. 'doing X while Y > N triggers Z')", "paths": ["repo-relative/file.ts"], "evidence_refs": ["ref"] } ],
+  "pitfalls": [ { "id": "P1", "trigger": "action or condition (e.g. 'closing session while context > 20%')", "consequence": "what fails or happens (e.g. 'triggers another splice')", "status": "active | superseded", "supersedes": "optional prior pitfall id", "paths": ["repo-relative/file.ts"], "evidence_refs": ["ref"] } ],
   "invariants": [ { "statement": "explicit human must/never rule still active", "paths": ["repo-relative/file.ts"], "authority": "human | assistant" } ],
   "key_files": [ { "path": "repo-relative/file.ts", "role": "target | dependency | test | reference" } ],
   "rolling_state": {
@@ -67,13 +69,13 @@ export const CHECKPOINT_SHAPE = `{
 /** Rules shared by both producers; `refNoun` names what a ref is for that producer. */
 export function checkpointRules(refNoun: string): string {
   return `Rules:
-1. Items in PREVIOUS STATE are preserved verbatim by code: emit ONLY NEW items from the turns after the previous checkpoint (do NOT re-emit unchanged prior items). Decision ids are stable: never reuse an existing id for a different decision.
-2. If those turns reverse or replace an earlier decision (e.g. D1), emit the new decision with a fresh id and "supersedes": "D1". If an earlier decision's condition was satisfied or its phase is finished, re-emit its id with "status": "superseded".
+1. Items in PREVIOUS STATE are preserved verbatim by code: emit ONLY NEW items from the turns after the previous checkpoint (do NOT re-emit unchanged prior items). Decision (D#) and pitfall (P#) ids are stable: never reuse an existing or retired id for a different item.
+2. If those turns reverse or replace an earlier decision (e.g. D1) or refine/replace an earlier pitfall (e.g. P1), emit the replacement with a fresh id and "supersedes": "D1" / "P1". If an earlier item's condition was satisfied or its phase is finished, re-emit its id with "status": "superseded".
 3. Always emit the full current continuation, rolling_state and topics.
 4. Record WHY: causes of bugs/incidents, rationale and thresholds behind decisions, exact ids and numbers go in "why" / "critical_context". Record every file changed in "modified_files" and every test/build/lint run with its result in "verification".
 5. Refs are ${refNoun}. Cite them only when you are sure: an unknown ref drops the whole item. "verified" requires a ref to the tool result that shows it; otherwise use "unverified".
 6. Do NOT record transient typos or generic tool errors as pitfalls; only non-obvious root causes or constraints.
-7. A pitfall or critical_context item about a threshold, limit or state must name the action it constrains and the consequence of crossing it; a bare fact ("A is at N%, above the M% threshold") is not a pitfall.
+7. Every active pitfall must state trigger → consequence via "trigger" and "consequence" fields (or a causal statement naming the action/condition and what fails/happens). A bare fact ("A is at N%, above the M% threshold") is rejected as a pitfall — put bare facts/numbers in "critical_context" instead.
 8. Keep every string concise and factual. Never invent file paths, commands, numbers or outcomes not present in the session. All file paths must be relative to the session's repo root (e.g. "src/foo.ts"), never prefixed with the repo directory name.
 9. "recover_hints" is OPTIONAL: include it only when the current work returns to something handled much earlier in this session that is no longer visible in detail (files, subsystems, earlier conclusions). Omit it otherwise.`;
 }
@@ -87,12 +89,25 @@ ${checkpointRules("tool call ids from the conversation above (the id of the tool
 10. Output raw JSON only.`;
 
 function compactPrior(previous: ReducedGraft): Record<string, unknown> {
-  const retired = previous.decisions.filter((d) => d.status !== "active").map((d) => d.id);
+  const retiredDecisions = previous.decisions.filter((d) => d.status !== "active").map((d) => d.id);
+  const retiredPitfalls = previous.pitfalls.filter((p) => p.status === "superseded" && p.id).map((p) => p.id!);
   return {
     ...previous,
     decisions: previous.decisions.filter((d) => d.status === "active"),
-    ...(retired.length > 0 ? { retired_decision_ids: retired } : {}),
+    pitfalls: previous.pitfalls.filter((p) => p.status !== "superseded"),
+    ...(retiredDecisions.length > 0 ? { retired_decision_ids: retiredDecisions } : {}),
+    ...(retiredPitfalls.length > 0 ? { retired_pitfall_ids: retiredPitfalls } : {}),
   };
+}
+
+/** Actionable rejection message shared by builder pre-submit and one-shot retry. */
+export function formatPitfallIssues(issues: readonly PitfallIssue[]): string {
+  const list = issues.map((x) => `${x.id} ("${x.statement}")`).join("; ");
+  return (
+    `Non-causal pitfall(s) rejected: ${list}. ` +
+    `Every active pitfall must state trigger → consequence (provide non-empty "trigger" and "consequence" fields, or a causal statement naming the action/condition and what fails/happens). ` +
+    `If it is a bare fact/number, move it to "critical_context" or retire it with "status": "superseded".`
+  );
 }
 
 /** Retired (superseded/rejected) decisions ride as ids only: keeps PREVIOUS STATE small, ids never reused. */
@@ -206,7 +221,14 @@ export interface ExtractInput {
   model: Model<Api> | undefined;
   /** Live session thinking level ("off" → no reasoning option, exactly like the agent loop). */
   thinkingLevel: string | undefined;
-  sessionId: string;
+  /** Session id for provider-side caching; omitted when `crossModel`. */
+  sessionId?: string;
+  /**
+   * Target model differs from the session model: no shared KV prefix. Omits
+   * `sessionId` and `thinkingBudgets` (no cross-model thread/budget state) and
+   * flags the result `coldRisk`. Callers clamp `usage.contextWindow`.
+   */
+  crossModel?: boolean;
   /** Projection messages (`sessionManager.buildSessionProjection().messages`). */
   projection: AgentMessages;
   /** Last `context_with_system` snapshot, if captured this session. */
@@ -259,6 +281,18 @@ function addUsage(acc: ExtractUsage | undefined, u: AssistantMessage["usage"] | 
   };
 }
 
+/** Headroom on a non-session model: gate on the smaller of the two windows. */
+export function clampUsage(
+  usage: { tokens: number | null; contextWindow: number } | undefined,
+  model: Pick<Model<Api>, "contextWindow">,
+): { tokens: number | null; contextWindow: number } | undefined {
+  if (!usage) return usage;
+  return {
+    tokens: usage.tokens,
+    contextWindow: Math.min(usage.contextWindow, model.contextWindow || usage.contextWindow),
+  };
+}
+
 /** Estimated tokens the extraction adds on top of the live context. */
 export function extractionOverheadTokens(prompt: string, maxTokens: number): number {
   return Math.ceil(prompt.length / 4) + maxTokens + 64;
@@ -294,11 +328,13 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
     if (need >= input.usage.contextWindow) return { status: "no_headroom" };
   }
 
-  const { messages: wire, coldRisk } = reconcileWireMessages(input.snapshot, input.projection);
+  const reconciled = reconcileWireMessages(input.snapshot, input.projection);
+  const wire = reconciled.messages;
+  const coldRisk = reconciled.coldRisk || Boolean(input.crossModel);
   const messages: Message[] = [...convertToLlm(wire), userMessage(prompt)];
   const options: ModelsSimpleStreamOptions = {
     maxTokens: input.config.maxTokens,
-    sessionId: input.sessionId,
+    ...(input.sessionId && !input.crossModel ? { sessionId: input.sessionId } : {}),
     // Never continue (or hijack) the main conversation's server-side thread.
     disableContinuation: true,
     signal: input.signal,
@@ -306,7 +342,7 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
   if (input.thinkingLevel && input.thinkingLevel !== "off") {
     options.reasoning = input.thinkingLevel as ModelsSimpleStreamOptions["reasoning"];
   }
-  if (input.thinkingBudgets) options.thinkingBudgets = input.thinkingBudgets;
+  if (input.thinkingBudgets && !input.crossModel) options.thinkingBudgets = input.thinkingBudgets;
   if (input.onPayload) {
     const observe = input.onPayload;
     options.onPayload = (payload) => {
@@ -339,7 +375,23 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
     }
     try {
       if (hasToolCall(reply) && !assistantText(reply)) throw new Error("model attempted a tool call");
-      delta = parseGraftDeltaOutput(assistantText(reply));
+      const parsed = parseGraftDeltaOutput(assistantText(reply));
+      if (attempt === 0) {
+        const pitfallIssues = findNonCausalPitfalls(parsed);
+        if (pitfallIssues.length > 0) {
+          context = {
+            messages: [
+              ...context.messages,
+              retryEcho(reply),
+              userMessage(
+                `${formatPitfallIssues(pitfallIssues)} Do NOT call tools. Reply with ONE raw JSON object only.`,
+              ),
+            ],
+          };
+          continue;
+        }
+      }
+      delta = parsed;
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
       // Still cache-warm: the retry only extends the prefix. Never toggle reasoning here

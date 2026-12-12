@@ -3,7 +3,15 @@ import { dirname } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { compileSplicedFork } from "./assemble.ts";
 import type { AutoTrigger, RecordOutcome, RecordReason } from "./commands.ts";
-import { type BriefConfig, defaultBriefConfig, type ModelPair, type SpliceConfig } from "./config.ts";
+import {
+  type BriefConfig,
+  defaultBriefConfig,
+  type ModelPair,
+  type ModelsConfig,
+  resolveBackgroundModel,
+  type SpliceConfig,
+  workerFallbackModels,
+} from "./config.ts";
 import { checkPreconditions, nextSuppressionFloor, passesAlignedShrinkage, type TriggerKind } from "./guards.ts";
 import { endsMidTask, hasUnresolvedToolCalls, lastMessageEntryId, loadLineageEntries, runTookOver } from "./lineage.ts";
 import type { NativeSummarizer } from "./native-summary.ts";
@@ -124,8 +132,10 @@ export interface SpliceEnv {
   waitIdleMs?: number;
   /** Brief composition (native summary). Default: built-in defaults. */
   getBriefConfig?(ctx: ExtensionContext): Promise<BriefConfig>;
-  /** Native summarizer on the session model; undefined = none available. */
+  /** Native summarizer (`models.summary` → `models.background` → session model); undefined = none available. */
   createSummarizer?(ctx: ExtensionContext): NativeSummarizer | undefined;
+  /** Background model overrides (shutdown worker's native summary). Default: none. */
+  getModelsConfig?(ctx: ExtensionContext): Promise<ModelsConfig>;
 }
 
 export function createSpliceRunner(env: SpliceEnv) {
@@ -234,6 +244,9 @@ export function createSpliceRunner(env: SpliceEnv) {
         minRoundsSinceFork: config.minRoundsSinceFork,
         shrinkageRatio: config.shrinkageRatio,
         suppressedBypassTokens: config.suppressedBypassTokens,
+        onIdle: config.onIdle,
+        onShutdown: config.onShutdown,
+        onMidSession: config.onMidSession,
       },
     );
     if (!decision.fire) return undefined;
@@ -248,19 +261,42 @@ export function createSpliceRunner(env: SpliceEnv) {
     const g = await gate(ctx, "shutdown");
     if (!g) return undefined;
     const { config, usage } = g;
-    const spliceModel = resolveSpliceModel(ctx, config, getPiDefaults(pi));
+    const piDefaults = safe(() => getPiDefaults(pi));
+    const spliceModel = resolveSpliceModel(ctx, config, piDefaults);
     const brief = await briefOf(ctx);
     const model = safe(() => ctx.model);
+    const models = await Promise.resolve(env.getModelsConfig?.(ctx)).catch(() => undefined);
+    const role = resolveBackgroundModel(models, "summary");
+    const sessionThinking = ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "low";
+    // Explicit summary model: fail loud in the worker. Inherited session model:
+    // built-in fallbacks (an extension-registered provider is invisible there).
+    const summaryTarget = role
+      ? {
+          provider: role.provider,
+          modelId: role.id,
+          thinkingLevel: role.thinkingLevel ?? sessionThinking,
+          explicitModel: true,
+        }
+      : model
+        ? {
+            provider: model.provider,
+            modelId: model.id,
+            thinkingLevel: sessionThinking,
+            fallbackModels: workerFallbackModels(model, [
+              config.model,
+              piDefaults,
+              { provider: config.defaultProvider, id: config.defaultModel },
+            ]),
+          }
+        : undefined;
     return {
-      ...(brief.nativeSummary !== "off" && model
+      ...(brief.nativeSummary !== "off" && summaryTarget
         ? {
             nativeSummary: {
               mode: brief.nativeSummary,
               maxTokens: brief.nativeSummaryMaxTokens,
               staleRounds: config.compactMaxUncoveredRounds,
-              provider: model.provider,
-              modelId: model.id,
-              thinkingLevel: ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "low",
+              ...summaryTarget,
             },
           }
         : {}),

@@ -1,4 +1,16 @@
 import type { CustomEntry, SessionEntry } from "@earendil-works/pi-coding-agent";
+import {
+  findNonCausalPitfalls,
+  type LedgerPitfall,
+  MAX_PITFALLS,
+  mergeFreshPitfalls,
+  mergePitfalls,
+  PITFALL_STATUS_SET,
+  type PitfallIssue,
+  parsePitfalls,
+} from "./pitfalls.ts";
+
+export { findNonCausalPitfalls, type LedgerPitfall, MAX_PITFALLS, type PitfallIssue };
 
 /**
  * Ledger wire format. `pi-graft.v2` is written; `pi-graft.v1` and the legacy
@@ -32,12 +44,6 @@ export interface LedgerDecision {
   /** Rationale / cause behind the decision (v2). */
   why?: string;
   /** Session entry ids backing the item (v2). */
-  evidence_refs?: string[];
-}
-
-export interface LedgerPitfall {
-  statement: string;
-  paths: string[];
   evidence_refs?: string[];
 }
 
@@ -188,7 +194,6 @@ export const MAX_TOPICS = 8;
 const MAX_RECOVER_PATHS = 12;
 const MAX_RECOVER_QUERIES = 4;
 export const MAX_DECISIONS = 24;
-export const MAX_PITFALLS = 16;
 export const MAX_INVARIANTS = 16;
 export const MAX_DEAD_ENDS = 16;
 const MAX_KEY_FILES = 24;
@@ -313,7 +318,13 @@ function validCommon(value: Record<string, unknown>): boolean {
   if (!Array.isArray(value.pitfalls)) return false;
   for (const item of value.pitfalls) {
     if (!isRecord(item)) return false;
+    if (item.id !== undefined && (typeof item.id !== "string" || item.id.length === 0)) return false;
     if (typeof item.statement !== "string" || item.statement.length === 0) return false;
+    if (item.trigger !== undefined && typeof item.trigger !== "string") return false;
+    if (item.consequence !== undefined && typeof item.consequence !== "string") return false;
+    if (item.status !== undefined && (typeof item.status !== "string" || !PITFALL_STATUS_SET.has(item.status)))
+      return false;
+    if (item.supersedes !== undefined && typeof item.supersedes !== "string") return false;
     if (!isStringArray(item.paths)) return false;
     if (!isOptionalStringArray(item.evidence_refs)) return false;
   }
@@ -705,22 +716,14 @@ export function parseGraftDelta(raw: Record<string, unknown>): GraftDeltaFields 
     }
   }
 
-  const pitfalls: LedgerPitfall[] = [];
-  if (Array.isArray(raw.pitfalls)) {
-    const seen = new Set<string>();
-    for (const item of raw.pitfalls) {
-      if (pitfalls.length >= MAX_PITFALLS) break;
-      if (!isRecord(item)) continue;
-      const statement = cleanText(item.statement, MAX_TEXT_CHARS);
-      if (!statement || seen.has(statement)) continue;
-      seen.add(statement);
-      pitfalls.push({
-        statement,
-        paths: cleanPaths(item.paths),
-        ...(item.evidence_refs !== undefined ? { evidence_refs: cleanRefs(item.evidence_refs) } : {}),
-      });
-    }
-  }
+  const pitfalls = parsePitfalls(raw.pitfalls, {
+    cleanText,
+    cleanPaths,
+    cleanRefs,
+    mergeRefs,
+    maxTextChars: MAX_TEXT_CHARS,
+    maxWhyChars: MAX_WHY_CHARS,
+  });
 
   const invariants: Array<string | LedgerInvariant> = [];
   if (Array.isArray(raw.invariants)) {
@@ -1009,7 +1012,7 @@ export function mergeGraftFields(
     return {
       topics: delta.topics.slice(0, MAX_TOPICS),
       decisions: delta.decisions.filter((d) => Boolean(d.statement)).slice(-MAX_DECISIONS),
-      pitfalls: capPitfalls([...delta.pitfalls, ...demoted]),
+      pitfalls: mergeFreshPitfalls([...delta.pitfalls, ...demoted]),
       invariants: [...human, ...asst].slice(0, MAX_INVARIANTS),
       dead_ends: normalizeDeltaDeadEnds(delta.dead_ends).slice(-MAX_DEAD_ENDS),
       key_files: delta.key_files.slice(-MAX_KEY_FILES),
@@ -1059,36 +1062,10 @@ export function mergeGraftFields(
   }
   const decisions = decisionOrder.map((id) => decisionsById.get(id)!).slice(-MAX_DECISIONS);
 
-  const pitfalls: LedgerPitfall[] = [];
-  const seenPitfalls = new Map<string, LedgerPitfall>();
-  for (const item of [...previous.pitfalls, ...delta.pitfalls]) {
-    const existing = seenPitfalls.get(item.statement);
-    if (existing) {
-      existing.paths = cleanPaths([...existing.paths, ...item.paths]);
-      if (item.evidence_refs?.length) existing.evidence_refs = mergeRefs(existing.evidence_refs, item.evidence_refs);
-      continue;
-    }
-    const copy: LedgerPitfall = {
-      statement: item.statement,
-      paths: [...item.paths],
-      ...(item.evidence_refs?.length ? { evidence_refs: [...item.evidence_refs] } : {}),
-    };
-    seenPitfalls.set(item.statement, copy);
-    pitfalls.push(copy);
-  }
-  // Human-authority lock on the merge path: demote non-human invariants.
-  for (const inv of normalizeDeltaInvariants(delta.invariants, hasHumanTurn)) {
-    if (inv.authority === "human") continue;
-    if (hasHumanTurn) continue;
-    const existing = seenPitfalls.get(inv.statement);
-    if (existing) {
-      existing.paths = cleanPaths([...existing.paths, ...inv.paths]);
-      continue;
-    }
-    const copy: LedgerPitfall = { statement: inv.statement, paths: [...inv.paths] };
-    seenPitfalls.set(inv.statement, copy);
-    pitfalls.push(copy);
-  }
+  const demotedInvariants = normalizeDeltaInvariants(delta.invariants, hasHumanTurn).filter(
+    (inv) => inv.authority !== "human" && !hasHumanTurn,
+  );
+  const pitfalls = mergePitfalls(previous.pitfalls, delta.pitfalls, demotedInvariants, { cleanPaths, mergeRefs });
 
   const candidateInvariants: LedgerInvariant[] = previous.invariants.map((i) => ({ ...i }));
   for (const inv of normalizeDeltaInvariants(delta.invariants, hasHumanTurn)) {
@@ -1131,7 +1108,7 @@ export function mergeGraftFields(
   return {
     topics,
     decisions,
-    pitfalls: capPitfalls(pitfalls),
+    pitfalls,
     invariants,
     dead_ends: dead_ends.slice(-MAX_DEAD_ENDS),
     key_files,
@@ -1146,18 +1123,6 @@ export function mergeGraftFields(
     rolling_state,
     ...(delta.recover_hints ? { recover_hints: delta.recover_hints } : {}),
   };
-}
-
-const MAX_GLOBAL_PITFALLS = 4;
-
-/** Reserves up to 4 slots for global (`paths: []`) pitfalls so file churn cannot evict them. */
-function capPitfalls(pitfalls: readonly LedgerPitfall[]): LedgerPitfall[] {
-  const globalPitfalls = pitfalls.filter((p) => p.paths.length === 0).slice(-MAX_GLOBAL_PITFALLS);
-  const globalSet = new Set(globalPitfalls.map((p) => p.statement));
-  const scopedPitfalls = pitfalls
-    .filter((p) => !globalSet.has(p.statement))
-    .slice(-(MAX_PITFALLS - globalPitfalls.length));
-  return [...globalPitfalls, ...scopedPitfalls];
 }
 
 /** True when a reduced ledger carries no meaningful state to preserve. */
@@ -1245,8 +1210,13 @@ export function selectForFork(lineageIn: readonly AnyGraftEntry[], workingPaths:
   const activeDecisions = reduced.decisions.filter((d) => d.status === "active");
   // Retired ids ride first so the tail cap drops them before any active one.
   const retiredDecisions = reduced.decisions.filter((d) => d.status !== "active");
+  const activePitfalls = reduced.pitfalls.filter((p) => p.status !== "superseded");
   if (workingPaths.length === 0)
-    return { ...reduced, decisions: [...retiredDecisions, ...activeDecisions].slice(-MAX_DECISIONS) };
+    return {
+      ...reduced,
+      decisions: [...retiredDecisions, ...activeDecisions].slice(-MAX_DECISIONS),
+      pitfalls: activePitfalls,
+    };
   const working = new Set(workingPaths.map((p) => p.trim().replace(/^\.\//, "")));
   const overlaps = (paths: readonly string[]): boolean => paths.some((p) => working.has(p.trim().replace(/^\.\//, "")));
 
@@ -1263,6 +1233,9 @@ export function selectForFork(lineageIn: readonly AnyGraftEntry[], workingPaths:
   // state, so a later `superseded` can never be undone by an older snapshot
   // that still says `active`. Seen-sets dedupe across repeated snapshots.
   const seenDecisions = new Set<string>(reduced.decisions.map((r) => r.id));
+  const seenPitfallIds = new Set<string>(
+    reduced.pitfalls.map((r) => r.id).filter((id): id is string => typeof id === "string" && id.length > 0),
+  );
   const seenPitfalls = new Set<string>(reduced.pitfalls.map((r) => r.statement));
   const seenInvariants = new Set<string>(reduced.invariants.map((r) => r.statement));
   const deadEndKey = (x: LedgerDeadEnd): string => `${x.approach}\u0000${x.reason}`;
@@ -1274,10 +1247,11 @@ export function selectForFork(lineageIn: readonly AnyGraftEntry[], workingPaths:
       seenDecisions.add(d.id);
       if (d.status === "active" && d.paths && overlaps(d.paths)) reactivated.decisions.unshift(d);
     }
-    for (const p of collect(entry.pitfalls)) {
-      if (seenPitfalls.has(p.statement)) continue;
+    for (const p of entry.pitfalls) {
+      if ((p.id && seenPitfallIds.has(p.id)) || seenPitfalls.has(p.statement)) continue;
+      if (p.id) seenPitfallIds.add(p.id);
       seenPitfalls.add(p.statement);
-      reactivated.pitfalls.unshift(p);
+      if (p.status !== "superseded" && p.paths && overlaps(p.paths)) reactivated.pitfalls.unshift(p);
     }
     for (const v of collect(entry.invariants)) {
       if (seenInvariants.has(v.statement)) continue;
@@ -1291,7 +1265,7 @@ export function selectForFork(lineageIn: readonly AnyGraftEntry[], workingPaths:
       reactivated.dead_ends.unshift(x);
     }
   }
-  // Pitfalls: all kept; off-scope ride first so the tail cap drops them
+  // Pitfalls: all active kept; off-scope ride first so the tail cap drops them
   // before in-scope (empty paths and threshold/limit pitfalls count as in
   // scope: they constrain the session, not the file they cite) or reactivated ones.
   const inScope = (p: LedgerPitfall): boolean =>
@@ -1301,8 +1275,8 @@ export function selectForFork(lineageIn: readonly AnyGraftEntry[], workingPaths:
     // Tail-kept caps (`slice(-N)`): reactivated items go last so they survive.
     decisions: [...retiredDecisions, ...activeDecisions, ...reactivated.decisions].slice(-MAX_DECISIONS),
     pitfalls: [
-      ...reduced.pitfalls.filter((p) => !inScope(p)),
-      ...reduced.pitfalls.filter(inScope),
+      ...activePitfalls.filter((p) => !inScope(p)),
+      ...activePitfalls.filter(inScope),
       ...reactivated.pitfalls,
     ].slice(-MAX_PITFALLS),
     invariants: [...reduced.invariants, ...reactivated.invariants].slice(0, MAX_INVARIANTS),

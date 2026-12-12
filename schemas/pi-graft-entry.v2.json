@@ -123,10 +123,34 @@
         "additionalProperties": false,
         "required": ["statement", "paths"],
         "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24
+          },
           "statement": {
             "type": "string",
             "minLength": 1,
             "maxLength": 500
+          },
+          "trigger": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "Action or condition that triggers the pitfall"
+          },
+          "consequence": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "Failure or constraint caused by the trigger"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["active", "superseded"]
+          },
+          "supersedes": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24
           },
           "paths": {
             "type": "array",

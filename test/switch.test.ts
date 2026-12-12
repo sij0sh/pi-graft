@@ -160,6 +160,40 @@ describe("splice guards", () => {
     assert.equal(nextSuppressionFloor(1000, 8000), 9000);
   });
 
+  it("per-trigger gates: enabled, own threshold, token floor (AND), own round immunity", () => {
+    const base = {
+      idleThresholdPercent: 20,
+      midSessionThresholdPercent: 70,
+      minRoundsSinceFork: 2,
+      shrinkageRatio: 0.85,
+      suppressedBypassTokens: 8000,
+      onIdle: { enabled: true, minimumTokens: 20_000 },
+      onShutdown: { enabled: true, thresholdPercent: 40, minimumTokens: 0, minRoundsSinceFork: 1 },
+      onMidSession: { enabled: false, minimumTokens: 0 },
+    };
+    const snap = (percent: number, tokens: number, rounds = 2) => ({
+      percent,
+      tokens,
+      newRoundsSinceFork: rounds,
+      leafId: "a",
+    });
+    // Idle: percent met but below the token floor; both met fires.
+    assert.equal(checkPreconditions("idle", snap(50, 10_000), base).reason, "below_minimum_tokens");
+    assert.equal(checkPreconditions("idle", snap(50, 30_000), base).fire, true);
+    // Token floor alone never fires below the percent threshold.
+    assert.equal(checkPreconditions("idle", snap(10, 90_000), base).reason, "below_idle_threshold");
+    // Shutdown: own threshold, decoupled from idle; one round suffices.
+    assert.equal(checkPreconditions("shutdown", snap(30, 30_000, 1), base).reason, "below_shutdown_threshold");
+    assert.equal(checkPreconditions("shutdown", snap(45, 30_000, 1), base).fire, true);
+    assert.equal(checkPreconditions("idle", snap(45, 30_000, 1), base).reason, "fresh_fork_immunity");
+    // Disabled trigger; manual is never gated by triggers.
+    assert.equal(checkPreconditions("mid_session", snap(90, 90_000), base).reason, "trigger_disabled");
+    assert.equal(checkPreconditions("manual", snap(1, 1, 0), base).fire, true);
+    // Shutdown falls back to the flat idle threshold when unset.
+    const flat = { ...base, onShutdown: { enabled: true, minimumTokens: 0 } };
+    assert.equal(checkPreconditions("shutdown", snap(25, 1), flat).fire, true);
+  });
+
   it("aligned shrinkage compares on one clock (system overhead on both sides)", () => {
     // Provider 120k = 100k span + 20k overhead; fork 90k approx is NOT a shrink at 0.85.
     assert.equal(passesShrinkage(120_000, 90_000, 0.85), true, "raw gate is fooled");

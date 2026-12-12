@@ -195,6 +195,80 @@ describe("worker: record mode", () => {
   });
 });
 
+describe("worker: configured background models", () => {
+  it("explicit model unresolvable: fails loud, never tries fallbacks", async () => {
+    const s = realSession();
+    const tried: string[] = [];
+    const j = job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf });
+    j.extract = {
+      ...j.extract,
+      provider: "cfg",
+      modelId: "bg",
+      explicitModel: true,
+      isolated: true,
+      fallbackModels: [{ provider: "commandcode", modelId: "x" }],
+    };
+    await runWorkerJob(
+      j,
+      deps(
+        { n: 0 },
+        {
+          resolveModel: async (p, id) => {
+            tried.push(`${p}/${id}`);
+            return p === "cfg" ? undefined : fakeResolve({ n: 0 })!(p, id);
+          },
+        },
+      ),
+    );
+    assert.deepEqual(tried, ["cfg/bg"]);
+    assert.equal(readSidecar(s.file).length, 0);
+    assert.match(consumeWorkerFailure(s.file)?.error ?? "", /model_not_found \(cfg\/bg, configured\)/);
+  });
+
+  it("isolated model: omits session id + thinking budgets, clamps headroom to its window", async () => {
+    const s = realSession();
+    const seen: Array<Record<string, unknown>> = [];
+    const resolveModel =
+      (window: number): WorkerDeps["resolveModel"] =>
+      async (provider, id) => ({
+        model: { provider, id, contextWindow: window } as never,
+        completion: {
+          complete: async (_m: unknown, _c: unknown, options: Record<string, unknown>) => {
+            seen.push(options);
+            return {
+              role: "assistant",
+              content: [{ type: "text", text: JSON.stringify(DELTA) }],
+              stopReason: "stop",
+              usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 },
+            } as never;
+          },
+        },
+      });
+    const j = job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf });
+    j.extract = {
+      ...j.extract,
+      provider: "cfg",
+      modelId: "bg",
+      explicitModel: true,
+      isolated: true,
+      thinkingBudgets: { low: 1 },
+      usage: { tokens: 50_000, contextWindow: 200_000 },
+    };
+    await runWorkerJob(j, deps({ n: 0 }, { resolveModel: resolveModel(200_000) }));
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]!.sessionId, undefined);
+    assert.equal(seen[0]!.thinkingBudgets, undefined);
+    assert.equal(readSidecar(s.file).length, 1);
+
+    // Same usage on a 32k background model: no headroom, no call.
+    const s2 = realSession();
+    const j2 = { ...j, sessionFile: s2.file, sessionDir: s2.dir, extract: { ...j.extract, coverageEndId: s2.leaf } };
+    await runWorkerJob(j2, deps({ n: 0 }, { resolveModel: resolveModel(32_000) }));
+    assert.equal(seen.length, 1);
+    assert.equal(readSidecar(s2.file).length, 0);
+  });
+});
+
 describe("worker: shutdown_splice mode", () => {
   const spliceJob = {
     provider: "p",
@@ -311,6 +385,73 @@ describe("worker: shutdown_splice mode", () => {
       ),
     );
     assert.equal(compiles, 0);
+  });
+});
+
+describe("worker: shutdown native summary model", () => {
+  const spliceBase = {
+    provider: "p",
+    model: "m",
+    thinking: "low",
+    tailRounds: 2,
+    currentTokens: 10_000,
+    shrinkageRatio: 0.85,
+    maxTailTokens: 1_000,
+    maxLineageDepth: 4,
+    maxRecoveredTokens: 100,
+    rememberTimeoutMs: 1_000,
+  };
+  const run = async (nativeSummary: NonNullable<WorkerJob["splice"]>["nativeSummary"], resolvable: Set<string>) => {
+    const s = realSession();
+    const tried: string[] = [];
+    let summarizerPassed = false;
+    const calls = { n: 0 };
+    await runWorkerJob(
+      job({
+        sessionFile: s.file,
+        sessionDir: s.dir,
+        leaf: s.leaf,
+        mode: "shutdown_splice",
+        parentPid: 999_999_999,
+        splice: { ...spliceBase, nativeSummary },
+      }),
+      deps(calls, {
+        resolveModel: async (p, id) => {
+          tried.push(`${p}/${id}`);
+          if (!resolvable.has(p)) return undefined;
+          const r = await fakeResolve(calls)!(p, id);
+          return r && { ...r, streamSimple: (() => {}) as never };
+        },
+        compile: (async (input: { nativeSummary?: { summarize?: unknown } }) => {
+          summarizerPassed = Boolean(input.nativeSummary?.summarize);
+          const fork = join(s.dir, "fork.jsonl");
+          writeFileSync(fork, "");
+          return { fork, approxTokens: 100 };
+        }) as never,
+      }),
+    );
+    return { tried, summarizerPassed };
+  };
+  const ns = { mode: "always" as const, maxTokens: 500, staleRounds: 8, thinkingLevel: "low" };
+
+  it("explicit summary model unresolvable: no fallback, no summarizer", async () => {
+    const out = await run(
+      { ...ns, provider: "sum", modelId: "s", explicitModel: true, fallbackModels: [{ provider: "p", modelId: "x" }] },
+      new Set(["p"]),
+    );
+    assert.ok(!out.tried.includes("p/x"));
+    assert.equal(out.summarizerPassed, false);
+    const log = readFileSync(join(process.env.PI_CODING_AGENT_DIR!, "graft-jobs", "worker.log"), "utf8");
+    assert.match(log, /model_not_found \(sum\/s, configured\)/);
+  });
+
+  it("inherited session model unresolvable: falls back to a built-in model", async () => {
+    const out = await run(
+      { ...ns, provider: "ext-only", modelId: "m", fallbackModels: [{ provider: "p", modelId: "x" }] },
+      new Set(["p"]),
+    );
+    assert.ok(out.tried.includes("p/x"));
+    assert.equal(out.summarizerPassed, true);
   });
 });
 

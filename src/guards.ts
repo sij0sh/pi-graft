@@ -5,12 +5,32 @@
 
 export type TriggerKind = "manual" | "idle" | "shutdown" | "mid_session";
 
+/** Per-trigger overrides; unset fields fall back to the flat thresholds. */
+export interface TriggerGate {
+  enabled?: boolean;
+  thresholdPercent?: number;
+  /** Absolute token floor, ANDed with the percent threshold. */
+  minimumTokens?: number;
+  minRoundsSinceFork?: number;
+}
+
 export interface TriggerThresholds {
+  /** Idle + shutdown fallback threshold. */
   idleThresholdPercent: number;
   midSessionThresholdPercent: number;
   minRoundsSinceFork: number;
   shrinkageRatio: number;
   suppressedBypassTokens: number;
+  onIdle?: TriggerGate;
+  onShutdown?: TriggerGate;
+  onMidSession?: TriggerGate;
+}
+
+function gateFor(kind: TriggerKind, t: TriggerThresholds): TriggerGate | undefined {
+  if (kind === "idle") return t.onIdle;
+  if (kind === "shutdown") return t.onShutdown;
+  if (kind === "mid_session") return t.onMidSession;
+  return undefined;
 }
 
 export interface TriggerSnapshot {
@@ -33,10 +53,12 @@ export function checkPreconditions(
   snap: TriggerSnapshot,
   thresholds: TriggerThresholds,
 ): TriggerDecision {
+  const gate = gateFor(kind, thresholds);
+  if (gate?.enabled === false) return { fire: false, reason: "trigger_disabled" };
   if (kind !== "manual" && snap.failedAtLeafId === snap.leafId) {
     return { fire: false, reason: "backoff_same_leaf" };
   }
-  if (kind !== "manual" && snap.newRoundsSinceFork < thresholds.minRoundsSinceFork) {
+  if (kind !== "manual" && snap.newRoundsSinceFork < (gate?.minRoundsSinceFork ?? thresholds.minRoundsSinceFork)) {
     return { fire: false, reason: "fresh_fork_immunity" };
   }
   if (
@@ -47,15 +69,15 @@ export function checkPreconditions(
   ) {
     return { fire: false, reason: "suppressed_no_shrinkage" };
   }
-  if (kind === "idle" || kind === "shutdown") {
-    if (snap.percent === null || snap.percent < thresholds.idleThresholdPercent) {
-      return { fire: false, reason: "below_idle_threshold" };
-    }
+  if (kind === "manual") return { fire: true, reason: "gates_passed" };
+  const flat = kind === "mid_session" ? thresholds.midSessionThresholdPercent : thresholds.idleThresholdPercent;
+  const percent = gate?.thresholdPercent ?? flat;
+  if (snap.percent === null || snap.percent < percent) {
+    return { fire: false, reason: `below_${kind}_threshold` };
   }
-  if (kind === "mid_session") {
-    if (snap.percent === null || snap.percent < thresholds.midSessionThresholdPercent) {
-      return { fire: false, reason: "below_mid_session_threshold" };
-    }
+  const floor = gate?.minimumTokens ?? 0;
+  if (floor > 0 && (snap.tokens === null || snap.tokens < floor)) {
+    return { fire: false, reason: "below_minimum_tokens" };
   }
   return { fire: true, reason: "gates_passed" };
 }

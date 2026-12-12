@@ -13,6 +13,7 @@ import {
   type CompletionInterface,
   checkpointRules,
   type ExtractUsage,
+  formatPitfallIssues,
   isTruncatedReply,
   previousStateJson,
 } from "./extract.ts";
@@ -22,6 +23,7 @@ import {
   applyRefRules,
   buildRefIndex,
   ENTRY_SCHEMA_VERSION,
+  findNonCausalPitfalls,
   type GraftDeltaFields,
   type GraftEntry,
   isEntryCustomType,
@@ -62,6 +64,8 @@ const MAX_DYNAMIC_ROUNDS = 32;
 const CHARS_PER_TOKEN = 3;
 const MAX_INLINE_PREVIOUS_CHARS = 8_000;
 const MAX_RETRY_TOKENS = 16_384;
+/** Bounded pre-submit pitfall retries so a stubborn model still fails open. */
+const MAX_PITFALL_REJECTIONS = 2;
 
 export interface HistoryEntry {
   ref: string;
@@ -501,6 +505,7 @@ export async function runCheckpointBuilder(input: BuilderInput): Promise<Builder
   let stopReason: string | undefined;
   let truncated = false;
   let textOnly = 0;
+  let pitfallRejections = 0;
   const reads: Message[] = [];
   const maxRounds =
     input.maxRounds ?? Math.min(MAX_DYNAMIC_ROUNDS, Math.max(DEFAULT_MAX_ROUNDS, history.requiredTurns().length + 8));
@@ -573,8 +578,10 @@ export async function runCheckpointBuilder(input: BuilderInput): Promise<Builder
     for (const call of calls) {
       const args = (call.arguments ?? {}) as Record<string, unknown>;
       if (call.name === SUBMIT_TOOL.name) {
-        const outcome = submit(history, args);
+        const enforceCausal = pitfallRejections < MAX_PITFALL_REJECTIONS && round < maxRounds - 1;
+        const outcome = submit(history, args, enforceCausal);
         if ("error" in outcome) {
+          if (outcome.pitfallRejected) pitfallRejections += 1;
           messages.push(toolResult(call, outcome.error, true));
           continue;
         }
@@ -650,7 +657,8 @@ export async function runCheckpointBuilder(input: BuilderInput): Promise<Builder
 function submit(
   history: LineageHistory,
   args: Record<string, unknown>,
-): { delta: GraftDeltaFields; report: RefRuleReport } | { error: string } {
+  enforceCausal: boolean,
+): { delta: GraftDeltaFields; report: RefRuleReport } | { error: string; pitfallRejected?: boolean } {
   const missing = history.missingRequired();
   if (missing.length > 0) {
     return {
@@ -664,6 +672,12 @@ function submit(
     delta = parseGraftDelta(raw as Record<string, unknown>);
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
+  }
+  if (enforceCausal) {
+    const pitfallIssues = findNonCausalPitfalls(delta);
+    if (pitfallIssues.length > 0) {
+      return { error: formatPitfallIssues(pitfallIssues), pitfallRejected: true };
+    }
   }
   return applyRefRules(delta, history.refIndex);
 }

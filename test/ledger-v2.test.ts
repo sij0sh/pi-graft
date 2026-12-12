@@ -18,6 +18,7 @@ import {
   ENTRY_CUSTOM_TYPE,
   ENTRY_SCHEMA_VERSION,
   emptyReduced,
+  findNonCausalPitfalls,
   type GraftDeltaFields,
   type GraftEntry,
   isGraftEntry,
@@ -25,6 +26,7 @@ import {
   MAX_DECISIONS,
   MAX_PITFALLS,
   mergeGraftFields,
+  parseGraftDelta,
   parseGraftDeltaOutput,
   reduceGraftEntries,
   selectForFork,
@@ -293,6 +295,102 @@ describe("merge (v2)", () => {
     assert.equal(full.decisions.length, MAX_DECISIONS);
     assert.ok(full.decisions.every((d) => d.status === "active"));
   });
+
+  it("pitfall ids are stable, support supersession, and stay excluded from fork/render once superseded", () => {
+    const first = mergeGraftFields(
+      undefined,
+      delta({
+        pitfalls: [{ id: "P1", statement: "Context is at 24%, above 20% threshold", paths: ["src/config.ts"] }],
+      }),
+      true,
+    );
+    assert.equal(first.pitfalls[0]!.id, "P1");
+    assert.equal(first.pitfalls[0]!.status, "active");
+
+    // Reusing P1 for a different active pitfall allocates P2 instead of overwriting.
+    const collided = mergeGraftFields(
+      first,
+      delta({
+        pitfalls: [
+          {
+            id: "P1",
+            trigger: "closing session while context > 20%",
+            consequence: "triggers another splice",
+            statement: "closing session while context > 20% → triggers another splice",
+            supersedes: "P1",
+            paths: ["src/config.ts"],
+          },
+        ],
+      }),
+      true,
+    );
+    const p1 = collided.pitfalls.find((p) => p.id === "P1")!;
+    const p2 = collided.pitfalls.find((p) => p.id === "P2")!;
+    assert.equal(p1.status, "superseded");
+    assert.equal(p2.status, "active");
+    assert.equal(p2.supersedes, "P1");
+
+    // selectForFork omits superseded pitfalls and never resurrects them from older snapshots.
+    const lineage = [v2({ pitfalls: first.pitfalls }), v2({ pitfalls: collided.pitfalls })];
+    for (const working of [[], ["src/config.ts"]]) {
+      const view = selectForFork(lineage, working);
+      assert.deepEqual(
+        view.pitfalls.map((p) => p.id),
+        ["P2"],
+      );
+      const rendered = renderCheckpoint(view, "fork", {});
+      assert.ok(!rendered.includes("Context is at 24%"));
+      assert.ok(rendered.includes("triggers another splice"));
+    }
+
+    // Retirement stub supersedes by id without needing a statement.
+    const retired = mergeGraftFields(
+      collided,
+      parseGraftDelta({
+        continuation: { goal: "g", approach: "", next_step: "" },
+        rolling_state: { completed: [], in_progress: [], open_issues: [] },
+        pitfalls: [{ id: "P2", status: "superseded", paths: [] }],
+      }),
+      true,
+    );
+    assert.equal(retired.pitfalls.find((p) => p.id === "P2")!.status, "superseded");
+  });
+
+  it("parseGraftDelta synthesizes statement from trigger + consequence and findNonCausalPitfalls rejects bare facts", () => {
+    const parsed = parseGraftDelta({
+      continuation: { goal: "g", approach: "", next_step: "" },
+      rolling_state: { completed: [], in_progress: [], open_issues: [] },
+      pitfalls: [
+        {
+          id: "P1",
+          trigger: "closing session while context > 20%",
+          consequence: "triggers another splice",
+          paths: ["src/config.ts"],
+        },
+        {
+          id: "P2",
+          statement: "Context is at 24%, above the 20% idle splice threshold",
+          paths: ["src/config.ts"],
+        },
+        {
+          id: "P3",
+          statement: "Closing while context > 20% would attempt another splice",
+          paths: ["src/config.ts"],
+        },
+        {
+          id: "P4",
+          status: "superseded",
+          paths: [],
+        },
+      ],
+    });
+    assert.equal(parsed.pitfalls[0]!.statement, "closing session while context > 20% → triggers another splice");
+    const issues = findNonCausalPitfalls(parsed);
+    assert.deepEqual(
+      issues.map((i) => i.id),
+      ["P2"],
+    );
+  });
 });
 
 describe("renderCheckpoint", () => {
@@ -528,16 +626,16 @@ describe("truncation detection", () => {
 
 describe("config: brief", () => {
   it("defaults and env override", async () => {
-    assert.deepEqual(defaultConfig().brief, { nativeSummary: "always", nativeSummaryMaxTokens: 2000 });
+    assert.deepEqual(defaultConfig().brief, { nativeSummary: "fallback", nativeSummaryMaxTokens: 2000 });
     assert.equal(defaultConfig().splice.compactTakeover, "ledger");
     assert.equal(defaultConfig().extract.workerBuilder, true);
-    process.env.PI_GRAFT_NATIVE_SUMMARY = "fallback";
+    process.env.PI_GRAFT_NATIVE_SUMMARY = "always";
     try {
       const cfg = await loadConfig({
         cwd: mkdtempSync(join(tmpdir(), "pg-cfg-")),
         isProjectTrusted: () => false,
       } as never);
-      assert.equal(cfg.brief.nativeSummary, "fallback");
+      assert.equal(cfg.brief.nativeSummary, "always");
     } finally {
       delete process.env.PI_GRAFT_NATIVE_SUMMARY;
     }
@@ -773,6 +871,126 @@ describe("builder agent", () => {
       ],
     );
     assert.deepEqual(out.refs, { rejected: 0, downgraded: 1 });
+  });
+
+  it("pre-submit rejects bare threshold pitfalls and accepts the causal rewrite", async () => {
+    const { file } = lineageFixture();
+    const contexts: Context[] = [];
+    const script: Array<() => AssistantMessage["content"]> = [
+      () => [{ type: "toolCall", id: "r1", name: "read_turn_range", arguments: { start_turn: 1, count: 25 } }],
+      () => [
+        {
+          type: "toolCall",
+          id: "s1",
+          name: "submit_checkpoint",
+          arguments: {
+            checkpoint: {
+              continuation: { goal: "g", approach: "", next_step: "n" },
+              rolling_state: { completed: [], in_progress: [], open_issues: [] },
+              pitfalls: [{ id: "P1", statement: "Context is at 24%, above the 20% idle splice threshold", paths: [] }],
+            },
+          },
+        },
+      ],
+      () => [
+        {
+          type: "toolCall",
+          id: "s2",
+          name: "submit_checkpoint",
+          arguments: {
+            checkpoint: {
+              continuation: { goal: "g", approach: "", next_step: "n" },
+              rolling_state: { completed: [], in_progress: [], open_issues: [] },
+              pitfalls: [
+                {
+                  id: "P1",
+                  trigger: "closing session while context > 20%",
+                  consequence: "triggers another splice",
+                  paths: ["src/config.ts"],
+                },
+              ],
+            },
+          },
+        },
+      ],
+    ];
+    let call = 0;
+    const out = await runCheckpointBuilder({
+      cwd: "/repo",
+      sessionFile: file,
+      model: { provider: "p", id: "m", contextWindow: 100_000, maxTokens: 8192, reasoning: false } as never,
+      completion: {
+        async complete(_m: unknown, ctx: Context) {
+          contexts.push({ ...ctx, messages: [...ctx.messages] });
+          const content = script[call++]!();
+          return {
+            role: "assistant",
+            content,
+            stopReason: "toolUse",
+            usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0 },
+          };
+        },
+      } as never,
+      coverageStartId: "ca1",
+      coverageEndId: "ca3",
+      hasHumanTurn: true,
+      maxTokens: 6144,
+      gitRunner: async () => "",
+    });
+    assert.equal(out.status, "appended", out.error);
+    assert.equal(out.rounds, 3);
+    const rej = contexts[2]!.messages.at(-1) as { role: string; isError: boolean; content: Array<{ text: string }> };
+    assert.equal(rej.isError, true);
+    assert.match(rej.content[0]!.text, /Non-causal pitfall\(s\) rejected: P1/);
+    assert.equal(out.entry!.pitfalls[0]!.statement, "closing session while context > 20% → triggers another splice");
+  });
+
+  it("pre-submit pitfall rejection fails open after 2 retries so stubborn models still submit", async () => {
+    const { file } = lineageFixture();
+    const bareSubmit = (): AssistantMessage["content"] => [
+      {
+        type: "toolCall",
+        id: `s${Math.random()}`,
+        name: "submit_checkpoint",
+        arguments: {
+          checkpoint: {
+            continuation: { goal: "g", approach: "", next_step: "n" },
+            rolling_state: { completed: [], in_progress: [], open_issues: [] },
+            pitfalls: [{ id: "P1", statement: "Context is at 24%, above 20% threshold", paths: [] }],
+          },
+        },
+      },
+    ];
+    const script: Array<() => AssistantMessage["content"]> = [
+      () => [{ type: "toolCall", id: "r1", name: "read_turn_range", arguments: { start_turn: 1, count: 25 } }],
+      bareSubmit,
+      bareSubmit,
+      bareSubmit,
+    ];
+    let call = 0;
+    const out = await runCheckpointBuilder({
+      cwd: "/repo",
+      sessionFile: file,
+      model: { provider: "p", id: "m", contextWindow: 100_000, maxTokens: 8192, reasoning: false } as never,
+      completion: {
+        async complete() {
+          const content = script[call++]!();
+          return {
+            role: "assistant",
+            content,
+            stopReason: "toolUse",
+            usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0 },
+          };
+        },
+      } as never,
+      coverageStartId: "ca1",
+      coverageEndId: "ca3",
+      hasHumanTurn: true,
+      maxTokens: 6144,
+      gitRunner: async () => "",
+    });
+    assert.equal(out.status, "appended", out.error);
+    assert.equal(out.rounds, 4);
   });
 
   it("orphaned fork (missing parentSession) requires Turn 1 opening brief, and read_turns batches + clips head/tail", () => {

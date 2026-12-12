@@ -17,8 +17,8 @@ Handoff: `.agents/artifacts/brief-checkpoint-handoff-2026-12-10.md`.
 
 ## Decision
 
-1. **Native-summary fallback** (`brief.nativeSummary`, default `always`;
-   `fallback` and `off` supported): Pi's summarizer over the parent span (minus
+1. **Native-summary fallback** (`brief.nativeSummary`, default `fallback`;
+   `always` and `off` supported): Pi's summarizer over the parent span (minus
    only the post-trim surviving spliced tail) → Turn 1 `Earlier context:`.
    In `fallback` mode, runs when the ledger is empty, legacy (v1-upgraded), or
    stale. Capped (`nativeSummaryMaxTokens` 2000). Fails closed.
