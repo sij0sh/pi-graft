@@ -75,7 +75,7 @@ export function checkpointRules(refNoun: string): string {
 4. Record WHY: causes of bugs/incidents, rationale and thresholds behind decisions, exact ids and numbers go in "why" / "critical_context". Record every file changed in "modified_files" and every test/build/lint run with its result in "verification".
 5. Refs are ${refNoun}. Cite them only when you are sure: an unknown ref drops the whole item. "verified" requires a ref to the tool result that shows it; otherwise use "unverified".
 6. Do NOT record transient typos or generic tool errors as pitfalls; only non-obvious root causes or constraints.
-7. Every active pitfall must state trigger → consequence via "trigger" and "consequence" fields (or a causal statement naming the action/condition and what fails/happens). A bare fact ("A is at N%, above the M% threshold") is rejected as a pitfall — put bare facts/numbers in "critical_context" instead.
+7. Every active pitfall (new or inherited from PREVIOUS STATE) must state trigger → consequence via "trigger" and "consequence" fields (or a causal statement naming the action/condition and what fails/happens). A bare fact ("A is at N%, above the M% threshold") is rejected as a pitfall — put bare facts/numbers in "critical_context" instead, and supersede/replace any bare active pitfall inherited from PREVIOUS STATE.
 8. Keep every string concise and factual. Never invent file paths, commands, numbers or outcomes not present in the session. All file paths must be relative to the session's repo root (e.g. "src/foo.ts"), never prefixed with the repo directory name.
 9. "recover_hints" is OPTIONAL: include it only when the current work returns to something handled much earlier in this session that is no longer visible in detail (files, subsystems, earlier conclusions). Omit it otherwise.`;
 }
@@ -106,7 +106,8 @@ export function formatPitfallIssues(issues: readonly PitfallIssue[]): string {
   return (
     `Non-causal pitfall(s) rejected: ${list}. ` +
     `Every active pitfall must state trigger → consequence (provide non-empty "trigger" and "consequence" fields, or a causal statement naming the action/condition and what fails/happens). ` +
-    `If it is a bare fact/number, move it to "critical_context" or retire it with "status": "superseded".`
+    `If it is a bare fact/number, move it to "critical_context" or retire it with "status": "superseded". ` +
+    `For an inherited pitfall from PREVIOUS STATE, emit a causal replacement with "supersedes": "<id>" or retire it with {"id": "<id>", "status": "superseded", "paths": []}.`
   );
 }
 
@@ -377,7 +378,9 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
       if (hasToolCall(reply) && !assistantText(reply)) throw new Error("model attempted a tool call");
       const parsed = parseGraftDeltaOutput(assistantText(reply));
       if (attempt === 0) {
-        const pitfallIssues = findNonCausalPitfalls(parsed);
+        const checkedPreview = applyRefRules(parsed, input.refIndex);
+        const mergedPreview = mergeGraftFields(previous, checkedPreview.delta, window.hasHumanTurn);
+        const pitfallIssues = findNonCausalPitfalls(mergedPreview);
         if (pitfallIssues.length > 0) {
           context = {
             messages: [

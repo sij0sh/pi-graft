@@ -993,6 +993,115 @@ describe("builder agent", () => {
     assert.equal(out.rounds, 4);
   });
 
+  it("builder rejects an inherited bare pitfall from previous state even when delta pitfalls are causal, until superseded", async () => {
+    const { file } = lineageFixture();
+    const seenErrors: string[] = [];
+    const script: Array<() => AssistantMessage["content"]> = [
+      () => [{ type: "toolCall", id: "r1", name: "read_turn_range", arguments: { start_turn: 1, count: 25 } }],
+      // Round 2: delta pitfall P7 is already causal, but inherited P6 is bare -> must be rejected.
+      () => [
+        {
+          type: "toolCall",
+          id: "s1",
+          name: "submit_checkpoint",
+          arguments: {
+            checkpoint: {
+              continuation: { goal: "g", approach: "", next_step: "n" },
+              rolling_state: { completed: [], in_progress: [], open_issues: [] },
+              pitfalls: [
+                {
+                  id: "P7",
+                  trigger: "shutting down a pre-fix Pi process",
+                  consequence: "runs stale in-memory code",
+                  paths: [],
+                },
+              ],
+            },
+          },
+        },
+      ],
+      // Round 3: builder supersedes inherited P6 with a causal replacement -> accepted.
+      () => [
+        {
+          type: "toolCall",
+          id: "s2",
+          name: "submit_checkpoint",
+          arguments: {
+            checkpoint: {
+              continuation: { goal: "g", approach: "", next_step: "n" },
+              rolling_state: { completed: [], in_progress: [], open_issues: [] },
+              pitfalls: [
+                {
+                  id: "P7",
+                  trigger: "shutting down a pre-fix Pi process",
+                  consequence: "runs stale in-memory code",
+                  paths: [],
+                },
+                {
+                  id: "P8",
+                  supersedes: "P6",
+                  trigger: "closing an active session above the 20% shutdown-splice threshold",
+                  consequence: "triggers an automatic shutdown splice",
+                  paths: [],
+                },
+              ],
+            },
+          },
+        },
+      ],
+    ];
+    let call = 0;
+    const out = await runCheckpointBuilder({
+      cwd: "/repo",
+      sessionFile: file,
+      model: { provider: "p", id: "m", contextWindow: 100_000, maxTokens: 8192, reasoning: false } as never,
+      previous: {
+        entryId: "prev1",
+        timestamp: "2026-12-10T00:00:00Z",
+        data: v2({
+          pitfalls: [
+            {
+              id: "P6",
+              statement: "Context is at 24%, above the 20% shutdown-splice threshold.",
+              status: "active",
+              paths: [],
+            },
+          ],
+        }),
+      },
+      completion: {
+        async complete(_m: unknown, ctx: { messages: Array<{ role: string; isError?: boolean; content: unknown }> }) {
+          for (const msg of ctx.messages) {
+            if (msg.role === "toolResult" && msg.isError) {
+              const txt = (msg.content as Array<{ text?: string }>).map((b) => b.text ?? "").join("");
+              seenErrors.push(txt);
+            }
+          }
+          const content = script[call++]!();
+          return {
+            role: "assistant",
+            content,
+            stopReason: "toolUse",
+            usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0 },
+          };
+        },
+      } as never,
+      coverageStartId: "ca1",
+      coverageEndId: "ca3",
+      hasHumanTurn: true,
+      maxTokens: 6144,
+      gitRunner: async () => "",
+    });
+    assert.equal(out.status, "appended", out.error);
+    assert.equal(out.rounds, 3);
+    assert.ok(seenErrors.some((e) => e.includes("P6") && e.includes("supersedes")));
+    const p6 = out.entry?.pitfalls.find((p) => p.id === "P6");
+    const p8 = out.entry?.pitfalls.find((p) => p.id === "P8");
+    assert.equal(p6?.status, "superseded");
+    assert.equal(p8?.status, "active");
+    assert.match(p8?.statement ?? "", /triggers an automatic shutdown splice/);
+  });
+
   it("orphaned fork (missing parentSession) requires Turn 1 opening brief, and read_turns batches + clips head/tail", () => {
     const dir = mkdtempSync(join(tmpdir(), "pg-orphan-"));
     const longTestLog = `${"ok line\n".repeat(400)}FINAL SUMMARY: 62/62 pass`;

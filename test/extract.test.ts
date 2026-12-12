@@ -251,6 +251,51 @@ describe("extraction retry + gates", () => {
     assert.equal(calls.length, 2);
     assert.equal(out.entry?.pitfalls[0]?.statement, "closing session while context > 20% → triggers another splice");
   });
+
+  it("nudges once when an inherited pitfall from previous state is bare even if delta pitfalls are empty", async () => {
+    const branch = [msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y")];
+    const superseded = {
+      ...DELTA,
+      pitfalls: [
+        {
+          id: "P2",
+          supersedes: "P1",
+          trigger: "closing session while context > 20%",
+          consequence: "triggers another splice",
+          paths: [],
+        },
+      ],
+    };
+    const { completion, calls } = recordingCompletion([
+      reply(JSON.stringify(DELTA)),
+      reply(JSON.stringify(superseded)),
+    ]);
+    const out = await extractState({
+      ...baseInput(branch, completion),
+      previous: {
+        entryId: "prev1",
+        timestamp: "2026-12-10T00:00:00Z",
+        data: {
+          schema_version: 2,
+          coverage_start_id: null,
+          coverage_end_id: "u0",
+          has_human_turn: true,
+          git_head: null,
+          dirty_files: [],
+          producer_model: "p/m",
+          ...DELTA,
+          pitfalls: [{ id: "P1", statement: "Context is at 24%, above 20% threshold", status: "active", paths: [] }],
+        },
+      } as never,
+    });
+    assert.equal(out.status, "appended");
+    assert.equal(calls.length, 2);
+    assert.equal(out.entry?.pitfalls.find((p) => p.id === "P1")?.status, "superseded");
+    assert.equal(
+      out.entry?.pitfalls.find((p) => p.id === "P2")?.statement,
+      "closing session while context > 20% → triggers another splice",
+    );
+  });
 });
 
 describe("wire snapshot reconciliation", () => {

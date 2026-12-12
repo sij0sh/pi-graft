@@ -400,7 +400,7 @@ Read the session with the read tools (raw entries, oldest session first), then c
 ${CHECKPOINT_SHAPE}
 
 ${checkpointRules("the [ref=...] ids shown in read_turns / read_turn_range / search results (tool call ids also work)")}
-11. Before submitting, read every required turn. Batch reads with read_turns (passing all remaining required turn numbers at once) so you finish in as few rounds as possible. Never re-read a turn you already inspected or that was elided. Turns marked "synthetic" are a prior fork's generated brief: prefer original entries when available.`;
+10. Before submitting, read every required turn. Batch reads with read_turns (passing all remaining required turn numbers at once) so you finish in as few rounds as possible. Never re-read a turn you already inspected or that was elided. Turns marked "synthetic" are a prior fork's generated brief: prefer original entries when available.`;
 
 export interface BuilderInput {
   cwd: string;
@@ -579,14 +579,14 @@ export async function runCheckpointBuilder(input: BuilderInput): Promise<Builder
       const args = (call.arguments ?? {}) as Record<string, unknown>;
       if (call.name === SUBMIT_TOOL.name) {
         const enforceCausal = pitfallRejections < MAX_PITFALL_REJECTIONS && round < maxRounds - 1;
-        const outcome = submit(history, args, enforceCausal);
+        const outcome = submit(history, args, enforceCausal, previous, input.hasHumanTurn);
         if ("error" in outcome) {
           if (outcome.pitfallRejected) pitfallRejections += 1;
           messages.push(toolResult(call, outcome.error, true));
           continue;
         }
         const git = await gitPromise;
-        const semantic = mergeGraftFields(previous, outcome.delta, input.hasHumanTurn);
+        const semantic = outcome.semantic;
         const entry: GraftEntry = {
           schema_version: ENTRY_SCHEMA_VERSION,
           coverage_start_id: input.coverageStartId,
@@ -658,7 +658,11 @@ function submit(
   history: LineageHistory,
   args: Record<string, unknown>,
   enforceCausal: boolean,
-): { delta: GraftDeltaFields; report: RefRuleReport } | { error: string; pitfallRejected?: boolean } {
+  previous: ReturnType<typeof semanticOf> | undefined,
+  hasHumanTurn: boolean,
+):
+  | { delta: GraftDeltaFields; semantic: ReturnType<typeof mergeGraftFields>; report: RefRuleReport }
+  | { error: string; pitfallRejected?: boolean } {
   const missing = history.missingRequired();
   if (missing.length > 0) {
     return {
@@ -673,13 +677,15 @@ function submit(
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
+  const checked = applyRefRules(delta, history.refIndex);
+  const semantic = mergeGraftFields(previous, checked.delta, hasHumanTurn);
   if (enforceCausal) {
-    const pitfallIssues = findNonCausalPitfalls(delta);
+    const pitfallIssues = findNonCausalPitfalls(semantic);
     if (pitfallIssues.length > 0) {
       return { error: formatPitfallIssues(pitfallIssues), pitfallRejected: true };
     }
   }
-  return applyRefRules(delta, history.refIndex);
+  return { ...checked, semantic };
 }
 
 function sizeOf(m: Message): number {
