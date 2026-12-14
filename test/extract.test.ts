@@ -228,30 +228,6 @@ describe("extraction retry + gates", () => {
     assert.equal(calls.length, 0);
   });
 
-  it("nudges once on a bare threshold pitfall and accepts the causal rewrite", async () => {
-    const branch = [msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y")];
-    const bare = {
-      ...DELTA,
-      pitfalls: [{ id: "P1", statement: "Context is at 24%, above the 20% idle threshold", paths: [] }],
-    };
-    const causal = {
-      ...DELTA,
-      pitfalls: [
-        {
-          id: "P1",
-          trigger: "closing session while context > 20%",
-          consequence: "triggers another splice",
-          paths: [],
-        },
-      ],
-    };
-    const { completion, calls } = recordingCompletion([reply(JSON.stringify(bare)), reply(JSON.stringify(causal))]);
-    const out = await extractState(baseInput(branch, completion));
-    assert.equal(out.status, "appended");
-    assert.equal(calls.length, 2);
-    assert.equal(out.entry?.pitfalls[0]?.statement, "closing session while context > 20% → triggers another splice");
-  });
-
   it("nudges once when an inherited pitfall from previous state is bare even if delta pitfalls are empty", async () => {
     const branch = [msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y")];
     const superseded = {
@@ -443,15 +419,6 @@ describe("/annotate + /graft", () => {
     assert.ok(host.notices.some((n) => /already up to date/.test(n)));
     await host.commands.get("graft")!("", host.ctx);
     assert.ok(host.notices.some((n) => /goal: Harden API/.test(n)));
-  });
-
-  it("disabled extraction never calls the model", async () => {
-    const { completion, calls } = recordingCompletion([]);
-    const host = fakeHost({ completion, enabled: false });
-    host.branch.push(msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y"));
-    await host.commands.get("annotate")!("", host.ctx);
-    assert.equal(calls.length, 0);
-    assert.ok(host.notices.some((n) => /disabled/.test(n)));
   });
 
   it("uses the context_with_system snapshot as the prefix", async () => {

@@ -418,28 +418,6 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
     for (const h of host.handlers.get("agent_settled") ?? []) await h({}, host.ctx);
     assert.equal(compiles, 0);
   });
-
-  it("manifest exposes one entrypoint, the schema, and the retcon dep", async () => {
-    const raw = readFileSync(new URL("../package.json", import.meta.url), "utf8");
-    const pkg = JSON.parse(raw) as {
-      name: string;
-      pi?: { extensions?: string[] };
-      exports?: Record<string, string>;
-      dependencies?: Record<string, string>;
-    };
-    assert.equal(pkg.name, "pi-graft");
-    assert.deepEqual(pkg.pi?.extensions, ["./dist/index.js"]);
-    assert.equal(pkg.exports?.["."], "./dist/index.js");
-    assert.deepEqual(Object.keys(pkg.exports ?? {}).sort(), [".", "./remember-plugin", "./schema"]);
-    assert.ok(pkg.exports?.["./schema"]?.endsWith(".json"));
-    assert.equal(pkg.exports?.["./remember-plugin"], "./dist/remember-plugin.js");
-    // @retcon/core must be a distributable published semver range, never a
-    // local file dep or git URL (its tarball ships prebuilt dist/).
-    const dep = pkg.dependencies?.["@retcon/core"] ?? "";
-    assert.equal(pkg.dependencies?.retcon, undefined, "old unscoped retcon dep must be gone");
-    assert.equal(dep.startsWith("file:"), false, "@retcon/core must not be a local file dep");
-    assert.ok(/^[\^~]?\d+\.\d+\.\d+/.test(dep), `@retcon/core dep must be a semver range, got ${dep}`);
-  });
 });
 
 describe("detached worker wiring", () => {

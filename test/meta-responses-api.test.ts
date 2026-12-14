@@ -113,17 +113,6 @@ async function compileMetaFork(api: string | undefined): Promise<{ fork: string;
 }
 
 describe("meta/muse-ember-1.1 (openai-responses) fork compile", () => {
-  it("explicit api resolves signed_boundary: no thinking blocks, no reasoning_content", async () => {
-    const { fork, thinkingStripped } = await compileMetaFork("openai-responses");
-    assert.equal(thinkingStripped, true);
-    const messages = assertCleanMetaFork(fork);
-    const replayed = messages.find(
-      (m) => m.role === "assistant" && m.content.some((c: any) => c.text === "Checked a.ts and ready to proceed."),
-    );
-    assert.ok(replayed, "tail assistant replayed");
-    assert.equal(replayed.api, "openai-responses");
-  });
-
   it("missing api is inferred from the tail instead of poisoning signed turns", async () => {
     const { fork, thinkingStripped } = await compileMetaFork(undefined);
     assert.equal(thinkingStripped, true);

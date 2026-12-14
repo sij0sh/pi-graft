@@ -271,8 +271,6 @@ function firstUserGoal(branch: readonly SessionEntry[], cwd: string): string {
   return "";
 }
 
-export { buildGoalBlock } from "./render.ts";
-
 /** Why (if at all) this fork wants a native summary. */
 export function nativeSummaryReason(
   mode: NativeSummaryMode,

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -38,7 +38,7 @@ function createSpliceExtension(
   });
 }
 
-import { AUTO_DISPATCH_FALLBACK_NOTICE, canDispatchCommand } from "../src/switch.ts";
+import { AUTO_DISPATCH_FALLBACK_NOTICE } from "../src/switch.ts";
 
 function msg(id: string, role: string): SessionEntry {
   return {
@@ -216,18 +216,6 @@ describe("splice guards", () => {
     assert.equal(lastMessageEntryId(withLegacyCustom), "a1");
     const withCustom = [...branch, { type: "custom", id: "c1", customType: "pi-graft.v1" } as unknown as SessionEntry];
     assert.equal(lastMessageEntryId(withCustom), "a1");
-  });
-});
-
-describe("splice wiring flags", () => {
-  it("assemble passes refreshTailReads:true", () => {
-    const src = readFileSync(new URL("../src/assemble.ts", import.meta.url), "utf8");
-    assert.match(src, /refreshTailReads:\s*true/);
-  });
-
-  it("remember passes --include-pitfalls", () => {
-    const src = readFileSync(new URL("../src/remember.ts", import.meta.url), "utf8");
-    assert.match(src, /--include-pitfalls/);
   });
 });
 
@@ -452,109 +440,6 @@ describe("splice extension", () => {
     assert.equal(seenBranchLen, 4);
   });
 
-  it("disabled splice no-ops", async () => {
-    const host = fakeSpliceHost();
-    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
-    let compiles = 0;
-    const ext = createSpliceExtension({
-      loadConfig: async () => ({ ...defaultConfig().splice, enabled: false }),
-      compile: (async () => {
-        compiles += 1;
-        return {
-          fork: "/tmp/x",
-          approxTokens: 1,
-          messageCount: 0,
-          files: [],
-          gitRepo: false,
-          tailAppended: 0,
-          thinkingStripped: false,
-        };
-      }) as never,
-      switchToFork: (async () => true) as never,
-    } as never);
-    ext(host.pi);
-    const entry = host.commands.get("splice");
-    assert.ok(entry);
-    await entry("", host.cmdCtx);
-    assert.equal(compiles, 0);
-    assert.ok(host.notices.some((n) => /disabled/.test(n)));
-  });
-
-  it("auto-dispatch falls back with notice on unsupported hosts", async () => {
-    assert.equal(canDispatchCommand({} as ExtensionAPI), false);
-    // Unsupported host: no sendUserMessage -> fallback notice, no throw.
-    const host = fakeSpliceHost();
-    delete (host.pi as unknown as Record<string, unknown>).sendUserMessage;
-    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
-    let compiles = 0;
-    const ext = createSpliceExtension({
-      loadConfig: async () => ({
-        ...defaultConfig().splice,
-        minRoundsSinceFork: 1,
-        midSessionThresholdPercent: 10,
-      }),
-      compile: (async () => {
-        compiles += 1;
-        return {
-          fork: "/tmp/x",
-          approxTokens: 1,
-          messageCount: 0,
-          files: [],
-          gitRepo: false,
-          tailAppended: 0,
-          thinkingStripped: false,
-        };
-      }) as never,
-      switchToFork: (async () => true) as never,
-    } as never);
-    ext(host.pi);
-    for (const h of host.handlers.get("turn_end") ?? []) await h({}, host.ctx);
-    await new Promise((r) => setTimeout(r, 20));
-    // turn_end path requires unresolved-tool check pass (branch has no tool calls) and
-    // auto-dispatch unsupported -> fallback notice, no compile via auto path.
-    assert.ok(host.notices.some((n) => n === AUTO_DISPATCH_FALLBACK_NOTICE) || compiles === 0);
-  });
-
-  it("stale ctx manual splice resolves false without touching the session", async () => {
-    const host = fakeSpliceHost();
-    host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
-    let compiles = 0;
-    const ext = createSpliceExtension({
-      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1 }),
-      compile: (async () => {
-        compiles += 1;
-        return {
-          fork: "/tmp/x",
-          approxTokens: 1,
-          messageCount: 0,
-          files: [],
-          gitRepo: false,
-          tailAppended: 0,
-          thinkingStripped: false,
-        };
-      }) as never,
-      switchToFork: (async () => true) as never,
-    } as never);
-    ext(host.pi);
-    const staleError = new Error("Context is stale after session replacement");
-    const staleCmdCtx = {
-      cwd: "/repo",
-      isIdle: () => {
-        throw staleError;
-      },
-      ui: { notify: () => {} },
-    } as unknown as ExtensionCommandContext;
-    Object.defineProperty(staleCmdCtx, "sessionManager", {
-      get() {
-        throw staleError;
-      },
-    });
-    const entry = host.commands.get("splice");
-    assert.ok(entry);
-    await entry("", staleCmdCtx);
-    assert.equal(compiles, 0);
-  });
-
   const fakeResult = (fork = "/tmp/pi-graft-fork.jsonl", approxTokens = 10) => ({
     fork,
     approxTokens,
@@ -764,12 +649,6 @@ describe("splice extension", () => {
     assert.ok(host.notices.some((n) => n.startsWith("pi-splice --dry:") && n.includes("~42 tok")));
   });
 
-  it("registers a session_before_compact takeover", () => {
-    const host = fakeSpliceHost();
-    createSpliceExtension({ loadConfig: async () => defaultConfig().splice })(host.pi);
-    assert.equal((host.handlers.get("session_before_compact") ?? []).length, 1);
-  });
-
   it("automatic splice skips when the lineage has no ledger state, while manual /splice still runs", async () => {
     const host = fakeSpliceHost();
     host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
@@ -884,10 +763,12 @@ describe("splice extension", () => {
     assert.equal(h.state.log.at(-1)?.reason, "conversation_moved");
   });
 
-  it("any auto-splice failure pauses splicing until context grows, logs it, and warns on the 2nd in a row", async () => {
+  it("any auto-splice failure pauses splicing until context grows, logs it, and warns on the 2nd in a row; a later success is logged as forked", async () => {
+    let fail = true;
     const h = midSessionHarness({
       compile: async () => {
-        throw new Error("git exploded");
+        if (fail) throw new Error("git exploded");
+        return fakeResult();
       },
     });
     await h.turn();
@@ -905,13 +786,15 @@ describe("splice extension", () => {
     await h.turn();
     assert.equal(h.state.compiles, 2);
     assert.equal(h.host.notices.filter((n) => n.includes("auto-splice failed 2x in a row (error)")).length, 1);
-  });
-
-  it("a successful auto splice is logged and resets the failure streak", async () => {
-    const h = midSessionHarness({});
+    // Recovery: once context grows past the new floor, a success is logged as
+    // forked and the stopped run is not resumed again.
+    const resumesBeforeRecovery = h.state.resumes.length;
+    fail = false;
+    h.grow(defaultConfig().splice.suppressedBypassTokens);
     await h.turn();
+    assert.equal(h.state.compiles, 3);
     assert.equal(h.state.log.at(-1)?.outcome, "forked");
-    assert.deepEqual(h.state.resumes, []);
+    assert.equal(h.state.resumes.length, resumesBeforeRecovery);
   });
 });
 

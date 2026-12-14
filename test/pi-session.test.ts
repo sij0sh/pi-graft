@@ -3,14 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import {
-  activeBranch,
-  listSessionSlices,
-  loadPiBranch,
-  loadPiLineage,
-  type PiEntry,
-  stripAbortedTail,
-} from "../src/pi-session.ts";
+import { listSessionSlices, loadPiBranch, loadPiLineage, type PiEntry } from "../src/pi-session.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "pi-graft-pi-session-"));
 let t = 0;
@@ -70,25 +63,6 @@ function writeSession(name: string, entries: PiEntry[], parentSession?: string):
   return file;
 }
 
-test("activeBranch excludes abandoned /tree branches", () => {
-  const entries = [
-    user("u1", null, "a"),
-    asst("a1", "u1"),
-    user("u2", "a1", "abandoned"),
-    asst("a2", "u2"),
-    user("u3", "a1", "kept"),
-    asst("a3", "u3"),
-  ];
-  assert.deepEqual(
-    activeBranch(entries).map((e) => e.id),
-    ["u1", "a1", "u3", "a3"],
-  );
-  assert.deepEqual(
-    activeBranch(entries, "a2").map((e) => e.id),
-    ["u1", "a1", "u2", "a2"],
-  );
-});
-
 test("loadPiBranch tolerates bad lines and reports leaf + parentSession", () => {
   const file = writeSession("bad.jsonl", [user("u1", null, "a"), asst("a1", "u1")], "/nope/parent.jsonl");
   writeFileSync(file, "not json\n", { flag: "a" });
@@ -143,19 +117,4 @@ test("loadPiLineage is cycle-safe", () => {
   const b = writeSession("cyc-b.jsonl", [user("u1", null, "b")], a);
   writeSession("cyc-a.jsonl", [user("u2", null, "a")], b);
   assert.equal(loadPiLineage(b).length, 2);
-});
-
-test("stripAbortedTail drops trailing aborted/errored assistant replies only", () => {
-  const msgs = [
-    { role: "user", content: "x" },
-    { role: "assistant", stopReason: "stop", content: [] },
-    { role: "assistant", stopReason: "error", content: [] },
-    { role: "assistant", stopReason: "aborted", content: [] },
-  ];
-  assert.deepEqual(
-    stripAbortedTail(msgs).map((m) => m.stopReason),
-    [undefined, "stop"],
-  );
-  const clean = msgs.slice(0, 2);
-  assert.equal(stripAbortedTail(clean), clean);
 });

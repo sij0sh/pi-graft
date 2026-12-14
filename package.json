@@ -1,6 +1,6 @@
 {
   "name": "pi-graft",
-  "version": "0.2.36",
+  "version": "0.2.37",
   "type": "module",
   "description": "Layer-3 session continuity for Pi: cache-warm state extraction plus retcon fork-compaction",
   "keywords": [
@@ -30,7 +30,7 @@
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "prepack": "npm run build",
-    "test:dist": "npm run build && printf '{\"schema_version\":1,\"entries\":[],\"parent_sessions\":{}}' | node dist/remember-plugin.js > /dev/null",
+    "test:dist": "npm run build && node scripts/test-dist.mjs",
     "typecheck": "tsc --noEmit",
     "arch": "node scripts/check-boundaries.mjs",
     "lint": "biome check . && npm run arch",

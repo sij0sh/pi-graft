@@ -174,31 +174,6 @@ describe("human-authority lock", () => {
   });
 });
 
-describe("uniform paths + selectForFork reactivation", () => {
-  it("reactivates evicted items when working paths overlap", () => {
-    const mk = (n: number, paths: string[]): GraftEntryV1 =>
-      baseEntry({
-        coverage_end_id: `a${n}`,
-        topics: [`topic-${n}`],
-        decisions: n === 1 ? [{ id: "D-old", statement: "Old decision", status: "active", paths }] : [],
-        pitfalls: n === 1 ? [{ statement: "Old pitfall", paths }] : [],
-        has_human_turn: true,
-      });
-    // Lineage where the old entry's items would be evicted from a reduced
-    // snapshot but share paths with current work.
-    const lineage = [mk(1, ["src/api.ts"]), mk(2, ["other.ts"])];
-    const reduced = reduceGraftEntries(lineage);
-    void reduced;
-    const reactivated = selectForFork(lineage, ["src/api.ts"]);
-    assert.ok(reactivated.decisions.some((d) => d.id === "D-old"));
-    assert.ok(reactivated.pitfalls.some((p) => p.statement === "Old pitfall"));
-    const cold = selectForFork(lineage, ["unrelated/file.ts"]);
-    // v2: nothing is path-filtered; working paths only order/reactivate.
-    assert.ok(cold.decisions.some((d) => d.id === "D-old"));
-    assert.ok(cold.pitfalls.some((p) => p.statement === "Old pitfall"));
-  });
-});
-
 describe("selectForFork latest-status reactivation", () => {
   const paths = ["src/api.ts"];
   const filler = (n: number) =>

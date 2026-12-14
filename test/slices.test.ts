@@ -161,7 +161,7 @@ describe("prior-slice recovery", () => {
     assert.ok(rec.approxTokens <= 4_000);
   });
 
-  it("budget caps tier-2 lines; no hints or no prior slices recover nothing", () => {
+  it("budget caps tier-2 lines; no hints or no prior slices recover nothing; missing files and carried decisions excluded", () => {
     const fx = pivotFixture();
     const tight = recoverFromPriorSlices({
       sessionFile: fx.sessionFile,
@@ -181,17 +181,27 @@ describe("prior-slice recovery", () => {
       }),
       undefined,
     );
-  });
-
-  it("missing files are not offered for a live read", () => {
-    const fx = pivotFixture();
-    const rec = recoverFromPriorSlices({
+    // Missing files are not offered for a live read.
+    assert.deepEqual(
+      recoverFromPriorSlices({
+        sessionFile: fx.sessionFile,
+        cwd: fx.repo,
+        hints: HINTS,
+        fileExists: () => false,
+      })?.files,
+      [],
+    );
+    // Decisions/dead-ends already carried downstream are skipped.
+    const skipped = recoverFromPriorSlices({
       sessionFile: fx.sessionFile,
       cwd: fx.repo,
       hints: HINTS,
-      fileExists: () => false,
+      skipDecisions: { ids: new Set(["D1"]), statements: new Set() },
+      skipDeadEnds: new Set(["toFixed(2) formatting"]),
     });
-    assert.deepEqual(rec?.files, []);
+    assert.ok(skipped);
+    assert.equal(skipped.decisions.length, 0);
+    assert.equal(skipped.dead_ends.length, 0);
   });
 
   it("compiled fork: billing.ts re-read live, primer in Turn 4, no stale slice-1 toolResult, hints not seeded", async () => {
@@ -227,20 +237,6 @@ describe("prior-slice recovery", () => {
     const seed = lines.filter((l) => l.type === "custom" && l.customType === ENTRY_CUSTOM_TYPE).at(-1);
     assert.ok(seed);
     assert.equal(seed.data.recover_hints, undefined);
-  });
-
-  it("skips decisions the lineage superseded or Turn 1 already carries", () => {
-    const fx = pivotFixture();
-    const rec = recoverFromPriorSlices({
-      sessionFile: fx.sessionFile,
-      cwd: fx.repo,
-      hints: HINTS,
-      skipDecisions: { ids: new Set(["D1"]), statements: new Set() },
-      skipDeadEnds: new Set(["toFixed(2) formatting"]),
-    });
-    assert.ok(rec);
-    assert.equal(rec.decisions.length, 0);
-    assert.equal(rec.dead_ends.length, 0);
   });
 
   it("compiled fork never resurrects a decision superseded in a later slice", async () => {
