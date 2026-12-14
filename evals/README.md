@@ -60,7 +60,7 @@ One JSON file per scenario: `evals/scenario-<name>.json`.
   "expect": [
     { "kind": "exitCode", "value": 0 },
     { "kind": "sessionFileExists" },
-    { "kind": "sessionContains", "match": { "customType": "pi-graft.v1" }, "min": 1 },
+    { "kind": "sessionContains", "match": { "customType": "pi-graft.v2" }, "min": 1 },
     { "kind": "outputMatches", "stream": "either", "pattern": "pi-graft", "soft": true }
   ]
 }
@@ -97,11 +97,11 @@ pi version, model, git sha), `transcript.md`, and copies of the session
 
 | scenario             | proves (live)                                                                                          |
 | -------------------- | ------------------------------------------------------------------------------------------------------ |
-| `graft-status-empty` | `/graft` on a fresh session reports pi-graft state and writes no `pi-graft.v1` entry                   |
-| `extract-annotation` | two turns + `/annotate --force` records (cache-warm) a `pi-graft.v1` custom entry to the session file  |
+| `graft-status-empty` | `/graft` on a fresh session reports pi-graft state and writes no `pi-graft.v2` entry                   |
+| `extract-annotation` | two turns + `/annotate --force` records (cache-warm) a `pi-graft.v2` custom entry to the session file  |
 | `splice-manual`      | `/splice` after a seeded turn exits cleanly with the session intact (fork mention is a soft assertion) |
 
-All assert on **session-file artifacts** (`customType: "pi-graft.v1"` lines in
+All assert on **session-file artifacts** (`customType: "pi-graft.v2"` lines in
 the recorded JSONL), never on mocks — the FakeHost unit tests in `test/`
 already cover logic; these cover the real wiring.
 

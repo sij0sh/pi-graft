@@ -26,7 +26,7 @@ flowchart TD
 
     subgraph LEAF["leaf modules"]
         CFG["src/config.ts"]
-        SCH["src/schema.ts (pi-graft.v2 reducer/merger; v1 upgraded)"]
+        SCH["src/schema.ts barrel (types/parse/clean/refs/merge)"]
         NRM["src/normalize.ts"]
         GIT["src/git.ts"]
     end
@@ -74,7 +74,7 @@ These are enforced by `npm run arch` ([scripts/check-boundaries.mjs](../scripts/
 ## Runtime Flow
 
 - **Extract:** the input is `convertToLlm(snapshot ⊕ projection tail)` plus one user prompt. The snapshot comes from the `context_with_system` hook, so other extensions' transforms are included; the projection fills in what arrived after it. Options: the session's model, `reasoning`, `sessionId` and `thinkingBudgets`, with `disableContinuation: true`.
-- **Record:** `mergeGraftFields` (human-authority lock), staleness re-check, then `pi.appendEntry("pi-graft.v1")`.
+- **Record:** shared `finalizeCheckpoint` (`applyRefRules` → `mergeGraftFields`, human-authority lock) + `stampGraftEntry`, then `pi.appendEntry("pi-graft.v2")`. Extract (cache-warm one-shot) and the worker builder both end here.
 - **Compile:** reads the branch again so it includes the new entry, then `compileSplicedFork`: lineage fold → `CuratedCheckpoint` → `retcon.compileSession({tail, refreshTailReads})` → `seedFork` watermark.
 - **Switch:** mid-session it uses `abort` → `waitForIdle` → `switchSession` → resume. Automatic triggers dispatch `/splice --auto` to get a command context.
 - **Compaction takeover:** refresh (unless overflow) → `renderLedgerSummary` with Pi's `firstKeptEntryId`. An empty or stale ledger defers to native compaction. `session_compact` resets usage-derived thresholds (mid-session bands, suppression floor).

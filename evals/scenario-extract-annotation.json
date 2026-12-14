@@ -1,6 +1,6 @@
 {
   "name": "extract-annotation",
-  "description": "Two short conversational turns, then /annotate --force records a cache-warm pi-graft.v1 entry to the session file.",
+  "description": "Two short conversational turns, then /annotate --force records a cache-warm pi-graft.v2 entry to the session file.",
   "requiresModel": true,
   "config": {
     "extract": { "enabled": true },
@@ -14,6 +14,6 @@
   "expect": [
     { "kind": "exitCode", "value": 0 },
     { "kind": "sessionFileExists" },
-    { "kind": "sessionContains", "match": { "customType": "pi-graft.v1" }, "min": 1 }
+    { "kind": "sessionContains", "match": { "customType": "pi-graft.v2" }, "min": 1 }
   ]
 }

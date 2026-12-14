@@ -283,7 +283,7 @@ Brakes: no automatic fork within 2 rounds of the last one, none during a tool ca
 | `/splice [focus]`           | Record, compile and switch now. `/fork-compact` is an alias.               |
 | `/splice --dry`             | Compile and report the size, then delete the fork. No switch.              |
 | `/annotate --force`         | Record a checkpoint now, and report the share of tokens served from cache. |
-| `/graft` (alias `/reel`)    | Print the latest notes: goal, next step, counts, uncovered rounds.         |
+| `/graft`                    | Print the latest notes: goal, next step, counts, uncovered rounds.         |
 | `~/.pi/agent/pi-graft.json` | Thresholds, tail size, shrink gate. A missing file means defaults.         |
 | `.pi/pi-graft.json`         | Project override, read only after the project is trusted.                  |
 
@@ -342,7 +342,7 @@ A fresh session has no notes yet. Once the session passes 10% of the window, pi-
 pi remove npm:pi-graft
 ```
 
-Session files keep the `pi-graft.v1` entries they already have; they are read and upgraded in memory, nothing rewrites them. Delete `~/.pi/agent/pi-graft.json` to drop saved thresholds.
+Only `pi-graft.v2` entries are read; older `pi-graft.v1`/`pi-reel.v1` entries are ignored (their sessions still work via native compaction). Delete `~/.pi/agent/pi-graft.json` to drop saved thresholds.
 
 <sub>Full config, triggers, guards, debugging and the live-Pi runbook: [docs/reference.md](docs/reference.md).</sub>
 

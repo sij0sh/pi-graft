@@ -47,7 +47,7 @@ pi install npm:pi-graft
 
 ### `remember` Fact-Plugin
 
-`src/remember-plugin.ts` (Node, no deps) mirrors `pi-graft.v2` (and v1) entries into
+`src/remember-plugin.ts` (Node, no deps) mirrors `pi-graft.v2` entries into
 `graft_deltas` / `graft_items` tables plus `leads` and `signals`
 (`paths`, `topics`). It folds with `src/schema.ts` `mergeGraftFields`, so
 supersession and the human-authority lock match the extension exactly.
@@ -55,13 +55,13 @@ supersession and the human-authority lock match the extension exactly.
 Register via any one of:
 
 ```bash
-export REMEMBER_PLUGINS='[{"name":"pi-graft","custom_types":["pi-graft.v2","pi-graft.v1"],"command":["pi-graft-remember-plugin"],"tables":["graft_deltas","graft_items"]}]'
+export REMEMBER_PLUGINS='[{"name":"pi-graft","custom_types":["pi-graft.v2"],"command":["pi-graft-remember-plugin"],"tables":["graft_deltas","graft_items"]}]'
 # (or ["node", "/abs/path/to/node_modules/pi-graft/dist/remember-plugin.js"] when the bin shim is not on PATH;
 #  from a checkout without a build: ["node", "--experimental-strip-types", "--no-warnings", "/abs/path/to/pi-graft/src/remember-plugin.ts"])
 ```
 
 ```bash
-remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v2","pi-graft.v1"],"command":["pi-graft-remember-plugin"]}' query "SELECT * FROM graft_items LIMIT 5"
+remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v2"],"command":["pi-graft-remember-plugin"]}' query "SELECT * FROM graft_items LIMIT 5"
 ```
 
 ```json
@@ -69,14 +69,14 @@ remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v2","pi-graft.v1
   "plugins": [
     {
       "name": "pi-graft",
-      "custom_types": ["pi-graft.v2", "pi-graft.v1"],
+      "custom_types": ["pi-graft.v2"],
       "command": ["pi-graft-remember-plugin"]
     }
   ]
 }
 ```
 
-`schemas/pi-graft-entry.v2.json` is the wire SSOT (v1 read and upgraded in memory); extension and plugin share `src/schema.ts`.
+`schemas/pi-graft-entry.v1.json` was deleted; `pi-graft.v2` is the only schema. Extension and plugin share `src/schema.ts` (barrel over `schema-types/parse/clean/refs/merge.ts`).
 Node refuses type-stripping under `node_modules/`, so npm installs run the compiled `dist/remember-plugin.js` (via the `pi-graft-remember-plugin` bin shim, plain Node, no strip-types flags); `--experimental-strip-types .../src/remember-plugin.ts` works only from a checkout.
 
 > **XDG note:** `remember` today reads plugins from `$REMEMBER_PLUGINS`,
@@ -118,8 +118,6 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "onShutdown": { "enabled": true, "thresholdPercent": 20, "minimumTokens": 0, "minRoundsSinceFork": 1 },
     "onMidSession": { "enabled": true, "thresholdPercent": 70 },
     "model": { "provider": "commandcode", "id": "deepseek/deepseek-v4.1-flash" },
-    "idleThresholdPercent": 20,
-    "midSessionThresholdPercent": 70,
     "minRoundsSinceFork": 2,
     "shrinkageRatio": 0.85,
     "suppressedBypassTokens": 8000,
@@ -129,8 +127,6 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "maxLineageDepth": 16,
     "maxRecoveredTokens": 800,
     "rememberTimeoutMs": 8000,
-    "defaultProvider": "commandcode",
-    "defaultModel": "deepseek/deepseek-v4.1-flash",
     "compactTakeover": "ledger",
     "compactMaxUncoveredRounds": 8
   }
@@ -153,8 +149,8 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
 
   Configured model not in the registry → `model_not_found` (notified /
   logged / failure marker); never silently billed to the session model.
-  Built-in fallbacks (see Detached worker) apply only to an inherited session
-  model. Target ≠ session model → headroom gated on the smaller window,
+  The only fallback is Pi's own default model, and only for an inherited
+  session model (see Detached worker). Target ≠ session model → headroom gated on the smaller window,
   `coldRisk`, no session id / `thinkingBudgets` sent, and the 4.5 min
   cache-TTL gate is skipped (session cache irrelevant).
 - Env (split vars; ids may contain `/` `:`): `PI_GRAFT_BG_PROVIDER` /
@@ -162,18 +158,16 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
   `PI_GRAFT_EXTRACT_*`. Both blank = reset to session model; one alone
   throws naming both.
 - `splice.onIdle` / `onShutdown` / `onMidSession`: per-trigger `enabled`,
-  `thresholdPercent` (unset = flat `idleThresholdPercent` for idle+shutdown,
-  `midSessionThresholdPercent` for mid-session), `minimumTokens` (absolute
+  `thresholdPercent` (required; no flat fallback), `minimumTokens` (absolute
   floor, ANDed with percent; 0 = none), `minRoundsSinceFork` (unset =
   `splice.minRoundsSinceFork`; shutdown default 1 so a resumed session still
-  exits onto a fork). Flat key + differing per-trigger threshold in one file
-  → throws. Manual `/splice` and `compactTakeover` ignore these. Env:
+  exits onto a fork). Manual `/splice` and `compactTakeover` ignore these. Env:
   `PI_GRAFT_SPLICE_ON_IDLE`, `_ON_SHUTDOWN`, `_ON_MID_SESSION` (true/false/1/0),
   `PI_GRAFT_SPLICE_IDLE_MIN_TOKENS`, `PI_GRAFT_SPLICE_SHUTDOWN_MIN_TOKENS`.
 - `brief.nativeSummary`: Pi's native compaction summary of the parent span
   (minus only the post-trim surviving spliced tail) goes into fork Turn 1 under
   `Earlier context:`. `"fallback"` (default) = only when the ledger is empty,
-  legacy (v1-upgraded), or stale (`> compactMaxUncoveredRounds` uncovered
+  or stale (`> compactMaxUncoveredRounds` uncovered
   rounds); `"always"` = every fork; `"off"`. Summary failure:
   brief goes out without it; empty ledger + no summary: no fork. Env
   `PI_GRAFT_NATIVE_SUMMARY` overrides (bench arms). Prompt asks for 80% of
@@ -185,8 +179,8 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
   summary with Pi's `firstKeptEntryId`. Ledger behind → one cache-warm
   extraction first (not on overflow). Overflow uses the latest entry; none →
   native. `"native"` leaves Pi's summarizer alone.
-- Splice (fork target) model: `splice.model` > session model (`/model`) > Pi
-  `defaultProvider`/`defaultModel` > builtin. The fork target's Pi `api` id
+- Splice (fork target) model: `splice.model` > session model (`/model`) >
+  Pi's default model. None resolvable → fail closed to native Pi (no fork). The fork target's Pi `api` id
   travels with whichever branch wins (session model: `ctx.model.api`;
   `splice.model`: its optional `api` field) and is passed to retcon; when no
   branch names one, retcon infers it from the spliced tail. This matters for
@@ -195,25 +189,18 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
 - Env: `PI_GRAFT_EXTRACT_ENABLED`, `PI_GRAFT_SPLICE_ENABLED`.
 - Auth: Pi's own (`auth.json` / `/login`).
 
-### Deprecated (accepted, warned once)
+### Removed compatibility
 
-- `ledger` block → remapped onto `extract` (`enabled`, `maxTokens`,
-  `notifyOnAnnotate`→`notifyOnExtract`); `model`, `thinkingLevel`,
-  `tokenDeltaThreshold`, `roundDeltaThreshold`, `maxDistilledChars` ignored.
-- `splice.flushLedgerBeforeSplice`, `splice.ledgerFlushTimeoutMs`: ignored.
-- `PI_GRAFT_LEDGER_ENABLED` (+ `PI_REEL_*`/`PI_LEDGER_*`) → `extract.enabled`;
-  `*_LEDGER_PROVIDER`/`*_LEDGER_MODEL` ignored (use `PI_GRAFT_EXTRACT_*` /
-  `PI_GRAFT_BG_*`).
-- `pi-graft:flush` / `pi-reel:flush` / `pi-ledger:flush` events: gone.
-
-### pi-reel compatibility
-
-`pi-reel.v1` entries still read; `pi-reel.json` loaded when `pi-graft.json`
-absent; `/reel` aliases `/graft`.
+Pre-v2 config/entry forms are no longer accepted: unknown top-level or
+per-section config keys throw (only `extract|splice|brief|models`), the
+`ledger` block, `pi-reel.json`, flat splice thresholds,
+`splice.defaultProvider/defaultModel`, and `PI_REEL_*`/`PI_LEDGER_*` env
+vars are not bridged. `pi-graft.v1` session entries are ignored. `/reel`
+was deleted; `/graft` is the only status command. See ADR 0008.
 
 ## Commands
 
-- `/graft` (alias `/reel`) — latest ledger entry: goal, next step, counts,
+- `/graft` — latest ledger entry: goal, next step, counts,
   uncovered rounds.
 - `/annotate [--force]` — record a checkpoint now; reports cache-hit %.
 - `/splice [focus]` (alias `/fork-compact`) — record → compile → switch now.
@@ -261,7 +248,7 @@ One reduced checkpoint, two consumers: fork Turn 1 and the
 - Fork selection path-filters nothing: all items kept (count caps). Pitfalls
   touching working paths, global ones and threshold/limit ones win the cap
   over off-scope ones.
-- v1 entries read and upgraded in memory; nothing rewrites session files.
+- Only `pi-graft.v2` entries are read and reduced; anything else is ignored.
 
 ## Detached worker
 
@@ -274,10 +261,10 @@ Background records + shutdown splice run in a detached `unref()` Node child
   0600). Worker unlinks it on read; orphans >1h reaped.
 - Worker loads zero extensions; rebuilds `ModelRuntime` + `ModelRegistry`
   from the agent dir (models.json/auth.json). Extension-registered providers
-  are not visible → fall back, in order, to `splice.model`, Pi settings
-  default, `splice.defaultProvider/defaultModel` (cold, no shared KV prefix;
-  headroom gated on the smaller window; `model_fallback` logged). None
-  resolvable → `model_not_found` (logged, failure marker). Pi peer deps
+  are not visible → a configured model fails loud (`model_not_found`,
+  logged, failure marker); an inherited session model falls back once to
+  Pi's default model (cold; headroom gated on the smaller window;
+  `model_fallback` logged). Pi peer deps
   resolved via Pi's own install (resolve hook).
 - `PI_GRAFT_WORKER=1` in the child: the extension never mounts there.
 - Record mode → builder agent (`src/builder.ts`, `extract.workerBuilder`):
@@ -361,7 +348,7 @@ via unit/contract tests.
 1. `/annotate` after a few turns: notice shows `cache ≥90%`.
 2. `/splice --dry` at ~50% usage: tokens + model reported; no switch.
 3. `/compact`: `pi-graft: ledger compaction` notice.
-4. Mid-session (`splice.midSessionThresholdPercent: 1`): run stops, forks,
+4. Mid-session (`splice.onMidSession.thresholdPercent: 1`): run stops, forks,
    resumes; no literal `/splice --auto` reaches the model.
 5. Signed-boundary model (Claude/Gemini): no signature/alternation errors.
 6. Overflow with no entry → native compaction; with entry → ledger summary.
