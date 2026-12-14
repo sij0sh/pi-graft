@@ -5,9 +5,8 @@ import { findLatestEntry, type GraftEntry, type StoredGraftEntry } from "./schem
 import { isContextStale } from "./switch.ts";
 
 /**
- * Slash commands: `/splice` (+ `/fork-compact`), `/annotate`, `/graft`
- * (+ legacy `/reel`). Thin adapters over the pipeline closures that
- * `index.ts` owns; no state lives here.
+ * Slash commands: `/splice` (+ `/fork-compact`), `/annotate`, `/graft`.
+ * Thin adapters over the pipeline closures that `index.ts` owns; no state lives here.
  */
 
 export type RecordReason = "manual" | "splice" | "compact" | "idle" | "mid_session" | "shutdown";
@@ -116,10 +115,6 @@ export function registerCommands(pi: ExtensionAPI, host: CommandHost): void {
   };
   pi.registerCommand("graft", {
     description: "Show the latest pi-graft ledger state and uncovered rounds on this branch",
-    handler: graftStatusHandler,
-  });
-  pi.registerCommand("reel", {
-    description: "Legacy alias for /graft",
     handler: graftStatusHandler,
   });
 }

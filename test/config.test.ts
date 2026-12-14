@@ -14,15 +14,13 @@ function trustedProject(raw: unknown, fileName = "pi-graft.json"): { cwd: string
 }
 
 describe("splice.model config", () => {
-  it("defaults to unset; builtin provider/model unchanged", () => {
+  it("defaults to unset (session/Pi-default model, else fail closed)", () => {
     const splice = defaultConfig().splice;
     assert.equal(splice.model, undefined);
-    assert.equal(splice.defaultProvider, "commandcode");
-    assert.equal(splice.defaultModel, "deepseek/deepseek-v4.1-flash");
     assert.equal(splice.maxRecoveredTokens, 800);
   });
 
-  it("project pi-graft.json splice.model wins over the builtin default", async () => {
+  it("project pi-graft.json splice.model wins", async () => {
     const config = await loadConfig(trustedProject({ splice: { model: { provider: "A", id: "a" } } }));
     assert.deepEqual(config.splice.model, { provider: "A", id: "a" });
   });
@@ -57,19 +55,14 @@ describe("splice.model config", () => {
     await assert.rejects(loadConfig(trustedProject({ splice: { model: "A/a" } })), /splice\.model must be an object/);
   });
 
-  it("legacy pi-reel.json is still loaded when pi-graft.json is absent", async () => {
+  it("legacy pi-reel.json is ignored (pi-graft.json only)", async () => {
     const config = await loadConfig(trustedProject({ splice: { model: { provider: "A", id: "a" } } }, "pi-reel.json"));
-    assert.deepEqual(config.splice.model, { provider: "A", id: "a" });
+    assert.equal(config.splice.model, undefined);
   });
 
-  it("pi-graft.json wins when both primary and legacy files exist", async () => {
-    const ctx = trustedProject({ splice: { model: { provider: "A", id: "a" } } }, "pi-graft.json");
-    writeFileSync(
-      join(ctx.cwd, CONFIG_DIR_NAME, "pi-reel.json"),
-      `${JSON.stringify({ splice: { model: { provider: "L", id: "l" } } })}\n`,
-    );
-    const config = await loadConfig(ctx);
-    assert.deepEqual(config.splice.model, { provider: "A", id: "a" });
+  it("unknown top-level settings throw", async () => {
+    await assert.rejects(loadConfig(trustedProject({ ledger: { enabled: true } })), /unknown setting "ledger"/);
+    await assert.rejects(loadConfig(trustedProject({ splic: {} })), /unknown setting "splic"/);
   });
 });
 
@@ -77,9 +70,8 @@ describe("extract config", () => {
   it("defaults: enabled, record-only thresholds below the splice thresholds", () => {
     const c = defaultConfig();
     assert.equal(c.extract.enabled, true);
-    assert.ok(c.extract.idleThresholdPercent < c.splice.idleThresholdPercent);
-    assert.ok(c.extract.midSessionThresholdPercent < c.splice.midSessionThresholdPercent);
-    assert.deepEqual(c.deprecations, []);
+    assert.ok(c.extract.idleThresholdPercent < c.splice.onIdle.thresholdPercent);
+    assert.ok(c.extract.midSessionThresholdPercent < c.splice.onMidSession.thresholdPercent);
   });
 
   it("extract block parses and validates", async () => {
@@ -89,22 +81,12 @@ describe("extract config", () => {
     await assert.rejects(loadConfig(trustedProject({ extract: { bogus: 1 } })), /unknown setting "bogus"/);
   });
 
-  it("legacy ledger block remaps enabled/maxTokens/notifyOnAnnotate and flags ignored keys", async () => {
-    const c = await loadConfig(
-      trustedProject({
-        ledger: { enabled: false, maxTokens: 999, notifyOnAnnotate: true, model: { provider: "A", id: "a" } },
-      }),
+  it("legacy ledger block and splice flush keys throw as unknown settings", async () => {
+    await assert.rejects(loadConfig(trustedProject({ ledger: { enabled: false } })), /unknown setting "ledger"/);
+    await assert.rejects(
+      loadConfig(trustedProject({ splice: { flushLedgerBeforeSplice: false } })),
+      /unknown setting "flushLedgerBeforeSplice"/,
     );
-    assert.equal(c.extract.enabled, false);
-    assert.equal(c.extract.maxTokens, 999);
-    assert.equal(c.extract.notifyOnExtract, true);
-    assert.ok(c.deprecations.some((d) => /ledger\.model is ignored/.test(d)));
-  });
-
-  it("legacy splice flush keys are accepted but ignored", async () => {
-    const c = await loadConfig(trustedProject({ splice: { flushLedgerBeforeSplice: false, ledgerFlushTimeoutMs: 5 } }));
-    assert.ok(c.deprecations.some((d) => /flushLedgerBeforeSplice is ignored/.test(d)));
-    assert.ok(!("flushLedgerBeforeSplice" in c.splice));
   });
 });
 
@@ -209,18 +191,22 @@ describe("models config", () => {
     );
   });
 
-  it("legacy ledger model env vars still warn", async () => {
-    const c = await withEnv({ PI_REEL_LEDGER_MODEL: "x" }, () => loadConfig(trustedProject({})));
-    assert.ok(c.deprecations.some((d) => d.startsWith("PI_REEL_LEDGER_MODEL is ignored")));
+  it("legacy PI_REEL_*/PI_LEDGER_* env vars are ignored", async () => {
+    const c = await withEnv({ PI_REEL_LEDGER_MODEL: "x", PI_LEDGER_ENABLED: "0", PI_REEL_SPLICE_ENABLED: "0" }, () =>
+      loadConfig(trustedProject({})),
+    );
+    assert.equal(c.extract.enabled, true);
+    assert.equal(c.splice.enabled, true);
+    assert.deepEqual(c.models, {});
   });
 });
 
 describe("splice trigger config", () => {
   it("defaults: all triggers on, no token floor, shutdown needs one round", () => {
     const s = defaultConfig().splice;
-    assert.deepEqual(s.onIdle, { enabled: true, minimumTokens: 0 });
-    assert.deepEqual(s.onShutdown, { enabled: true, minimumTokens: 0, minRoundsSinceFork: 1 });
-    assert.deepEqual(s.onMidSession, { enabled: true, minimumTokens: 0 });
+    assert.deepEqual(s.onIdle, { enabled: true, thresholdPercent: 20, minimumTokens: 0 });
+    assert.deepEqual(s.onShutdown, { enabled: true, thresholdPercent: 20, minimumTokens: 0, minRoundsSinceFork: 1 });
+    assert.deepEqual(s.onMidSession, { enabled: true, thresholdPercent: 70, minimumTokens: 0 });
   });
 
   it("parses per-trigger blocks", async () => {
@@ -234,25 +220,30 @@ describe("splice trigger config", () => {
       }),
     );
     assert.deepEqual(c.splice.onIdle, { enabled: false, thresholdPercent: 30, minimumTokens: 20_000 });
-    assert.deepEqual(c.splice.onShutdown, { enabled: true, minimumTokens: 5_000, minRoundsSinceFork: 3 });
+    assert.deepEqual(c.splice.onShutdown, {
+      enabled: true,
+      thresholdPercent: 20,
+      minimumTokens: 5_000,
+      minRoundsSinceFork: 3,
+    });
     assert.equal(c.splice.onMidSession.thresholdPercent, 80);
   });
 
-  it("flat idleThresholdPercent feeds idle and shutdown; same-value duplicate is fine; conflict throws", async () => {
-    const c = await loadConfig(trustedProject({ splice: { idleThresholdPercent: 25 } }));
-    assert.equal(c.splice.idleThresholdPercent, 25);
-    assert.equal(c.splice.onIdle.thresholdPercent, undefined);
-    assert.equal(c.splice.onShutdown.thresholdPercent, undefined);
-    await loadConfig(trustedProject({ splice: { idleThresholdPercent: 25, onIdle: { thresholdPercent: 25 } } }));
+  it("thresholds live only on the per-trigger gates; flat splice keys throw", async () => {
+    const c = await loadConfig(trustedProject({ splice: { onIdle: { thresholdPercent: 25 } } }));
+    assert.equal(c.splice.onIdle.thresholdPercent, 25);
+    assert.equal(c.splice.onShutdown.thresholdPercent, 20);
     await assert.rejects(
-      loadConfig(trustedProject({ splice: { idleThresholdPercent: 25, onShutdown: { thresholdPercent: 30 } } })),
-      /idleThresholdPercent \(25\) conflicts with onShutdown\.thresholdPercent \(30\)/,
+      loadConfig(trustedProject({ splice: { idleThresholdPercent: 25 } })),
+      /unknown setting "idleThresholdPercent"/,
     );
     await assert.rejects(
-      loadConfig(
-        trustedProject({ splice: { midSessionThresholdPercent: 60, onMidSession: { thresholdPercent: 70 } } }),
-      ),
-      /conflicts with onMidSession\.thresholdPercent/,
+      loadConfig(trustedProject({ splice: { midSessionThresholdPercent: 60 } })),
+      /unknown setting "midSessionThresholdPercent"/,
+    );
+    await assert.rejects(
+      loadConfig(trustedProject({ splice: { defaultProvider: "p", defaultModel: "m" } })),
+      /unknown setting "defaultProvider"/,
     );
   });
 

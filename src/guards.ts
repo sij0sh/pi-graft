@@ -5,25 +5,22 @@
 
 export type TriggerKind = "manual" | "idle" | "shutdown" | "mid_session";
 
-/** Per-trigger overrides; unset fields fall back to the flat thresholds. */
+/** Per-trigger gate; `thresholdPercent` is required (no flat fallback). */
 export interface TriggerGate {
   enabled?: boolean;
-  thresholdPercent?: number;
+  thresholdPercent: number;
   /** Absolute token floor, ANDed with the percent threshold. */
   minimumTokens?: number;
   minRoundsSinceFork?: number;
 }
 
 export interface TriggerThresholds {
-  /** Idle + shutdown fallback threshold. */
-  idleThresholdPercent: number;
-  midSessionThresholdPercent: number;
   minRoundsSinceFork: number;
   shrinkageRatio: number;
   suppressedBypassTokens: number;
-  onIdle?: TriggerGate;
-  onShutdown?: TriggerGate;
-  onMidSession?: TriggerGate;
+  onIdle: TriggerGate;
+  onShutdown: TriggerGate;
+  onMidSession: TriggerGate;
 }
 
 function gateFor(kind: TriggerKind, t: TriggerThresholds): TriggerGate | undefined {
@@ -70,8 +67,7 @@ export function checkPreconditions(
     return { fire: false, reason: "suppressed_no_shrinkage" };
   }
   if (kind === "manual") return { fire: true, reason: "gates_passed" };
-  const flat = kind === "mid_session" ? thresholds.midSessionThresholdPercent : thresholds.idleThresholdPercent;
-  const percent = gate?.thresholdPercent ?? flat;
+  const percent = gate!.thresholdPercent;
   if (snap.percent === null || snap.percent < percent) {
     return { fire: false, reason: `below_${kind}_threshold` };
   }

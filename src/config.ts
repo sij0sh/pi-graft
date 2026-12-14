@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { CONFIG_DIR_NAME, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { applyEnvOverrides } from "./config-env.ts";
 
 /** Must cover reasoning_content + the JSON delta (DeepSeek truncated mid-object at 2_048). */
 export const DEFAULT_MAX_TOKENS = 6_144;
@@ -44,23 +45,6 @@ export function resolveBackgroundModel(models: ModelsConfig | undefined, role: M
   return models[role] ?? models.background;
 }
 
-/** Distinct non-session model pairs, in priority order, for the worker's fallback. */
-export function workerFallbackModels(
-  session: { provider: string; id: string },
-  candidates: ReadonlyArray<ModelPair | undefined>,
-): Array<{ provider: string; modelId: string }> {
-  const seen = new Set([`${session.provider}/${session.id}`]);
-  const out: Array<{ provider: string; modelId: string }> = [];
-  for (const c of candidates) {
-    const provider = c?.provider?.trim();
-    const modelId = c?.id?.trim();
-    if (!provider || !modelId || seen.has(`${provider}/${modelId}`)) continue;
-    seen.add(`${provider}/${modelId}`);
-    out.push({ provider, modelId });
-  }
-  return out;
-}
-
 /**
  * Cache-warm state extraction (record step). Runs on the live session model
  * + thinking level unless `models.extract` (in-process) or `models.builder` /
@@ -81,23 +65,11 @@ export interface ExtractConfig {
   workerBuilder: boolean;
 }
 
-export function defaultExtractConfig(): ExtractConfig {
-  return {
-    enabled: true,
-    maxTokens: DEFAULT_MAX_TOKENS,
-    idleThresholdPercent: 10,
-    midSessionThresholdPercent: 45,
-    minNewRounds: 2,
-    notifyOnExtract: false,
-    workerBuilder: true,
-  };
-}
-
 /** Per-trigger automatic splice gate. Fires only when every set gate passes (AND). */
 export interface SpliceTriggerConfig {
   enabled: boolean;
-  /** Percent of context window; unset = flat `idleThresholdPercent` / `midSessionThresholdPercent`. */
-  thresholdPercent?: number;
+  /** Percent of context window. */
+  thresholdPercent: number;
   /** Token floor (absolute); 0 = none. */
   minimumTokens: number;
   /** Fresh-fork immunity override; unset = `splice.minRoundsSinceFork`. */
@@ -112,10 +84,6 @@ export interface SpliceConfig {
   onShutdown: SpliceTriggerConfig;
   /** `turn_end` → abort, fork, resume. */
   onMidSession: SpliceTriggerConfig;
-  /** Idle/session-end threshold, percent of context window. */
-  idleThresholdPercent: number;
-  /** Mid-session threshold, percent of context window. */
-  midSessionThresholdPercent: number;
   /** Fresh-fork immunity: real assistant/tool rounds required before auto-triggers fire. */
   minRoundsSinceFork: number;
   /** Compiled fork must shrink context below this ratio of current tokens. */
@@ -136,9 +104,7 @@ export interface SpliceConfig {
   rememberScript?: string;
   /** Bounded `remember context` budget in ms; failures fall open. */
   rememberTimeoutMs: number;
-  defaultProvider: string;
-  defaultModel: string;
-  /** Optional explicit fork-compaction model pair; wins over Pi defaults when set. */
+  /** Optional explicit fork-compaction model pair; unset = session/Pi-default model, else fail closed. */
   model?: ModelPair;
   /** Fallback session dir when the manager exposes no session file (tests). */
   fallbackSessionDir?: string;
@@ -148,33 +114,6 @@ export interface SpliceConfig {
   compactMaxUncoveredRounds: number;
 }
 
-export function defaultSpliceConfig(): SpliceConfig {
-  return {
-    enabled: true,
-    onIdle: { enabled: true, minimumTokens: 0 },
-    // Resumed sessions reset the round counter: one new round is enough to exit onto a fork.
-    onShutdown: { enabled: true, minimumTokens: 0, minRoundsSinceFork: 1 },
-    onMidSession: { enabled: true, minimumTokens: 0 },
-    idleThresholdPercent: 20,
-    midSessionThresholdPercent: 70,
-    minRoundsSinceFork: 2,
-    shrinkageRatio: 0.85,
-    suppressedBypassTokens: 8_000,
-    idleTailRounds: 4,
-    midSessionTailRounds: 4,
-    maxTailTokens: 16_000,
-    maxLineageDepth: 16,
-    maxRecoveredTokens: 800,
-    rememberScript: undefined,
-    rememberTimeoutMs: 8_000,
-    defaultProvider: "commandcode",
-    defaultModel: "deepseek/deepseek-v4.1-flash",
-    fallbackSessionDir: undefined,
-    compactTakeover: "ledger",
-    compactMaxUncoveredRounds: 8,
-  };
-}
-
 export const NATIVE_SUMMARY_MODES = ["off", "fallback", "always"] as const;
 export type NativeSummaryMode = (typeof NATIVE_SUMMARY_MODES)[number];
 
@@ -182,15 +121,11 @@ export type NativeSummaryMode = (typeof NATIVE_SUMMARY_MODES)[number];
 export interface BriefConfig {
   /**
    * Pi native compaction summary of the parent branch under `Earlier context:`.
-   * "fallback" = only when the ledger is empty, invalid or stale; "always" = every fork.
+   * "fallback" = only when the ledger is empty or stale; "always" = every fork.
    */
   nativeSummary: NativeSummaryMode;
   /** Output cap for that summary (tokens; text clipped at ~4 chars/token). */
   nativeSummaryMaxTokens: number;
-}
-
-export function defaultBriefConfig(): BriefConfig {
-  return { nativeSummary: "fallback", nativeSummaryMaxTokens: 2_000 };
 }
 
 export interface GraftConfig {
@@ -199,39 +134,96 @@ export interface GraftConfig {
   brief: BriefConfig;
   /** Background-call model overrides (empty = everything on the session model). */
   models: ModelsConfig;
-  /** Legacy settings accepted but ignored/remapped (surface once). */
-  deprecations: string[];
 }
 
 export function defaultConfig(): GraftConfig {
   return {
-    extract: defaultExtractConfig(),
-    splice: defaultSpliceConfig(),
-    brief: defaultBriefConfig(),
+    extract: {
+      enabled: true,
+      maxTokens: DEFAULT_MAX_TOKENS,
+      idleThresholdPercent: 10,
+      midSessionThresholdPercent: 45,
+      minNewRounds: 2,
+      notifyOnExtract: false,
+      workerBuilder: true,
+    },
+    splice: {
+      enabled: true,
+      onIdle: { enabled: true, thresholdPercent: 20, minimumTokens: 0 },
+      onShutdown: { enabled: true, thresholdPercent: 20, minimumTokens: 0, minRoundsSinceFork: 1 },
+      onMidSession: { enabled: true, thresholdPercent: 70, minimumTokens: 0 },
+      minRoundsSinceFork: 2,
+      shrinkageRatio: 0.85,
+      suppressedBypassTokens: 8_000,
+      idleTailRounds: 4,
+      midSessionTailRounds: 4,
+      maxTailTokens: 16_000,
+      maxLineageDepth: 16,
+      maxRecoveredTokens: 800,
+      rememberScript: undefined,
+      rememberTimeoutMs: 8_000,
+      fallbackSessionDir: undefined,
+      compactTakeover: "ledger",
+      compactMaxUncoveredRounds: 8,
+    },
+    brief: { nativeSummary: "fallback", nativeSummaryMaxTokens: 2_000 },
     models: {},
-    deprecations: [],
   };
 }
 
-function parsePositiveInt(value: unknown, label: string): number {
-  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
-    throw new Error(`${label} must be a positive integer`);
+// ---------------------------------------------------------------- parsers
+
+type FieldSpec<T> = Record<string, (target: T, value: unknown, label: string) => void>;
+
+function applyFields<T extends object>(target: T, raw: Record<string, unknown>, label: string, spec: FieldSpec<T>): T {
+  for (const [key, value] of Object.entries(raw)) {
+    const apply = spec[key];
+    if (!apply) throw new Error(`${label}: unknown setting "${key}"`);
+    apply(target, value, `${label}.${key}`);
   }
-  return value;
+  return target;
 }
 
-function parsePercent(value: unknown, label: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 100) {
-    throw new Error(`${label} must be a number in (0, 100]`);
-  }
-  return value;
-}
+const boolField =
+  <T extends object>(key: keyof T) =>
+  (target: T, value: unknown, label: string): void => {
+    if (typeof value !== "boolean") throw new Error(`${label} must be a boolean`);
+    target[key] = value as T[keyof T];
+  };
+const posIntField =
+  <T extends object>(key: keyof T) =>
+  (target: T, value: unknown, label: string): void => {
+    if (typeof value !== "number" || !Number.isInteger(value) || value <= 0)
+      throw new Error(`${label} must be a positive integer`);
+    target[key] = value as T[keyof T];
+  };
+const nonNegIntField =
+  <T extends object>(key: keyof T) =>
+  (target: T, value: unknown, label: string): void => {
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0)
+      throw new Error(`${label} must be a non-negative integer`);
+    target[key] = value as T[keyof T];
+  };
+const percentField =
+  <T extends object>(key: keyof T) =>
+  (target: T, value: unknown, label: string): void => {
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 100)
+      throw new Error(`${label} must be a number in (0, 100]`);
+    target[key] = value as T[keyof T];
+  };
+const strField =
+  <T extends object>(key: keyof T) =>
+  (target: T, value: unknown, label: string): void => {
+    if (typeof value !== "string") throw new Error(`${label} must be a string`);
+    target[key] = (value.trim() || undefined) as T[keyof T];
+  };
 
-function parseRatio(value: unknown, label: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value >= 1) {
-    throw new Error(`${label} must be a number in (0, 1)`);
+export function parseThinkingLevel(value: unknown, label: string): string {
+  const v = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!(THINKING_LEVELS as readonly string[]).includes(v)) {
+    throw new Error(`${label} must be one of ${THINKING_LEVELS.join(", ")}`);
   }
-  return value;
+  return v;
 }
 
 function parseModelPair(value: unknown, label: string): ModelPair | undefined {
@@ -250,21 +242,6 @@ function parseModelPair(value: unknown, label: string): ModelPair | undefined {
     api = rec.api.trim();
   }
   return { provider, id, ...(api ? { api } : {}) };
-}
-
-function parseNonNegativeInt(value: unknown, label: string): number {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-    throw new Error(`${label} must be a non-negative integer`);
-  }
-  return value;
-}
-
-function parseThinkingLevel(value: unknown, label: string): string {
-  const v = typeof value === "string" ? value.trim().toLowerCase() : "";
-  if (!(THINKING_LEVELS as readonly string[]).includes(v)) {
-    throw new Error(`${label} must be one of ${THINKING_LEVELS.join(", ")}`);
-  }
-  return v;
 }
 
 /** `null` or blank provider+id = inherit the session model (resets a lower layer). */
@@ -297,376 +274,74 @@ function mergeModelsConfig(base: ModelsConfig, raw: Record<string, unknown>, sou
   return next;
 }
 
-function parseBool(value: unknown, label: string): boolean {
-  if (typeof value !== "boolean") throw new Error(`${label} must be a boolean`);
-  return value;
-}
+const EXTRACT_SPEC: FieldSpec<ExtractConfig> = {
+  enabled: boolField("enabled"),
+  maxTokens: posIntField("maxTokens"),
+  idleThresholdPercent: percentField("idleThresholdPercent"),
+  midSessionThresholdPercent: percentField("midSessionThresholdPercent"),
+  minNewRounds: posIntField("minNewRounds"),
+  notifyOnExtract: boolField("notifyOnExtract"),
+  workerBuilder: boolField("workerBuilder"),
+};
 
-function mergeExtractConfig(base: ExtractConfig, raw: Record<string, unknown>, sourceLabel: string): ExtractConfig {
-  const next: ExtractConfig = { ...base };
-  const allowed = new Set([
-    "enabled",
-    "maxTokens",
-    "idleThresholdPercent",
-    "midSessionThresholdPercent",
-    "minNewRounds",
-    "notifyOnExtract",
-    "workerBuilder",
-  ]);
-  for (const key of Object.keys(raw)) {
-    if (!allowed.has(key)) throw new Error(`${sourceLabel}: unknown setting "${key}"`);
-  }
-  if (raw.enabled !== undefined) next.enabled = parseBool(raw.enabled, `${sourceLabel}.enabled`);
-  if (raw.maxTokens !== undefined) next.maxTokens = parsePositiveInt(raw.maxTokens, `${sourceLabel}.maxTokens`);
-  if (raw.idleThresholdPercent !== undefined) {
-    next.idleThresholdPercent = parsePercent(raw.idleThresholdPercent, `${sourceLabel}.idleThresholdPercent`);
-  }
-  if (raw.midSessionThresholdPercent !== undefined) {
-    next.midSessionThresholdPercent = parsePercent(
-      raw.midSessionThresholdPercent,
-      `${sourceLabel}.midSessionThresholdPercent`,
-    );
-  }
-  if (raw.minNewRounds !== undefined)
-    next.minNewRounds = parsePositiveInt(raw.minNewRounds, `${sourceLabel}.minNewRounds`);
-  if (raw.notifyOnExtract !== undefined) {
-    next.notifyOnExtract = parseBool(raw.notifyOnExtract, `${sourceLabel}.notifyOnExtract`);
-  }
-  if (raw.workerBuilder !== undefined)
-    next.workerBuilder = parseBool(raw.workerBuilder, `${sourceLabel}.workerBuilder`);
-  return next;
-}
+const TRIGGER_SPEC: FieldSpec<SpliceTriggerConfig> = {
+  enabled: boolField("enabled"),
+  thresholdPercent: percentField("thresholdPercent"),
+  minimumTokens: nonNegIntField("minimumTokens"),
+  minRoundsSinceFork: posIntField("minRoundsSinceFork"),
+};
 
-/** Ledger-era settings: `enabled`/`maxTokens`/`notifyOnAnnotate` remap onto `extract`; the rest are ignored. */
-const LEGACY_LEDGER_IGNORED = new Set([
-  "model",
-  "thinkingLevel",
-  "tokenDeltaThreshold",
-  "roundDeltaThreshold",
-  "maxDistilledChars",
-]);
-
-function mergeLegacyLedgerConfig(
-  base: ExtractConfig,
-  raw: Record<string, unknown>,
-  sourceLabel: string,
-  deprecations: string[],
-): ExtractConfig {
-  const mapped: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (key === "enabled" || key === "maxTokens") mapped[key] = value;
-    else if (key === "notifyOnAnnotate") mapped.notifyOnExtract = value;
-    else if (LEGACY_LEDGER_IGNORED.has(key)) {
-      deprecations.push(`${sourceLabel}.${key} is ignored (extraction runs cache-warm on the session model)`);
-    } else throw new Error(`${sourceLabel}: unknown setting "${key}"`);
-  }
-  deprecations.push(`${sourceLabel} is deprecated; use "extract"`);
-  return mergeExtractConfig(base, mapped, sourceLabel);
-}
-
-const LEGACY_SPLICE_IGNORED = new Set(["ledgerFlushTimeoutMs", "flushLedgerBeforeSplice"]);
-
-function mergeSpliceConfig(
-  base: SpliceConfig,
-  rawIn: Record<string, unknown>,
-  sourceLabel: string,
-  deprecations: string[] = [],
-): SpliceConfig {
-  const next: SpliceConfig = { ...base };
-  const raw: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(rawIn)) {
-    if (LEGACY_SPLICE_IGNORED.has(key)) {
-      deprecations.push(`${sourceLabel}.${key} is ignored (extraction is awaited directly before compile)`);
-    } else raw[key] = value;
-  }
-  const allowed = new Set([
-    "enabled",
-    "onIdle",
-    "onShutdown",
-    "onMidSession",
-    "idleThresholdPercent",
-    "midSessionThresholdPercent",
-    "minRoundsSinceFork",
-    "shrinkageRatio",
-    "suppressedBypassTokens",
-    "idleTailRounds",
-    "midSessionTailRounds",
-    "maxTailTokens",
-    "maxLineageDepth",
-    "maxRecoveredTokens",
-    "rememberScript",
-    "rememberTimeoutMs",
-    "model",
-    "defaultProvider",
-    "defaultModel",
-    "fallbackSessionDir",
-    "compactTakeover",
-    "compactMaxUncoveredRounds",
-  ]);
-  for (const key of Object.keys(raw)) {
-    if (!allowed.has(key)) throw new Error(`${sourceLabel}: unknown setting "${key}"`);
-  }
-  if (raw.enabled !== undefined) {
-    if (typeof raw.enabled !== "boolean") throw new Error(`${sourceLabel}.enabled must be a boolean`);
-    next.enabled = raw.enabled;
-  }
-  if (raw.idleThresholdPercent !== undefined) {
-    next.idleThresholdPercent = parsePercent(raw.idleThresholdPercent, `${sourceLabel}.idleThresholdPercent`);
-    // Legacy flat key populates both idle and shutdown (a lower layer's per-trigger value no longer applies).
-    next.onIdle = { ...next.onIdle, thresholdPercent: undefined };
-    next.onShutdown = { ...next.onShutdown, thresholdPercent: undefined };
-  }
-  if (raw.midSessionThresholdPercent !== undefined) {
-    next.midSessionThresholdPercent = parsePercent(
-      raw.midSessionThresholdPercent,
-      `${sourceLabel}.midSessionThresholdPercent`,
-    );
-    next.onMidSession = { ...next.onMidSession, thresholdPercent: undefined };
-  }
-  const triggers = [
-    ["onIdle", "idleThresholdPercent"],
-    ["onShutdown", "idleThresholdPercent"],
-    ["onMidSession", "midSessionThresholdPercent"],
-  ] as const;
-  for (const [key, flat] of triggers) {
-    if (raw[key] === undefined) continue;
-    const merged = mergeTriggerConfig(next[key], raw[key], `${sourceLabel}.${key}`);
-    if (raw[flat] !== undefined && merged.thresholdPercent !== undefined && merged.thresholdPercent !== next[flat]) {
-      throw new Error(
-        `${sourceLabel}: ${flat} (${next[flat]}) conflicts with ${key}.thresholdPercent (${merged.thresholdPercent})`,
-      );
-    }
-    next[key] = merged;
-  }
-  if (raw.minRoundsSinceFork !== undefined) {
-    next.minRoundsSinceFork = parsePositiveInt(raw.minRoundsSinceFork, `${sourceLabel}.minRoundsSinceFork`);
-  }
-  if (raw.shrinkageRatio !== undefined) {
-    next.shrinkageRatio = parseRatio(raw.shrinkageRatio, `${sourceLabel}.shrinkageRatio`);
-  }
-  if (raw.suppressedBypassTokens !== undefined) {
-    next.suppressedBypassTokens = parsePositiveInt(raw.suppressedBypassTokens, `${sourceLabel}.suppressedBypassTokens`);
-  }
-  if (raw.idleTailRounds !== undefined) {
-    next.idleTailRounds = parsePositiveInt(raw.idleTailRounds, `${sourceLabel}.idleTailRounds`);
-  }
-  if (raw.midSessionTailRounds !== undefined) {
-    next.midSessionTailRounds = parsePositiveInt(raw.midSessionTailRounds, `${sourceLabel}.midSessionTailRounds`);
-  }
-  if (raw.maxTailTokens !== undefined) {
-    next.maxTailTokens = parsePositiveInt(raw.maxTailTokens, `${sourceLabel}.maxTailTokens`);
-  }
-  if (raw.maxLineageDepth !== undefined) {
-    next.maxLineageDepth = parsePositiveInt(raw.maxLineageDepth, `${sourceLabel}.maxLineageDepth`);
-  }
-  if (raw.maxRecoveredTokens !== undefined) {
-    next.maxRecoveredTokens = parsePositiveInt(raw.maxRecoveredTokens, `${sourceLabel}.maxRecoveredTokens`);
-  }
-  if (raw.rememberScript !== undefined) {
-    if (typeof raw.rememberScript !== "string") {
-      throw new Error(`${sourceLabel}.rememberScript must be a string`);
-    }
-    next.rememberScript = raw.rememberScript.trim() || undefined;
-  }
-  if (raw.compactTakeover !== undefined) {
-    if (raw.compactTakeover !== "ledger" && raw.compactTakeover !== "native") {
-      throw new Error(`${sourceLabel}.compactTakeover must be "ledger" or "native"`);
-    }
-    next.compactTakeover = raw.compactTakeover;
-  }
-  if (raw.compactMaxUncoveredRounds !== undefined) {
-    next.compactMaxUncoveredRounds = parsePositiveInt(
-      raw.compactMaxUncoveredRounds,
-      `${sourceLabel}.compactMaxUncoveredRounds`,
-    );
-  }
-  if (raw.rememberTimeoutMs !== undefined) {
-    next.rememberTimeoutMs = parsePositiveInt(raw.rememberTimeoutMs, `${sourceLabel}.rememberTimeoutMs`);
-  }
-  if (raw.model !== undefined) next.model = parseModelPair(raw.model, `${sourceLabel}.model`);
-  if (raw.defaultProvider !== undefined) {
-    if (typeof raw.defaultProvider !== "string" || !raw.defaultProvider.trim()) {
-      throw new Error(`${sourceLabel}.defaultProvider must be a non-empty string`);
-    }
-    next.defaultProvider = raw.defaultProvider.trim();
-  }
-  if (raw.defaultModel !== undefined) {
-    if (typeof raw.defaultModel !== "string" || !raw.defaultModel.trim()) {
-      throw new Error(`${sourceLabel}.defaultModel must be a non-empty string`);
-    }
-    next.defaultModel = raw.defaultModel.trim();
-  }
-  if (raw.fallbackSessionDir !== undefined) {
-    if (typeof raw.fallbackSessionDir !== "string") {
-      throw new Error(`${sourceLabel}.fallbackSessionDir must be a string`);
-    }
-    next.fallbackSessionDir = raw.fallbackSessionDir || undefined;
-  }
-  return next;
-}
-
-function mergeTriggerConfig(base: SpliceTriggerConfig, raw: unknown, label: string): SpliceTriggerConfig {
+function mergeTrigger(base: SpliceTriggerConfig, raw: unknown, label: string): SpliceTriggerConfig {
   if (!isRecord(raw)) throw new Error(`${label} must be an object`);
-  const next: SpliceTriggerConfig = { ...base };
-  for (const key of Object.keys(raw)) {
-    if (key !== "enabled" && key !== "thresholdPercent" && key !== "minimumTokens" && key !== "minRoundsSinceFork") {
-      throw new Error(`${label}: unknown setting "${key}"`);
-    }
-  }
-  if (raw.enabled !== undefined) next.enabled = parseBool(raw.enabled, `${label}.enabled`);
-  if (raw.thresholdPercent !== undefined) {
-    next.thresholdPercent = parsePercent(raw.thresholdPercent, `${label}.thresholdPercent`);
-  }
-  if (raw.minimumTokens !== undefined) {
-    next.minimumTokens = parseNonNegativeInt(raw.minimumTokens, `${label}.minimumTokens`);
-  }
-  if (raw.minRoundsSinceFork !== undefined) {
-    next.minRoundsSinceFork = parsePositiveInt(raw.minRoundsSinceFork, `${label}.minRoundsSinceFork`);
-  }
-  return next;
+  return applyFields({ ...base }, raw, label, TRIGGER_SPEC);
 }
 
-function mergeBriefConfig(base: BriefConfig, raw: Record<string, unknown>, sourceLabel: string): BriefConfig {
-  const next: BriefConfig = { ...base };
-  for (const key of Object.keys(raw)) {
-    if (key !== "nativeSummary" && key !== "nativeSummaryMaxTokens") {
-      throw new Error(`${sourceLabel}: unknown setting "${key}"`);
-    }
-  }
-  if (raw.nativeSummary !== undefined) {
-    if (!(NATIVE_SUMMARY_MODES as readonly unknown[]).includes(raw.nativeSummary)) {
-      throw new Error(`${sourceLabel}.nativeSummary must be "off", "fallback" or "always"`);
-    }
-    next.nativeSummary = raw.nativeSummary as NativeSummaryMode;
-  }
-  if (raw.nativeSummaryMaxTokens !== undefined) {
-    next.nativeSummaryMaxTokens = parsePositiveInt(raw.nativeSummaryMaxTokens, `${sourceLabel}.nativeSummaryMaxTokens`);
-  }
-  return next;
-}
+const SPLICE_SPEC: FieldSpec<SpliceConfig> = {
+  enabled: boolField("enabled"),
+  onIdle: (target, value, label) => {
+    target.onIdle = mergeTrigger(target.onIdle, value, label);
+  },
+  onShutdown: (target, value, label) => {
+    target.onShutdown = mergeTrigger(target.onShutdown, value, label);
+  },
+  onMidSession: (target, value, label) => {
+    target.onMidSession = mergeTrigger(target.onMidSession, value, label);
+  },
+  minRoundsSinceFork: posIntField("minRoundsSinceFork"),
+  shrinkageRatio: (target, value, label) => {
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value >= 1)
+      throw new Error(`${label} must be a number in (0, 1)`);
+    target.shrinkageRatio = value;
+  },
+  suppressedBypassTokens: posIntField("suppressedBypassTokens"),
+  idleTailRounds: posIntField("idleTailRounds"),
+  midSessionTailRounds: posIntField("midSessionTailRounds"),
+  maxTailTokens: posIntField("maxTailTokens"),
+  maxLineageDepth: posIntField("maxLineageDepth"),
+  maxRecoveredTokens: posIntField("maxRecoveredTokens"),
+  rememberScript: strField("rememberScript"),
+  rememberTimeoutMs: posIntField("rememberTimeoutMs"),
+  model: (target, value, label) => {
+    target.model = parseModelPair(value, label);
+  },
+  fallbackSessionDir: strField("fallbackSessionDir"),
+  compactTakeover: (target, value, label) => {
+    if (value !== "ledger" && value !== "native") throw new Error(`${label} must be "ledger" or "native"`);
+    target.compactTakeover = value;
+  },
+  compactMaxUncoveredRounds: posIntField("compactMaxUncoveredRounds"),
+};
 
-function applyExtractEnvOverrides(
-  config: ExtractConfig,
-  deprecations: string[],
-  env: NodeJS.ProcessEnv = process.env,
-): ExtractConfig {
-  const next: ExtractConfig = { ...config };
-  const enabledEnv =
-    env.PI_GRAFT_EXTRACT_ENABLED?.trim().toLowerCase() ??
-    env.PI_GRAFT_LEDGER_ENABLED?.trim().toLowerCase() ??
-    env.PI_REEL_LEDGER_ENABLED?.trim().toLowerCase() ??
-    env.PI_LEDGER_ENABLED?.trim().toLowerCase();
-  if (enabledEnv === "0" || enabledEnv === "false") next.enabled = false;
-  else if (enabledEnv === "1" || enabledEnv === "true") next.enabled = true;
-  for (const name of [
-    "PI_GRAFT_LEDGER_PROVIDER",
-    "PI_GRAFT_LEDGER_MODEL",
-    "PI_REEL_LEDGER_PROVIDER",
-    "PI_REEL_LEDGER_MODEL",
-    "PI_LEDGER_PROVIDER",
-    "PI_LEDGER_MODEL",
-  ]) {
-    if (env[name]?.trim()) {
-      deprecations.push(`${name} is ignored (use PI_GRAFT_EXTRACT_PROVIDER/_MODEL or PI_GRAFT_BG_PROVIDER/_MODEL)`);
-    }
-  }
-  return next;
-}
+const BRIEF_SPEC: FieldSpec<BriefConfig> = {
+  nativeSummary: (target, value, label) => {
+    if (!(NATIVE_SUMMARY_MODES as readonly unknown[]).includes(value))
+      throw new Error(`${label} must be "off", "fallback" or "always"`);
+    target.nativeSummary = value as NativeSummaryMode;
+  },
+  nativeSummaryMaxTokens: posIntField("nativeSummaryMaxTokens"),
+};
 
-function envBool(env: NodeJS.ProcessEnv, name: string): boolean | undefined {
-  const v = env[name]?.trim().toLowerCase();
-  if (v === "0" || v === "false") return false;
-  if (v === "1" || v === "true") return true;
-  return undefined;
-}
-
-function envNonNegativeInt(env: NodeJS.ProcessEnv, name: string): number | undefined {
-  const v = env[name]?.trim();
-  if (!v) return undefined;
-  if (!/^\d+$/.test(v)) throw new Error(`${name} must be a non-negative integer`);
-  return Number(v);
-}
-
-function applySpliceEnvOverrides(config: SpliceConfig, env: NodeJS.ProcessEnv = process.env): SpliceConfig {
-  const next: SpliceConfig = { ...config };
-  const enabledEnv =
-    env.PI_GRAFT_SPLICE_ENABLED?.trim().toLowerCase() ?? env.PI_REEL_SPLICE_ENABLED?.trim().toLowerCase();
-  if (enabledEnv === "0" || enabledEnv === "false") next.enabled = false;
-  else if (enabledEnv === "1" || enabledEnv === "true") next.enabled = true;
-  const onIdle = envBool(env, "PI_GRAFT_SPLICE_ON_IDLE");
-  const onShutdown = envBool(env, "PI_GRAFT_SPLICE_ON_SHUTDOWN");
-  const onMid = envBool(env, "PI_GRAFT_SPLICE_ON_MID_SESSION");
-  const idleMin = envNonNegativeInt(env, "PI_GRAFT_SPLICE_IDLE_MIN_TOKENS");
-  const shutdownMin = envNonNegativeInt(env, "PI_GRAFT_SPLICE_SHUTDOWN_MIN_TOKENS");
-  next.onIdle = {
-    ...next.onIdle,
-    ...(onIdle !== undefined ? { enabled: onIdle } : {}),
-    ...(idleMin !== undefined ? { minimumTokens: idleMin } : {}),
-  };
-  next.onShutdown = {
-    ...next.onShutdown,
-    ...(onShutdown !== undefined ? { enabled: onShutdown } : {}),
-    ...(shutdownMin !== undefined ? { minimumTokens: shutdownMin } : {}),
-  };
-  if (onMid !== undefined) next.onMidSession = { ...next.onMidSession, enabled: onMid };
-  return next;
-}
-
-/**
- * Split `<PREFIX>_PROVIDER` / `_MODEL` / `_THINKING` (ids may contain `/` or `:`).
- * Both set = override; both set but blank = reset to session model; one alone throws.
- */
-function envModel(
-  env: NodeJS.ProcessEnv,
-  prefix: string,
-  base: ModelConfig | undefined,
-): { set: boolean; value: ModelConfig | undefined } {
-  const pName = `${prefix}_PROVIDER`;
-  const mName = `${prefix}_MODEL`;
-  const tName = `${prefix}_THINKING`;
-  const provider = env[pName]?.trim();
-  const id = env[mName]?.trim();
-  const thinking = env[tName]?.trim();
-  let value = base;
-  let set = false;
-  if (provider !== undefined || id !== undefined) {
-    if (Boolean(provider) !== Boolean(id)) throw new Error(`${pName} and ${mName} must be set together`);
-    value = provider && id ? { provider, id } : undefined;
-    set = true;
-  }
-  if (thinking) {
-    if (!value) throw new Error(`${tName} requires ${pName} and ${mName} (or a configured model)`);
-    value = { ...value, thinkingLevel: parseThinkingLevel(thinking, tName) };
-    set = true;
-  }
-  return { set, value };
-}
-
-function applyModelsEnvOverrides(config: ModelsConfig, env: NodeJS.ProcessEnv = process.env): ModelsConfig {
-  const next: ModelsConfig = { ...config };
-  const prefixes = [
-    ["background", "PI_GRAFT_BG"],
-    ["builder", "PI_GRAFT_BUILDER"],
-    ["summary", "PI_GRAFT_SUMMARY"],
-    ["extract", "PI_GRAFT_EXTRACT"],
-  ] as const;
-  for (const [key, prefix] of prefixes) {
-    const { set, value } = envModel(env, prefix, next[key]);
-    if (!set) continue;
-    if (value) next[key] = value;
-    else delete next[key];
-  }
-  return next;
-}
-
-/** `PI_GRAFT_NATIVE_SUMMARY=off|fallback|always` (bench arms). */
-function applyBriefEnvOverrides(config: BriefConfig, env: NodeJS.ProcessEnv = process.env): BriefConfig {
-  const mode = env.PI_GRAFT_NATIVE_SUMMARY?.trim().toLowerCase();
-  if (mode && (NATIVE_SUMMARY_MODES as readonly string[]).includes(mode)) {
-    return { ...config, nativeSummary: mode as NativeSummaryMode };
-  }
-  return config;
-}
+// ---------------------------------------------------------------- loading
 
 async function readOptionalJson(filePath: string): Promise<Record<string, unknown> | undefined> {
   let raw: string;
@@ -687,82 +362,50 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+const TOP_LEVEL_KEYS = new Set(["extract", "splice", "brief", "models"]);
+
 function applyConfigRaw(
   config: GraftConfig,
   raw: Record<string, unknown> | undefined,
   sourcePath: string,
 ): GraftConfig {
   if (!raw) return config;
-  const deprecations = [...config.deprecations];
-  let next = config;
-  if (raw.ledger !== undefined) {
-    if (!isRecord(raw.ledger)) throw new Error(`${sourcePath}.ledger must be an object`);
-    next = {
-      ...next,
-      extract: mergeLegacyLedgerConfig(next.extract, raw.ledger, `${sourcePath}.ledger`, deprecations),
-    };
+  for (const key of Object.keys(raw)) {
+    if (!TOP_LEVEL_KEYS.has(key)) throw new Error(`${sourcePath}: unknown setting "${key}"`);
   }
-  if (raw.extract !== undefined) {
-    if (!isRecord(raw.extract)) throw new Error(`${sourcePath}.extract must be an object`);
-    next = { ...next, extract: mergeExtractConfig(next.extract, raw.extract, `${sourcePath}.extract`) };
-  }
-  if (raw.splice !== undefined) {
-    if (!isRecord(raw.splice)) throw new Error(`${sourcePath}.splice must be an object`);
-    next = { ...next, splice: mergeSpliceConfig(next.splice, raw.splice, `${sourcePath}.splice`, deprecations) };
-  }
-  if (raw.brief !== undefined) {
-    if (!isRecord(raw.brief)) throw new Error(`${sourcePath}.brief must be an object`);
-    next = { ...next, brief: mergeBriefConfig(next.brief, raw.brief, `${sourcePath}.brief`) };
-  }
-  if (raw.models !== undefined) {
-    if (!isRecord(raw.models)) throw new Error(`${sourcePath}.models must be an object`);
-    next = { ...next, models: mergeModelsConfig(next.models, raw.models, `${sourcePath}.models`) };
-  }
-  return { ...next, deprecations };
+  const section = <T>(name: string): Record<string, unknown> | undefined => {
+    const value = raw[name];
+    if (value === undefined) return undefined;
+    if (!isRecord(value)) throw new Error(`${sourcePath}.${name} must be an object`);
+    return value;
+  };
+  const next = { ...config };
+  const extract = section("extract");
+  if (extract) next.extract = applyFields({ ...config.extract }, extract, `${sourcePath}.extract`, EXTRACT_SPEC);
+  const splice = section("splice");
+  if (splice) next.splice = applyFields({ ...config.splice }, splice, `${sourcePath}.splice`, SPLICE_SPEC);
+  const brief = section("brief");
+  if (brief) next.brief = applyFields({ ...config.brief }, brief, `${sourcePath}.brief`, BRIEF_SPEC);
+  const models = section("models");
+  if (models) next.models = mergeModelsConfig(config.models, models, `${sourcePath}.models`);
+  return next;
 }
 
 /**
- * Loads unified `~/.pi/agent/pi-graft.json` (`{ extract, splice, brief, models }`;
- * legacy `ledger` is remapped onto `extract`),
+ * Loads `~/.pi/agent/pi-graft.json` (`{ extract, splice, brief, models }`),
  * then `.pi/pi-graft.json` when the project is trusted, then env overrides.
- * Each location falls back to the legacy `pi-reel.json` filename when the
- * primary file is absent (primary wins when present).
- * Fail-open on missing file; throws on invalid values.
+ * Fail-open on missing file; throws on invalid values or unknown settings.
  */
-async function readConfigWithLegacyFallback(
-  primaryPath: string,
-  legacyPath: string,
-): Promise<{ raw: Record<string, unknown> | undefined; sourcePath: string }> {
-  const primary = await readOptionalJson(primaryPath);
-  if (primary !== undefined) return { raw: primary, sourcePath: primaryPath };
-  const legacy = await readOptionalJson(legacyPath);
-  return { raw: legacy, sourcePath: legacy !== undefined ? legacyPath : primaryPath };
-}
-
 export async function loadConfig(ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">): Promise<GraftConfig> {
   let config = defaultConfig();
-  const globalPaths = {
-    primary: join(getAgentDir(), "pi-graft.json"),
-    legacy: join(getAgentDir(), "pi-reel.json"),
-  };
-  const global = await readConfigWithLegacyFallback(globalPaths.primary, globalPaths.legacy);
-  config = applyConfigRaw(config, global.raw, global.sourcePath);
-
+  config = applyConfigRaw(
+    config,
+    await readOptionalJson(join(getAgentDir(), "pi-graft.json")),
+    join(getAgentDir(), "pi-graft.json"),
+  );
   if (ctx.isProjectTrusted()) {
-    const projectPaths = {
-      primary: join(ctx.cwd, CONFIG_DIR_NAME, "pi-graft.json"),
-      legacy: join(ctx.cwd, CONFIG_DIR_NAME, "pi-reel.json"),
-    };
-    const project = await readConfigWithLegacyFallback(projectPaths.primary, projectPaths.legacy);
-    config = applyConfigRaw(config, project.raw, project.sourcePath);
+    const projectPath = join(ctx.cwd, CONFIG_DIR_NAME, "pi-graft.json");
+    config = applyConfigRaw(config, await readOptionalJson(projectPath), projectPath);
   }
-
-  const deprecations = [...config.deprecations];
-  return {
-    extract: applyExtractEnvOverrides(config.extract, deprecations),
-    splice: applySpliceEnvOverrides(config.splice),
-    brief: applyBriefEnvOverrides(config.brief),
-    models: applyModelsEnvOverrides(config.models),
-    deprecations,
-  };
+  return applyEnvOverrides(config);
 }
