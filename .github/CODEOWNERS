@@ -5,8 +5,5 @@
 /biome.json @sij0sh
 /knip.json @sij0sh
 /scripts/check-boundaries.mjs @sij0sh
-/scripts/check_guardrails.py @sij0sh
-/scripts/check_convictions.py @sij0sh
-/scripts/topology.py @sij0sh
+/scripts/guardrails.py @sij0sh
 /.github/workflows/ @sij0sh
-/.agents/foundation.json @sij0sh

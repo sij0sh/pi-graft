@@ -20,6 +20,9 @@ run = "npm test"
 [tasks.secrets]
 run = "gitleaks detect --no-banner --redact"
 
+[tasks.guardrails]
+run = "python3 scripts/guardrails.py --root . --skip-runner --skip-ci"
+
 [tasks.check]
-depends = ["secrets"]
+depends = ["secrets", "guardrails"]
 run = "npm run check"
