@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { compileAndGateFork, type compileSplicedFork } from "./assemble.ts";
+import { compileAndGateFork } from "./assemble.ts";
 import type { AutoTrigger, RecordOutcome, RecordReason } from "./commands.ts";
 import type { BriefConfig, SpliceConfig } from "./config.ts";
 import { checkPreconditions, nextSuppressionFloor, type TriggerKind } from "./guards.ts";
@@ -46,7 +46,7 @@ export function defaultSpliceLog(event: Record<string, unknown>): void {
     mode: 0o600,
   });
 }
-/** In-process shutdown extraction budget (fallback when no detached worker). */
+/** In-process shutdown extraction budget. */
 export const SHUTDOWN_EXTRACT_CAP_MS = 3_000;
 
 export function createSpliceRunner(env: SpliceEnv) {

@@ -1,4 +1,3 @@
-import { cleanRefs, mergeRefs } from "./schema-clean.ts";
 import { type GraftDeltaFields, isRecord, type VerificationItem } from "./schema-types.ts";
 
 // ---------------------------------------------------------------- evidence refs

@@ -1,6 +1,6 @@
 # Packaging and Publishing (`pi-graft`)
 
-`pi-graft` is distributed as an npm package and GitHub repository consumed directly as a Pi coding-agent extension (`pi.extensions: ["./dist/index.js"]` plus the `./schema` subpath export). The published tarball ships prebuilt `dist/` (`prepack` runs `tsc -p tsconfig.build.json`), because Node refuses `--experimental-strip-types` under `node_modules/` for the detached worker and the `remember` Fact-Plugin subprocesses. Dev and tests still run `src/*.ts` directly; a local checkout needs one `npm run build` before Pi loads it.
+`pi-graft` is distributed as an npm package and GitHub repository consumed directly as a Pi coding-agent extension (`pi.extensions: ["./dist/index.js"]` plus the `./schema` subpath export). The published tarball ships prebuilt `dist/` (`prepack` runs `tsc -p tsconfig.build.json`), because Node refuses `--experimental-strip-types` under `node_modules/` for the `remember` Fact-Plugin subprocess. Dev and tests still run `src/*.ts` directly; a local checkout needs one `npm run build` before Pi loads it.
 
 ## Prerequisites
 

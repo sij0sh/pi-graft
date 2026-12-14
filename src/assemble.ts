@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
   apiFor,
   approxTokens,
@@ -189,7 +189,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     thinking,
   });
 
-  // Step 1: Pi native summary (always by default, or fallback when empty/stale).
+  // Step 1: Pi native summary (fallback when empty/stale).
   let earlierContext: string | undefined;
   let nativeOutcome: NativeSummaryOutcome | undefined;
   const ns = input.nativeSummary;

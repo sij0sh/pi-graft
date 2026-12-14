@@ -11,20 +11,10 @@ One pipeline, one extension: **extract → record → compile → switch**.
    Pi) + one appended prompt. Same model, thinking level and `sessionId`;
    `disableContinuation: true`. Prefix cache covers all but the prompt.
 2. **record** — merged state appended as a `pi-graft.v2` `CustomEntry` on the
-   parent session (human-authority lock applies). Detached record workers run
-   a tool-calling **builder** over the raw on-disk lineage instead (see below).
+   parent session (human-authority lock applies).
 3. **compile** — `retcon.compileSession` builds a synthetic fork from the
    folded lineage + verbatim tail. Runs only after extraction finished.
 4. **switch** — Pi `switchSession` onto the fork.
-
-**Prior-slice recovery.** A checkpoint may carry `recover_hints` (paths,
-topics, queries) when work returns to an earlier slice (a span between
-compactions/forks across the `parentSession` lineage). The next fork then:
-
-- re-reads matching files **live** (never replays old tool results);
-- adds tool-free conclusions plus recorded decisions/dead ends from the top
-  1-2 matching slices to the Turn-4 primer as unverified hypotheses
-  (≤800 tokens). Never added to the verbatim tail.
 
 ## Install
 
@@ -99,16 +89,13 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "idleThresholdPercent": 10,
     "midSessionThresholdPercent": 45,
     "minNewRounds": 2,
-    "notifyOnExtract": false,
-    "workerBuilder": true
+    "notifyOnExtract": false
   },
   "brief": {
     "nativeSummary": "fallback",
     "nativeSummaryMaxTokens": 2000
   },
   "models": {
-    "background": { "provider": "commandcode", "id": "deepseek/deepseek-v4.1-flash", "thinkingLevel": "low" },
-    "builder": { "provider": "", "id": "" },
     "summary": { "provider": "", "id": "" },
     "extract": { "provider": "", "id": "" }
   },
@@ -125,7 +112,6 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "midSessionTailRounds": 4,
     "maxTailTokens": 16000,
     "maxLineageDepth": 16,
-    "maxRecoveredTokens": 800,
     "rememberTimeoutMs": 8000,
     "compactTakeover": "ledger",
     "compactMaxUncoveredRounds": 8
@@ -140,21 +126,16 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
   half-set pair throws; `thinkingLevel` ∈ off|minimal|low|medium|high|xhigh,
   default session thinking):
 
-  | Call site                                               | Resolution                               | Cache           |
-  | ------------------------------------------------------- | ---------------------------------------- | --------------- |
-  | Worker builder agent                                    | `builder` → `background` → session       | always cold     |
-  | Worker one-shot extract (record, shutdown)              | `builder` → `background` → session       | warm on session |
-  | Native summary (in-process + shutdown)                  | `summary` → `background` → session       | always cold     |
-  | In-process extract (`/annotate`, `/splice`, compaction) | `extract` → session (never `background`) | warm on session |
+  | Call site                                                | Resolution          | Cache           |
+  | -------------------------------------------------------- | ------------------- | --------------- |
+  | Native summary (fallback brief)                          | `summary` → session | always cold     |
+  | State extraction (`/annotate`, `/splice`, auto, compact) | `extract` → session | warm on session |
 
   Configured model not in the registry → `model_not_found` (notified /
-  logged / failure marker); never silently billed to the session model.
-  The only fallback is Pi's own default model, and only for an inherited
-  session model (see Detached worker). Target ≠ session model → headroom gated on the smaller window,
+  logged); never silently billed to the session model. Target ≠ session model → headroom gated on the smaller window,
   `coldRisk`, no session id / `thinkingBudgets` sent, and the 4.5 min
   cache-TTL gate is skipped (session cache irrelevant).
-- Env (split vars; ids may contain `/` `:`): `PI_GRAFT_BG_PROVIDER` /
-  `_MODEL` / `_THINKING`; per role `PI_GRAFT_BUILDER_*`, `PI_GRAFT_SUMMARY_*`,
+- Env (split vars; ids may contain `/` `:`): `PI_GRAFT_SUMMARY_*` and
   `PI_GRAFT_EXTRACT_*`. Both blank = reset to session model; one alone
   throws naming both.
 - `splice.onIdle` / `onShutdown` / `onMidSession`: per-trigger `enabled`,
@@ -168,13 +149,11 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
   (minus only the post-trim surviving spliced tail) goes into fork Turn 1 under
   `Earlier context:`. `"fallback"` (default) = only when the ledger is empty,
   or stale (`> compactMaxUncoveredRounds` uncovered
-  rounds); `"always"` = every fork; `"off"`. Summary failure:
+  rounds); `"off"` = disabled. Summary failure:
   brief goes out without it; empty ledger + no summary: no fork. Env
   `PI_GRAFT_NATIVE_SUMMARY` overrides (bench arms). Prompt asks for 80% of
   `nativeSummaryMaxTokens` (headroom); clip at 100%.
   Summary decision labels (`- **D4** (new): `, `### D4: `, `D4.`, en dash) stripped: ledger alone owns D# ids. Fork brief "Settled decisions" also lists retired ids as one-liners (`D1 (superseded by D4): …`).
-- `extract.workerBuilder`: detached record worker runs the builder agent
-  (falls back to the one-shot JSON extraction on failure).
 - `compactTakeover: "ledger"`: `session_before_compact` returns a ledger
   summary with Pi's `firstKeptEntryId`. Ledger behind → one cache-warm
   extraction first (not on overflow). Overflow uses the latest entry; none →
@@ -195,8 +174,10 @@ Pre-v2 config/entry forms are no longer accepted: unknown top-level or
 per-section config keys throw (only `extract|splice|brief|models`), the
 `ledger` block, `pi-reel.json`, flat splice thresholds,
 `splice.defaultProvider/defaultModel`, and `PI_REEL_*`/`PI_LEDGER_*` env
-vars are not bridged. `pi-graft.v1` session entries are ignored. `/reel`
-was deleted; `/graft` is the only status command. See ADR 0008.
+vars are not bridged. `pi-graft.v1` session entries are ignored. `/reel`,
+the detached worker/builder/sidecar pipeline, `slices.ts`/`recover_hints`,
+`models.background`/`builder`, and `brief.nativeSummary: "always"` were
+removed. See ADRs 0008 and 0009.
 
 ## Commands
 
@@ -209,13 +190,13 @@ was deleted; `/graft` is the only status command. See ADR 0008.
 
 ## Triggers
 
-| Event                    | Action                                                                                                                                                     |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `agent_settled`          | `splice.onIdle` gates pass → splice (live `switchSession`); else ≥ `extract.idleThresholdPercent` + `minNewRounds` → record-only (detached worker)         |
-| `turn_end`               | `splice.onMidSession` gates pass → stop run, splice, resume; else ≥ `extract.midSessionThresholdPercent` → record-only once per 10% band (detached worker) |
-| `session_shutdown`       | `splice.onShutdown` gates pass → freeze job → detached worker: record + write-only fork for `pi --continue`; Pi exits immediately                          |
-| `session_before_compact` | refresh (non-overflow) + ledger summary                                                                                                                    |
-| `context_with_system`    | observe only: snapshot of the transcript as sent (prefix anchor) + cache-TTL stamp                                                                         |
+| Event                    | Action                                                                                                                                                |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent_settled`          | `splice.onIdle` gates pass → splice (live `switchSession`); else ≥ `extract.idleThresholdPercent` + `minNewRounds` → record-only (in-process)         |
+| `turn_end`               | `splice.onMidSession` gates pass → stop run, splice, resume; else ≥ `extract.midSessionThresholdPercent` → record-only once per 10% band (in-process) |
+| `session_shutdown`       | `splice.onShutdown` gates pass → bounded in-process extract (3s cap, skipped if cache cold) + write-only fork for `pi --continue`                     |
+| `session_before_compact` | refresh (non-overflow) + ledger summary                                                                                                               |
+| `context_with_system`    | observe only: snapshot of the transcript as sent (prefix anchor) + cache-TTL stamp                                                                    |
 
 Guards: no extraction while a tool call is unresolved, no headroom
 (`tokens + prompt + maxTokens ≥ window`), or nothing new. Forks get a
@@ -250,53 +231,6 @@ One reduced checkpoint, two consumers: fork Turn 1 and the
   over off-scope ones.
 - Only `pi-graft.v2` entries are read and reduced; anything else is ignored.
 
-## Detached worker
-
-Background records + shutdown splice run in a detached `unref()` Node child
-(`src/spawn.ts` → `src/worker.ts` → `src/worker-job.ts`). Interactive paths
-(`/annotate`, `/splice`, compaction) stay in-process.
-
-- Parent freezes a `WorkerJob` (reconciled wire messages, window, model,
-  thinking, splice plan) → `<agentDir>/graft-jobs/*.json` (dir 0700, file
-  0600). Worker unlinks it on read; orphans >1h reaped.
-- Worker loads zero extensions; rebuilds `ModelRuntime` + `ModelRegistry`
-  from the agent dir (models.json/auth.json). Extension-registered providers
-  are not visible → a configured model fails loud (`model_not_found`,
-  logged, failure marker); an inherited session model falls back once to
-  Pi's default model (cold; headroom gated on the smaller window;
-  `model_fallback` logged). Pi peer deps
-  resolved via Pi's own install (resolve hook).
-- `PI_GRAFT_WORKER=1` in the child: the extension never mounts there.
-- Record mode → builder agent (`src/builder.ts`, `extract.workerBuilder`):
-  read-only tools `session_manifest`, `read_turn_range`,
-  `search_session_history`, `get_previous_checkpoint` over raw entries of
-  the whole `parentSession` lineage (fork synthetic prefixes flagged, never
-  required); output via `submit_checkpoint` tool args (no free-text JSON).
-  Refused until the first user turn, every correction/error turn and every
-  turn past the previous coverage end were read. Input-token cap
-  (input+cache) = maxRounds × per-round context ceiling (override
-  `maxInputTokens`): trips only on runaway. Failure → one-shot
-  extraction fallback. Truncation = `length` stop, output ≥ effective cap,
-  or unclosed JSON (providers may clamp at 4096 and report `stop`) → widen.
-- Record result → `<sessionFile>.graft.ndjson` sidecar (never `*.jsonl`).
-  Parent absorbs it (entries whose `coverage_end_id` is on the active
-  branch) on next auto event, `/annotate`, `/graft`, compaction, shutdown.
-  `loadLineageEntries` also merges unabsorbed sidecar entries.
-- Shutdown mode → extract, wait for Pi PID exit (≤3s), absorb sidecar +
-  append inline to the closed `.jsonl`, compile fork, shrinkage gate. Parent
-  still alive (reload) → sidecar only, no fork.
-- Per-session `O_EXCL` lock (`graft-jobs/locks/`); shutdown waits ≤15s for a
-  running record worker. Dead-PID locks reaped.
-- Cache-TTL gate: stamp on `context_with_system`; >4.5 min → skip
-  opportunistic records; shutdown forks without extraction. Skipped when the
-  worker target is a configured non-session model (`models.builder` /
-  `background`).
-- In-memory sessions (no file) or an injected `createCompletion` → old
-  in-process path (`SHUTDOWN_EXTRACT_CAP_MS` budget).
-- Debug: `PI_GRAFT_DEBUG=1` → `<agentDir>/graft-jobs/worker.log` (errors,
-  warnings and every extraction outcome — `producer: builder|oneshot`,
-  `stopReason`, `truncated`, `refs` — always logged).
-
 ## Automatic splice outcomes
 
 - Every automatic splice past the gate logs one line to
@@ -326,8 +260,7 @@ npm run check   # typecheck + arch boundaries + context + tests
 `src/extract.ts` stays retcon-free (INV-GRAFT-006, `npm run arch`).
 
 `npm run arch` enforces INV-GRAFT-002 (evals isolation), INV-GRAFT-005
-(leaf purity), INV-GRAFT-006 (extract retcon-free), and INV-GRAFT-007
-(worker/sidecar layering), exiting 1 on
+(leaf purity), and INV-GRAFT-006 (extract retcon-free), exiting 1 on
 violation; it runs on demand (no CI) via `npm run arch` → `lint` → `check`.
 INV-GRAFT-003 (fail-open) and INV-GRAFT-004 (wire alignment) stay advisory
 via unit/contract tests.
@@ -335,8 +268,7 @@ via unit/contract tests.
 ## Debugging cache parity
 
 - `PI_GRAFT_DEBUG=1`: one `[pi-graft] extract {usage, coldRisk}` line per
-  in-process extraction on stderr (`pi -p` drops UI notices); detached
-  workers log to `<agentDir>/graft-jobs/worker.log`.
+  extraction on stderr (`pi -p` drops UI notices).
 - `PI_GRAFT_DEBUG_DIR=<dir>`: dump main + extraction provider payloads to
   diff. The extraction body must start with the main body's `messages`.
 - DeepSeek (commandcode): caches in 512-token blocks. The first request past

@@ -56,8 +56,7 @@ export type ForkGateOutcome =
   | { skip: "empty_ledger" | "no_shrinkage"; result?: SpliceBuildResult };
 
 /**
- * Shared post-compile gating for the in-process splice and the detached
- * shutdown worker: fail closed on an empty ledger without an ok native
+ * Shared post-compile gating for splice: fail closed on an empty ledger without an ok native
  * summary, and on insufficient shrinkage. Skipped forks are removed here.
  */
 export async function compileAndGateFork(

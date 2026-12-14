@@ -104,7 +104,7 @@ export interface GraftEntry extends EntryEnvelope, ReducedGraft {
   schema_version: typeof ENTRY_SCHEMA_VERSION;
 }
 
-/** LLM-owned delta fields (annotator JSON or builder `submit_checkpoint`): canonical v2 shape, all required. */
+/** LLM-owned delta fields: canonical v2 shape, all required. */
 export type GraftDeltaFields = ReducedGraft;
 
 export interface StoredGraftEntry {

@@ -223,7 +223,7 @@ export function mergeGraftFields(
   };
 }
 
-/** Single shared checkpoint pipeline: evidence rules → merge. Both engines use it. */
+/** Single shared checkpoint pipeline: evidence rules → merge. */
 export function finalizeCheckpoint(
   previous: ReducedGraft | undefined,
   delta: GraftDeltaFields,

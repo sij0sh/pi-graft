@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { AssistantMessage, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
-import { type CompletionInterface, extractState, reconcileWireMessages } from "../src/extract.ts";
+import { extractState, reconcileWireMessages } from "../src/extract.ts";
 import { uncoveredWindow } from "../src/lineage.ts";
 import { buildRefIndex } from "../src/schema.ts";
-import { makeAssistantEntry, makeAssistantReply, makeModel, makeToolResultEntry, makeUserEntry } from "./_helpers.ts";
+import { makeAssistantEntry, makeAssistantReply, makeModel, makeUserEntry } from "./_helpers.ts";
 
 const VALID_DELTA = {
   topics: ["extract"],

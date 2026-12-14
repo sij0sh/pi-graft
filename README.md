@@ -57,7 +57,7 @@ Every path - a slash command, an automatic threshold, a shutdown, a compaction -
 
 <details><summary>md</summary>
 
-Eight parts, each with one job. The pills name the files, because that is where the behavior lives.
+Six parts, each with one job. The pills name the files, because that is where the behavior lives.
 
 ### 1. Hooks and triggers
 
@@ -188,50 +188,6 @@ Touches: `session_before_compact`, `firstKeptEntryId`, `compactTakeover: ledger`
 
 </details>
 
-![Part 7: Detached worker and sidecar](docs/assets/readme/part-7.svg)
-
-<details><summary>md</summary>
-
-### 7. Detached worker and sidecar
-
-Source: `src/spawn.ts`
-Touches: `src/worker.ts`, `src/worker-job.ts`, `src/sidecar.ts`, `graft-jobs/*.json`, `*.graft.ndjson`
-
-**What it does.** Background records and the shutdown fork run in a detached `unref()` child, so Pi never waits for them. Interactive paths - a command, a compaction - stay in process.
-
-**How it works.**
-
-- The parent freezes a job file (messages, window, model, plan) under `graft-jobs/` with mode 0600; the worker unlinks it on read, and orphans over an hour old are reaped.
-- Records land in a `<session>.graft.ndjson` sidecar, never the session file. The parent absorbs them on the next auto event, `/graft`, compaction or shutdown.
-- Shutdown: extract, wait for the Pi process to exit (up to 3 seconds), absorb, append inline, compile, then apply the same shrink gate.
-- A per-session lock stops two workers; shutdown waits up to 15 seconds for a running record.
-
-**Why it matters.** Work never blocks the prompt. A slow record or a shutdown fork costs the user no waiting, and a failed job lands in `graft-jobs/worker.log` instead of a blocked turn.
-
-</details>
-
-![Part 8: Lineage and slice recovery](docs/assets/readme/part-8.svg)
-
-<details><summary>md</summary>
-
-### 8. Lineage and slice recovery
-
-Source: `src/lineage.ts`
-Touches: `src/slices.ts`, `recover_hints`, `parentSession`, `800-token primer`
-
-**What it does.** Sessions form a chain: each fork records its parent, and each compaction keeps an earlier entry id. Lineage walks that chain so notes from an earlier slice are not lost when work returns to it.
-
-**How it works.**
-
-- `loadLineageEntries` follows `parentSession` links and merges unabsorbed sidecar entries, so a fork inherits notes it never recorded itself.
-- A checkpoint can carry `recover_hints` - paths, topics, queries - when work returns to an earlier slice.
-- The next fork re-reads matching files live and adds conclusions from the top matching slices as unverified hypotheses, capped at **800** tokens.
-- Recovery text goes into the primer, never the verbatim tail.
-
-**Why it matters.** Old tool output is stale and a hypothesis is not a fact. Marking recalls "verify first" keeps them useful without letting a stale claim pass as current.
-
-</details>
-
 ## What the assistant sees after the switch
 
 ![What the assistant sees after the switch](docs/assets/readme/output.svg)
@@ -297,18 +253,17 @@ Invalid values throw and get reported rather than silently falling back. `compac
 
 <details><summary>md</summary>
 
-Rules the code enforces, not aspirations. Four of them are checked by `npm run arch`, which exits 1 on a violation; the rest are covered by tests.
+Rules the code enforces, not aspirations. Three of them are checked by `npm run arch`, which exits 1 on a violation; the rest are covered by tests.
 
 - **Fail open, never block Pi** (`INV-GRAFT-003`): Hooks, config loading and optional tools swallow their own failures. A bad config means skip and carry on, never a blocked turn.
 - **Evals stay outside** (`INV-GRAFT-002`): `evals/` imports nothing from `src/`, and `src/` imports nothing from `evals/`. The harness drives real sessions without becoming part of the product.
 - **Leaves stay pure** (`INV-GRAFT-005`): `guards.ts` and `render.ts` import no Pi SDK and no pipeline module; `schema.ts` takes types only. Decisions stay pure, so the anti-loop state machine is unit-tested directly.
 - **Extraction stays retcon-free** (`INV-GRAFT-006`): `src/extract.ts` may not import `retcon`. The extraction half must work on a session that no fork has touched yet.
-- **Worker layering** (`INV-GRAFT-007`): The detached worker loads no extensions and writes only through the job file and the sidecar. No other module may take that path.
 - **Only a human sets rules** (`human authority`): An invariant from a delta with no human turn is demoted to a pitfall, and human invariants sort first so a cap cannot evict them.
 - **Nothing is rewritten** (`append only`): Every record is an appended entry and every fork is a new file. If a step fails, the current session is left as it was.
 - **Shrink or discard** (`one clock`): A fork is compared with its parent on the same measurement and deleted if it is not at least 15% smaller. Automatic triggers then wait.
 
-> `npm run arch` has zero dependencies and checks leaf purity, retcon-freedom, evals isolation and worker layering. `npm run check` adds typechecking, context validation and 140 tests.
+> `npm run arch` has zero dependencies and checks leaf purity, retcon-freedom, and evals isolation. `npm run check` adds typechecking, lint, `knip`, unit tests, and `test:dist`.
 
 </details>
 ---
@@ -321,7 +276,7 @@ Requires Pi 1.7 or newer. The extension runs on Node 22.19 or newer.
 pi install npm:pi-graft
 ```
 
-<sub>The npm registry currently serves 0.1.2; this README describes the current source, 0.2.14.</sub>
+<sub>The npm registry currently serves 0.1.2; this README describes the current source, 0.2.41.</sub>
 
 ## Getting started
 
@@ -346,6 +301,6 @@ Only `pi-graft.v2` entries are read; older `pi-graft.v1`/`pi-reel.v1` entries ar
 
 <sub>Full config, triggers, guards, debugging and the live-Pi runbook: [docs/reference.md](docs/reference.md).</sub>
 
-<sub>Derived from src/index.ts, src/extract.ts, src/assemble.ts, src/schema.ts and docs/reference.md at v0.2.14.</sub>
+<sub>Derived from src/index.ts, src/extract.ts, src/assemble.ts, src/schema.ts and docs/reference.md at v0.2.41.</sub>
 
 <sub>Untested here: `pi install npm:pi-graft` and `pi remove npm:pi-graft` match `pi --help` on Pi 1.8.0 but were not executed; the `/graft` line comes from the command handler, not a live TUI session.</sub>

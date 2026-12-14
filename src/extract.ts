@@ -43,8 +43,8 @@ export function createRegistryCompletion(ctx: Pick<ExtensionContext, "modelRegis
   };
 }
 
-/** Checkpoint shape shared by the one-shot annotator and the builder agent. */
-export const CHECKPOINT_SHAPE = `{
+/** Checkpoint shape emitted by state extraction. */
+const CHECKPOINT_SHAPE = `{
   "topics": ["3-6 lowercase canonical subsystem/topic tags"],
   "continuation": { "goal": "current objective reflecting any user pivots", "approach": "how it is being attacked", "next_step": "immediate next action" },
   "critical_context": [ { "text": "cause, threshold, id, count or number a resumed agent would otherwise have to guess", "refs": ["ref"] } ],
@@ -64,8 +64,8 @@ export const CHECKPOINT_SHAPE = `{
   }
 }`;
 
-/** Rules shared by both producers; `refNoun` names what a ref is for that producer. */
-export function checkpointRules(refNoun: string): string {
+/** Extraction rules; `refNoun` names what a ref is. */
+function checkpointRules(refNoun: string): string {
   return `Rules:
 1. Items in PREVIOUS STATE are preserved verbatim by code: emit ONLY NEW items from the turns after the previous checkpoint (do NOT re-emit unchanged prior items). Decision (D#) and pitfall (P#) ids are stable: never reuse an existing or retired id for a different item.
 2. If those turns reverse or replace an earlier decision (e.g. D1) or refine/replace an earlier pitfall (e.g. P1), emit the replacement with a fresh id and "supersedes": "D1" / "P1". If an earlier item's condition was satisfied or its phase is finished, re-emit its id with "status": "superseded".
@@ -83,7 +83,7 @@ Pause the task. Do NOT call any tools. Record the session state for the conversa
 ${CHECKPOINT_SHAPE}
 
 ${checkpointRules("tool call ids from the conversation above (the id of the tool call whose result is the evidence)")}
-10. Output raw JSON only.`;
+9. Output raw JSON only.`;
 
 function compactPrior(previous: ReducedGraft): Record<string, unknown> {
   const retiredDecisions = previous.decisions.filter((d) => d.status !== "active").map((d) => d.id);
@@ -97,8 +97,8 @@ function compactPrior(previous: ReducedGraft): Record<string, unknown> {
   };
 }
 
-/** Actionable rejection message shared by builder pre-submit and one-shot retry. */
-export function formatPitfallIssues(issues: readonly PitfallIssue[]): string {
+/** Actionable rejection message for non-causal pitfall retries. */
+function formatPitfallIssues(issues: readonly PitfallIssue[]): string {
   const list = issues.map((x) => `${x.id} ("${x.statement}")`).join("; ");
   return (
     `Non-causal pitfall(s) rejected: ${list}. ` +
@@ -127,7 +127,7 @@ const CORRECTION_PROMPT =
 const TRUNCATED_CORRECTION_PROMPT =
   "Your previous reply hit the output limit before the JSON was complete. Do NOT call tools. Reply with ONE raw JSON object holding only concise NEW delta items.";
 /** Ceiling for the truncation retry's output budget. */
-export const MAX_RETRY_TOKENS = 16_384;
+const MAX_RETRY_TOKENS = 16_384;
 
 type MessageKey = { role?: unknown; timestamp?: unknown; toolCallId?: unknown };
 
@@ -176,7 +176,7 @@ function hasToolCall(message: AssistantMessage): boolean {
   return message.content.some((b) => b.type === "toolCall");
 }
 
-export function userMessage(text: string): Message {
+function userMessage(text: string): Message {
   return { role: "user", content: [{ type: "text", text }], timestamp: Date.now() };
 }
 
@@ -251,11 +251,7 @@ function reducedOf(previous: StoredGraftEntry | undefined): ReducedGraft | undef
  * effective cap (some providers clamp below the requested budget and still
  * report `stop`), or JSON that opens but never closes.
  */
-export function isTruncatedReply(
-  reply: AssistantMessage,
-  requestedMax: number | undefined,
-  model: Model<Api>,
-): boolean {
+function isTruncatedReply(reply: AssistantMessage, requestedMax: number | undefined, model: Model<Api>): boolean {
   if (reply.stopReason === "length") return true;
   const cap = Math.min(requestedMax ?? Infinity, model.maxTokens > 0 ? model.maxTokens : Infinity);
   const out = reply.usage?.output ?? 0;
@@ -263,10 +259,7 @@ export function isTruncatedReply(
   return looksTruncatedJson(assistantText(reply));
 }
 
-export function addUsage(
-  acc: ExtractUsage | undefined,
-  u: AssistantMessage["usage"] | undefined,
-): ExtractUsage | undefined {
+function addUsage(acc: ExtractUsage | undefined, u: AssistantMessage["usage"] | undefined): ExtractUsage | undefined {
   if (!u) return acc;
   const base = acc ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   return {

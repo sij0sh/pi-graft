@@ -62,7 +62,7 @@ export interface SpliceConfig {
   enabled: boolean;
   /** `agent_settled` → `/splice --auto` → live `switchSession` onto the fork. */
   onIdle: SpliceTriggerConfig;
-  /** `session_shutdown` → detached worker leaves the fork for `pi --continue`. */
+  /** `session_shutdown` → leaves the fork on disk for `pi --continue`. */
   onShutdown: SpliceTriggerConfig;
   /** `turn_end` → abort, fork, resume. */
   onMidSession: SpliceTriggerConfig;
