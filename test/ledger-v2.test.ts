@@ -5,11 +5,16 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import { nativeSummaryReason } from "../src/assemble.ts";
 import { LineageHistory, runCheckpointBuilder } from "../src/builder.ts";
 import { defaultConfig, loadConfig } from "../src/config.ts";
 import { isTruncatedReply } from "../src/extract.ts";
-import { clipSummary, nativeSummaryInput, stripDecisionIds, survivingTailDropCount } from "../src/native-summary.ts";
+import {
+  clipSummary,
+  nativeSummaryInput,
+  nativeSummaryReason,
+  stripDecisionIds,
+  survivingTailDropCount,
+} from "../src/native-summary.ts";
 import { loadPiLineage } from "../src/pi-session.ts";
 import { renderCheckpoint } from "../src/render.ts";
 import {
@@ -30,7 +35,6 @@ import {
   parseGraftDeltaOutput,
   reduceGraftEntries,
   selectForFork,
-  toGraftEntry,
 } from "../src/schema.ts";
 
 function v2(overrides: Partial<GraftEntry> = {}): GraftEntry {
@@ -55,6 +59,9 @@ function delta(overrides: Partial<GraftDeltaFields> = {}): GraftDeltaFields {
     invariants: [],
     dead_ends: [],
     key_files: [],
+    critical_context: [],
+    modified_files: [],
+    verification: [],
     rolling_state: { completed: [], in_progress: [], open_issues: [] },
     continuation: { goal: "g", approach: "", next_step: "n" },
     ...overrides,
@@ -68,7 +75,7 @@ const branchEntries = [
 ];
 
 describe("pi-graft.v2 wire format", () => {
-  it("writes v2, matches the JSON schema file, upgrades v1 on read", () => {
+  it("writes v2 and matches the JSON schema file; v1-shaped entries are rejected", () => {
     assert.equal(ENTRY_CUSTOM_TYPE, "pi-graft.v2");
     assert.equal(ENTRY_SCHEMA_VERSION, 2);
     assert.equal(isGraftEntry(v2()), true);
@@ -85,15 +92,10 @@ describe("pi-graft.v2 wire format", () => {
       rolling_state: { goal: "old goal", completed: ["c"], in_progress: [], open_issues: [], next_step: "old next" },
     } as Record<string, unknown>;
     for (const k of ["critical_context", "modified_files", "verification", "continuation"]) delete v1[k];
-    const up = toGraftEntry(v1);
-    assert.ok(up);
-    assert.equal(up.schema_version, 2);
-    assert.deepEqual(up.continuation, { goal: "old goal", approach: "", next_step: "old next" });
-    assert.deepEqual(up.rolling_state, { completed: ["c"], in_progress: [], open_issues: [] });
-    assert.deepEqual(up.verification, []);
+    assert.equal(isGraftEntry(v1), false, "v1-shaped entry must be rejected (single v2 schema)");
   });
 
-  it("parses v2 fields and accepts v1-shaped output", () => {
+  it("parses v2 fields and rejects v1-shaped output (no continuation)", () => {
     const d = parseGraftDeltaOutput(
       JSON.stringify({
         continuation: { goal: "ship", approach: "bisect", next_step: "push" },
@@ -109,10 +111,10 @@ describe("pi-graft.v2 wire format", () => {
     assert.equal(d.decisions[0]!.why, "b1c4698 is the durable fix");
     assert.equal(d.modified_files![0]!.path, "src/historic.ts");
     assert.equal(d.continuation!.approach, "bisect");
-    const legacy = parseGraftDeltaOutput(
-      JSON.stringify({ rolling_state: { goal: "g1", next_step: "n1", completed: [] } }),
+    assert.throws(
+      () => parseGraftDeltaOutput(JSON.stringify({ rolling_state: { goal: "g1", next_step: "n1", completed: [] } })),
+      /missing required 'continuation'/,
     );
-    assert.deepEqual(legacy.continuation, { goal: "g1", approach: "", next_step: "n1" });
   });
 });
 
@@ -221,7 +223,7 @@ describe("merge (v2)", () => {
     const lineage = [
       v2({
         decisions: [{ id: "D3", statement: "treat b1c4698 as durable", status: "active", paths: ["src/other.ts"] }],
-        pitfalls: [{ statement: "scoped pitfall", paths: ["src/other.ts"] }],
+        pitfalls: [{ id: "P1", statement: "scoped pitfall", status: "active", paths: ["src/other.ts"] }],
         invariants: [{ statement: "inv", paths: ["src/other.ts"], authority: "human" }],
         dead_ends: [{ approach: "x", reason: "y", paths: ["src/other.ts"] }],
         critical_context: [{ text: "20% threshold", refs: [] }],
@@ -236,8 +238,20 @@ describe("merge (v2)", () => {
   });
 
   it("selectForFork: in-scope pitfalls win the cap over off-scope", () => {
-    const off = Array.from({ length: MAX_PITFALLS }, (_, i) => ({ statement: `off ${i}`, paths: ["src/other.ts"] }));
-    const lineage = [v2({ pitfalls: [{ statement: "20% shutdown threshold", paths: ["src/current.ts"] }, ...off] })];
+    const off = Array.from({ length: MAX_PITFALLS }, (_, i) => ({
+      id: `P${i + 2}`,
+      statement: `off ${i}`,
+      status: "active" as const,
+      paths: ["src/other.ts"],
+    }));
+    const lineage = [
+      v2({
+        pitfalls: [
+          { id: "P1", statement: "20% shutdown threshold", status: "active", paths: ["src/current.ts"] },
+          ...off,
+        ],
+      }),
+    ];
     const view = selectForFork(lineage, ["src/current.ts"]);
     assert.equal(view.pitfalls.length, MAX_PITFALLS);
     assert.ok(view.pitfalls.some((p) => p.statement === "20% shutdown threshold"));
@@ -246,14 +260,23 @@ describe("merge (v2)", () => {
   it("selectForFork: off-scope threshold pitfalls rank with in-scope", () => {
     // Reactivated in-scope pitfall pushes the view past the cap; the
     // threshold pitfall (off-scope path) must survive, plain off-scope drops.
-    const th = { statement: "Closing above the 20% splice threshold creates another fork", paths: ["src/config.ts"] };
+    const th = {
+      id: "P2",
+      statement: "Closing above the 20% splice threshold creates another fork",
+      status: "active" as const,
+      paths: ["src/config.ts"],
+    };
     const cur = Array.from({ length: MAX_PITFALLS - 2 }, (_, i) => ({
+      id: `P${i + 4}`,
       statement: `cur ${i}`,
+      status: "active" as const,
       paths: ["src/current.ts"],
     }));
     const lineage = [
-      v2({ pitfalls: [{ statement: "old cur", paths: ["src/current.ts"] }] }),
-      v2({ pitfalls: [th, { statement: "off", paths: ["src/other.ts"] }, ...cur] }),
+      v2({ pitfalls: [{ id: "P1", statement: "old cur", status: "active", paths: ["src/current.ts"] }] }),
+      v2({
+        pitfalls: [th, { id: "P3", statement: "off", status: "active", paths: ["src/other.ts"] }, ...cur],
+      }),
     ];
     const view = selectForFork(lineage, ["src/current.ts"]);
     assert.ok(view.pitfalls.some((p) => p.statement === "old cur"));
@@ -300,7 +323,9 @@ describe("merge (v2)", () => {
     const first = mergeGraftFields(
       undefined,
       delta({
-        pitfalls: [{ id: "P1", statement: "Context is at 24%, above 20% threshold", paths: ["src/config.ts"] }],
+        pitfalls: [
+          { id: "P1", statement: "Context is at 24%, above 20% threshold", status: "active", paths: ["src/config.ts"] },
+        ],
       }),
       true,
     );
@@ -317,6 +342,7 @@ describe("merge (v2)", () => {
             trigger: "closing session while context > 20%",
             consequence: "triggers another splice",
             statement: "closing session while context > 20% → triggers another splice",
+            status: "active",
             supersedes: "P1",
             paths: ["src/config.ts"],
           },
@@ -404,7 +430,7 @@ describe("renderCheckpoint", () => {
       modified_files: [{ path: "src/historic.ts", change: "CH", refs: [] }],
       rolling_state: { completed: [], in_progress: [], open_issues: ["OI"] },
       invariants: [{ statement: "INV", paths: [], authority: "human" }],
-      pitfalls: [{ statement: "PIT", paths: [] }],
+      pitfalls: [{ id: "P1", statement: "PIT", status: "active", paths: [] }],
     }),
   ]);
 
@@ -443,11 +469,10 @@ describe("renderCheckpoint", () => {
 
 describe("native summary (brief step 1)", () => {
   it("reason by mode and ledger state", () => {
-    const fresh = { entries: 2, empty: false, uncoveredRounds: 1, hasLegacyEntry: false };
+    const fresh = { entries: 2, empty: false, uncoveredRounds: 1 };
     assert.equal(nativeSummaryReason("off", { entries: 0, empty: true, uncoveredRounds: 0 }, 8), undefined);
     assert.equal(nativeSummaryReason("fallback", fresh, 8), undefined);
     assert.equal(nativeSummaryReason("fallback", { ...fresh, entries: 0 }, 8), "empty_ledger");
-    assert.equal(nativeSummaryReason("fallback", { ...fresh, hasLegacyEntry: true }, 8), "legacy_ledger");
     assert.equal(nativeSummaryReason("fallback", { ...fresh, uncoveredRounds: 9 }, 8), "stale_ledger");
     assert.equal(nativeSummaryReason("always", fresh, 8), "always");
   });
@@ -790,7 +815,12 @@ describe("builder agent", () => {
           type: "toolCall",
           id: "s0",
           name: "submit_checkpoint",
-          arguments: { checkpoint: { continuation: { goal: "g", approach: "", next_step: "n" } } },
+          arguments: {
+            checkpoint: {
+              continuation: { goal: "g", approach: "", next_step: "n" },
+              rolling_state: { completed: [], in_progress: [], open_issues: [] },
+            },
+          },
         },
       ],
       () => [{ type: "toolCall", id: "m1", name: "session_manifest", arguments: {} }],
@@ -1131,7 +1161,12 @@ describe("builder agent", () => {
                     type: "toolCall",
                     id: "s1",
                     name: "submit_checkpoint",
-                    arguments: { checkpoint: { continuation: { goal: "g", approach: "", next_step: "n" } } },
+                    arguments: {
+                      checkpoint: {
+                        continuation: { goal: "g", approach: "", next_step: "n" },
+                        rolling_state: { completed: [], in_progress: [], open_issues: [] },
+                      },
+                    },
                   },
                 ];
           return {

@@ -18,7 +18,7 @@ function graftPayload(
   paths: string[],
 ): Record<string, unknown> {
   return {
-    schema_version: 1,
+    schema_version: 2,
     coverage_start_id: null,
     coverage_end_id: end,
     has_human_turn: authority === "human",
@@ -31,7 +31,11 @@ function graftPayload(
     invariants: [{ statement, paths, authority }],
     dead_ends: [],
     key_files: [{ path: "src/api.ts", role: "target" }],
-    rolling_state: { goal: "Harden API", completed: [], in_progress: [], open_issues: [], next_step: "Test" },
+    continuation: { goal: "Harden API", approach: "", next_step: "Test" },
+    critical_context: [],
+    modified_files: [],
+    verification: [],
+    rolling_state: { completed: [], in_progress: [], open_issues: [] },
   };
 }
 
@@ -48,7 +52,7 @@ describe("remember-plugin.ts round-trip", () => {
           entry_id: "c1",
           timestamp: "2026-12-03T00:00:01Z",
           order: 1,
-          custom_type: "pi-reel.v1",
+          custom_type: "pi-graft.v2",
           payload: graftPayload("a1", "Never mutate req.body in src/api.ts", "human", ["src/api.ts"]),
           cite: "cite-1",
           ref: "ref-1",
@@ -59,19 +63,19 @@ describe("remember-plugin.ts round-trip", () => {
           entry_id: "c2",
           timestamp: "2026-12-03T00:00:02Z",
           order: 2,
-          custom_type: "pi-reel.v1",
+          custom_type: "pi-graft.v2",
           payload: graftPayload("a2", "Assistant guess", "assistant", ["src/other.ts"]),
           cite: "cite-2",
           ref: "ref-2",
         },
-        // Canonical primary type ingested alongside the legacy rows above.
+        // Canonical v2 rows ingested; non-v2 types below are ignored.
         {
           recording_id: "r1",
           session: "s2",
           entry_id: "c3",
           timestamp: "2026-12-03T00:00:03Z",
           order: 3,
-          custom_type: "pi-graft.v1",
+          custom_type: "pi-graft.v2",
           payload: graftPayload("a3", "Canonical graft invariant", "human", ["src/graft.ts"]),
           cite: "cite-3",
           ref: "ref-3",
@@ -100,8 +104,8 @@ describe("remember-plugin.ts round-trip", () => {
       signals: { paths: string[]; topics: string[] };
     };
     assert.equal(result.schema_version, 1);
-    // Two legacy pi-reel.v1 rows plus one canonical pi-graft.v1 row ingested; noise ignored.
-    assert.equal(result.tables.graft_deltas.rows.length, 3, "legacy + canonical rows");
+    // Three v2 rows ingested; noise ignored.
+    assert.equal(result.tables.graft_deltas.rows.length, 3, "v2 rows");
     assert.ok(result.tables.graft_items.rows.length >= 3);
     const byText = new Map(result.tables.graft_items.rows.map((r) => [r.text, r]));
     // Human-authority mirror: human invariant stays invariant; assistant demotes to pitfall.
@@ -133,7 +137,7 @@ describe("remember-plugin.ts round-trip", () => {
           entry_id: "c1",
           timestamp: "2026-12-03T00:00:01Z",
           order: 1,
-          custom_type: "pi-graft.v1",
+          custom_type: "pi-graft.v2",
           payload,
           cite: "c",
           ref: "r",
@@ -162,7 +166,7 @@ describe("remember-plugin.ts round-trip", () => {
           entry_id: "c1",
           timestamp: "2026-12-03T00:00:01Z",
           order: 1,
-          custom_type: "pi-graft.v1",
+          custom_type: "pi-graft.v2",
           payload: real,
           cite: "cite-1",
           ref: "ref-1",
@@ -173,7 +177,7 @@ describe("remember-plugin.ts round-trip", () => {
           entry_id: "seed",
           timestamp: "2026-12-03T00:00:02Z",
           order: 2,
-          custom_type: "pi-graft.v1",
+          custom_type: "pi-graft.v2",
           payload: seed,
           cite: "cite-seed",
           ref: "ref-seed",
@@ -211,7 +215,7 @@ describe("remember-plugin.ts round-trip", () => {
           entry_id: "c1",
           timestamp: "2026-12-03T00:00:01Z",
           order: 1,
-          custom_type: "pi-graft.v1",
+          custom_type: "pi-graft.v2",
           payload: d1,
           cite: "cite-1",
         },
@@ -220,7 +224,7 @@ describe("remember-plugin.ts round-trip", () => {
           entry_id: "c2",
           timestamp: "2026-12-03T00:00:02Z",
           order: 2,
-          custom_type: "pi-graft.v1",
+          custom_type: "pi-graft.v2",
           payload: d2,
           cite: "cite-2",
         },
@@ -256,7 +260,7 @@ describe("remember-plugin.ts round-trip", () => {
           entry_id: "c1",
           timestamp: "2026-12-03T00:00:01Z",
           order: 1,
-          custom_type: "pi-graft.v1",
+          custom_type: "pi-graft.v2",
           payload,
         },
       ],

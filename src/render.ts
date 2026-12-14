@@ -1,4 +1,4 @@
-import { normalizeReduced, type ReducedGraft } from "./schema.ts";
+import type { ReducedGraft } from "./schema.ts";
 
 /**
  * One renderer, two consumers: the fork compiler's Turn 1 (`mode: "fork"`)
@@ -41,11 +41,10 @@ const bullets = (items: readonly string[]): string => items.map((x) => `- ${x}`)
 
 /** Renders the reduced ledger in the canonical section order. */
 export function renderCheckpoint(
-  reducedIn: ReducedGraft,
+  reduced: ReducedGraft,
   mode: CheckpointMode,
   opts: CheckpointRenderOptions = {},
 ): string {
-  const reduced = normalizeReduced(reducedIn);
   const fork = mode === "fork";
   const parts: string[] = fork ? [] : ["# Session state (pi-graft ledger)"];
   const block = (title: string, body: string): void => {

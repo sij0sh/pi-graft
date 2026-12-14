@@ -1,5 +1,5 @@
 const PITFALL_STATUSES = ["active", "superseded"] as const;
-type PitfallStatus = (typeof PITFALL_STATUSES)[number];
+export type PitfallStatus = (typeof PITFALL_STATUSES)[number];
 
 export const MAX_PITFALLS = 16;
 const MAX_GLOBAL_PITFALLS = 4;
@@ -7,13 +7,13 @@ const MAX_GLOBAL_PITFALLS = 4;
 export const PITFALL_STATUS_SET = new Set<string>(PITFALL_STATUSES);
 
 export interface LedgerPitfall {
-  /** Stable lineage id (`P1`, `P2`, ...). Optional on legacy v1/v2 reads; assigned on merge. */
-  id?: string;
+  /** Stable lineage id (`P1`, `P2`, ...). */
+  id: string;
   statement: string;
   /** Optional structured causal parts; normalized into `statement` when emitted. */
   trigger?: string;
   consequence?: string;
-  status?: PitfallStatus;
+  status: PitfallStatus;
   supersedes?: string;
   paths: string[];
   evidence_refs?: string[];
@@ -80,7 +80,7 @@ export function findNonCausalPitfalls(delta: { pitfalls: readonly LedgerPitfall[
     const p = delta.pitfalls[i]!;
     if (isCausalPitfall(p)) continue;
     issues.push({
-      id: p.id || `P${i + 1}`,
+      id: p.id,
       statement: p.statement,
       reason: "missing causal trigger → consequence (bare state/threshold fact)",
     });
@@ -158,7 +158,7 @@ export function mergeFreshPitfalls(items: readonly LedgerPitfall[]): LedgerPitfa
     out.push({
       ...item,
       id,
-      status: item.status ?? "active",
+      status: item.status,
       paths: [...item.paths],
       ...(item.evidence_refs?.length ? { evidence_refs: [...item.evidence_refs] } : {}),
     });
@@ -180,7 +180,7 @@ export function mergePitfalls(
     const copy: LedgerPitfall = {
       ...prev,
       id,
-      status: prev.status ?? "active",
+      status: prev.status,
       paths: [...prev.paths],
       ...(prev.evidence_refs?.length ? { evidence_refs: [...prev.evidence_refs] } : {}),
     };
@@ -194,8 +194,8 @@ export function mergePitfalls(
       if (target.status !== "superseded") target.status = "superseded";
     }
     let incoming = item;
-    const incomingStatus: PitfallStatus = item.status ?? "active";
-    const existingById = item.id ? byId.get(item.id) : undefined;
+    const incomingStatus: PitfallStatus = item.status;
+    const existingById = byId.get(item.id);
     if (existingById) {
       const conflicting =
         incomingStatus === "active" && Boolean(item.statement) && item.statement !== existingById.statement;
@@ -223,7 +223,7 @@ export function mergePitfalls(
         existing.evidence_refs = h.mergeRefs(existing.evidence_refs, incoming.evidence_refs);
       continue;
     }
-    const id = incoming.id && !byId.has(incoming.id) ? incoming.id : nextPitfallId(byId.keys());
+    const id = !byId.has(incoming.id) ? incoming.id : nextPitfallId(byId.keys());
     const copy: LedgerPitfall = {
       ...incoming,
       id,

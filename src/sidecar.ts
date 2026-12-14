@@ -11,15 +11,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
-import {
-  type AnyGraftEntry,
-  ENTRY_CUSTOM_TYPE,
-  type GraftEntry,
-  isEntryCustomType,
-  type StoredGraftEntry,
-  toGraftEntry,
-  upgradeEntry,
-} from "./schema.ts";
+import { ENTRY_CUSTOM_TYPE, type GraftEntry, isGraftEntry, type StoredGraftEntry } from "./schema.ts";
 
 /**
  * Sidecar write-back for detached workers. A worker never appends to an
@@ -99,10 +91,10 @@ export interface SidecarRecord {
   data: GraftEntry;
 }
 
-export function appendSidecar(sessionFile: string, entry: AnyGraftEntry): void {
+export function appendSidecar(sessionFile: string, entry: GraftEntry): void {
   const path = sidecarPathFor(sessionFile);
   mkdirSync(dirname(path), { recursive: true });
-  const line: SidecarRecord = { timestamp: new Date().toISOString(), data: upgradeEntry(entry) };
+  const line: SidecarRecord = { timestamp: new Date().toISOString(), data: entry };
   appendFileSync(path, `${JSON.stringify(line)}\n`, { encoding: "utf8", mode: 0o600 });
 }
 
@@ -119,7 +111,8 @@ function readRecords(path: string): SidecarRecord[] {
     if (!line.trim()) continue;
     try {
       const parsed = JSON.parse(line) as Partial<SidecarRecord>;
-      const data = parsed && typeof parsed.timestamp === "string" ? toGraftEntry(parsed.data) : undefined;
+      const data =
+        parsed && typeof parsed.timestamp === "string" && isGraftEntry(parsed.data) ? parsed.data : undefined;
       if (data) out.push({ timestamp: parsed.timestamp!, data });
     } catch {
       // Partial line from an interrupted write.
@@ -141,7 +134,7 @@ function recordedCoverageEnds(branch: readonly SessionEntry[]): Set<string> {
   for (const e of branch) {
     if (e.type !== "custom") continue;
     const c = e as { customType?: string; data?: { coverage_end_id?: unknown } };
-    if (!isEntryCustomType(c.customType as string)) continue;
+    if (c.customType !== ENTRY_CUSTOM_TYPE) continue;
     if (typeof c.data?.coverage_end_id === "string") out.add(c.data.coverage_end_id);
   }
   return out;

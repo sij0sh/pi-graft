@@ -11,12 +11,12 @@ import {
   stripAbortedTail,
   toolCallPaths,
 } from "./pi-session.ts";
-import { isEntryCustomType, isSeedEntry, type StoredGraftEntry, toGraftEntry } from "./schema.ts";
+import { ENTRY_CUSTOM_TYPE, findSeedEndIndex, isGraftEntry, type StoredGraftEntry } from "./schema.ts";
 import { readSidecar } from "./sidecar.ts";
 
 /**
  * Pi lifecycle adapter over the session walkers in `pi-session.ts` (`loadPiLineage`,
- * `activeBranch`): folds ledger entries (v2; v1 upgraded) across S1..Sn on the active
+ * `activeBranch`): folds ledger entries across S1..Sn on the active
  * ancestry only, so an entry on an abandoned `/tree` branch never leaks in.
  * Unabsorbed detached-worker records (`<session>.graft.ndjson`) on the live
  * branch are merged in, deduped by `coverage_end_id`.
@@ -34,27 +34,17 @@ export type LineageFs = PiSessionFs;
 
 export interface StoredLineageEntry extends StoredGraftEntry {
   sourceFile: string | null;
-  /** True when the entry on disk/branch was schema v1 and upgraded in memory. */
-  upgradedFromV1?: boolean;
 }
 
 function isOwnEntry(entry: { type: string; customType?: unknown }): boolean {
-  return entry.type === "custom" && isEntryCustomType(entry.customType as string);
+  return entry.type === "custom" && entry.customType === ENTRY_CUSTOM_TYPE;
 }
 
-function graftEntryOf(entry: PiEntry | SessionEntry): (StoredGraftEntry & { upgradedFromV1?: boolean }) | undefined {
+function graftEntryOf(entry: PiEntry | SessionEntry): StoredGraftEntry | undefined {
   if (entry.type !== "custom") return undefined;
   const custom = entry as CustomEntry;
-  if (!isEntryCustomType(custom.customType)) return undefined;
-  const rawVersion = (custom.data as { schema_version?: unknown } | null | undefined)?.schema_version;
-  const data = toGraftEntry(custom.data);
-  if (!data) return undefined;
-  return {
-    entryId: custom.id,
-    timestamp: custom.timestamp,
-    data,
-    ...(rawVersion === 1 ? { upgradedFromV1: true } : {}),
-  };
+  if (custom.customType !== ENTRY_CUSTOM_TYPE || !isGraftEntry(custom.data)) return undefined;
+  return { entryId: custom.id, timestamp: custom.timestamp, data: custom.data };
 }
 
 function collectEntries(
@@ -71,12 +61,10 @@ function collectEntries(
 export interface LineageEntries {
   /** Oldest ancestor first, ending with the current session file (when known). */
   lineageFiles: string[];
-  /** ledger entries (v2; v1 upgraded) oldest -> newest across the whole lineage. */
+  /** ledger entries oldest -> newest across the whole lineage. */
   entries: StoredLineageEntry[];
   lastCoverageEndId: string | null;
   uncoveredRounds: number;
-  /** True when the active reduction span (from latest seed onward) contains a v1-upgraded entry. */
-  hasLegacyEntry: boolean;
   /** Parsed active branches S1..Sn as read from disk (reuse instead of re-parsing). */
   branches: PiBranch[];
 }
@@ -114,15 +102,6 @@ export function loadLineageEntries(
 
   const lastCoverageEndId = entries.length > 0 ? entries[entries.length - 1]!.data.coverage_end_id : null;
   const uncovered = entriesAfterId(liveBranch, lastCoverageEndId).filter((e) => !isOwnEntry(e as never));
-  let seedIdx = -1;
-  for (let i = entries.length - 1; i >= 0; i -= 1) {
-    if (isSeedEntry(entries[i]!.data)) {
-      seedIdx = i;
-      break;
-    }
-  }
-  const activeEntries = seedIdx >= 0 ? entries.slice(seedIdx) : entries;
-  const hasLegacyEntry = activeEntries.some((e) => e.upgradedFromV1 === true);
   return {
     lineageFiles: [
       ...ancestors.map((a) => a.file),
@@ -131,7 +110,6 @@ export function loadLineageEntries(
     entries,
     lastCoverageEndId,
     uncoveredRounds: countCompletedRounds(uncovered),
-    hasLegacyEntry,
     branches: lineage,
   };
 }
@@ -255,7 +233,7 @@ export function hasUnresolvedToolCalls(branch: readonly SessionEntry[]): boolean
 export interface UncoveredWindow {
   coverageStartId: string | null;
   coverageEndId: string | null;
-  /** Uncovered entries in order, excluding own ledger entries (v2; v1 upgraded). */
+  /** Uncovered entries in order, excluding own ledger entries. */
   entries: SessionEntry[];
   /** Completed assistant rounds in the window. */
   rounds: number;
@@ -291,16 +269,9 @@ export interface TailMessages {
  */
 export function extractTailMessages(branch: readonly SessionEntry[], rounds: number): TailMessages {
   if (rounds <= 0) return { messages: [], touchedPaths: [] };
-  // Start past the latest splice-seed watermark (as slices.ts liveMessages does):
-  // the synthetic prefix it covers must not replay into the next fork.
-  let start = 0;
-  for (let i = branch.length - 1; i >= 0; i -= 1) {
-    const stored = graftEntryOf(branch[i]!);
-    if (!stored || !isSeedEntry(stored.data)) continue;
-    const end = branch.findIndex((e) => e.id === stored.data.coverage_end_id);
-    if (end >= 0) start = end + 1;
-    break;
-  }
+  // Start past the latest splice-seed watermark: the synthetic prefix it
+  // covers must not replay into the next fork.
+  const start = findSeedEndIndex(branch as never);
   const msgs = branch
     .slice(start)
     .filter((e) => e.type === "message")

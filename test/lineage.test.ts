@@ -39,7 +39,7 @@ function custom(id: string, parentId: string | null, customType: string, data: u
 
 function graftData(end: string): unknown {
   return {
-    schema_version: 1,
+    schema_version: 2,
     coverage_start_id: null,
     coverage_end_id: end,
     has_human_turn: true,
@@ -52,7 +52,11 @@ function graftData(end: string): unknown {
     invariants: [],
     dead_ends: [],
     key_files: [],
-    rolling_state: { goal: "", completed: [], in_progress: [], open_issues: [], next_step: "" },
+    continuation: { goal: "", approach: "", next_step: "" },
+    critical_context: [],
+    modified_files: [],
+    verification: [],
+    rolling_state: { completed: [], in_progress: [], open_issues: [] },
   };
 }
 

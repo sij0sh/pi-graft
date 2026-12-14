@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { compileSplicedFork } from "../src/assemble.ts";
-import { ENTRY_CUSTOM_TYPE, type GraftEntryV1, type RecoverHints, SEED_PRODUCER } from "../src/schema.ts";
+import { ENTRY_CUSTOM_TYPE, type GraftEntry, type RecoverHints, SEED_PRODUCER } from "../src/schema.ts";
 import { recoverFromPriorSlices } from "../src/slices.ts";
 
 let t = 0;
@@ -70,9 +70,9 @@ const compaction = (id: string, parentId: string): E => ({
   tokensBefore: 1,
 });
 
-function graft(id: string, parentId: string, end: string, over: Partial<GraftEntryV1>): E {
-  const data: GraftEntryV1 = {
-    schema_version: 1,
+function graft(id: string, parentId: string, end: string, over: Partial<GraftEntry>): E {
+  const data: GraftEntry = {
+    schema_version: 2,
     coverage_start_id: null,
     coverage_end_id: end,
     has_human_turn: true,
@@ -85,7 +85,11 @@ function graft(id: string, parentId: string, end: string, over: Partial<GraftEnt
     invariants: [],
     dead_ends: [],
     key_files: [],
-    rolling_state: { goal: "g", completed: [], in_progress: [], open_issues: [], next_step: "n" },
+    continuation: { goal: "g", approach: "", next_step: "n" },
+    critical_context: [],
+    modified_files: [],
+    verification: [],
+    rolling_state: { completed: [], in_progress: [], open_issues: [] },
     ...over,
   };
   return { type: "custom", id, parentId, timestamp: ts(), customType: ENTRY_CUSTOM_TYPE, data };
@@ -359,7 +363,7 @@ describe("prior-slice recovery", () => {
   it("fork slices skip retcon's synthetic prefix + spliced tail (seed watermark)", () => {
     const fx = pivotFixture();
     const seedData = {
-      schema_version: 1,
+      schema_version: 2,
       coverage_start_id: null,
       coverage_end_id: "s2",
       has_human_turn: false,
@@ -372,7 +376,11 @@ describe("prior-slice recovery", () => {
       invariants: [],
       dead_ends: [],
       key_files: [],
-      rolling_state: { goal: "toCents goal", completed: [], in_progress: [], open_issues: [], next_step: "" },
+      continuation: { goal: "toCents goal", approach: "", next_step: "" },
+      critical_context: [],
+      modified_files: [],
+      verification: [],
+      rolling_state: { completed: [], in_progress: [], open_issues: [] },
     };
     const rec = recoverFromPriorSlices({
       sessionFile: fx.sessionFile,

@@ -3,7 +3,7 @@ import { basename, isAbsolute, join } from "node:path";
 import { dropPairs, type Msg, pairs, rounds } from "@retcon/core";
 import { sanitizeForContext } from "./normalize.ts";
 import { listSessionSlices, type PiBranch, type PiSessionFs, type PiSlice, slicesOfBranch } from "./pi-session.ts";
-import { type GraftEntry, isEntryCustomType, isSeedEntry, type RecoverHints, toGraftEntry } from "./schema.ts";
+import { ENTRY_CUSTOM_TYPE, findSeedEndIndex, type GraftEntry, isGraftEntry, type RecoverHints } from "./schema.ts";
 
 /**
  * Prior-slice recovery (compact-to-compact). When the live model signals
@@ -73,9 +73,8 @@ function textOf(m: Msg): string {
 function graftEntriesOf(slice: PiSlice): GraftEntry[] {
   const out: GraftEntry[] = [];
   for (const e of slice.entries) {
-    if (e.type !== "custom" || !isEntryCustomType(String(e.customType))) continue;
-    const data = toGraftEntry(e.data);
-    if (data) out.push(data);
+    if (e.type !== "custom" || e.customType !== ENTRY_CUSTOM_TYPE) continue;
+    if (isGraftEntry(e.data)) out.push(e.data);
   }
   return out;
 }
@@ -86,12 +85,7 @@ function graftEntriesOf(slice: PiSlice): GraftEntry[] {
  * spliced tail: everything up to the seed watermark's `coverage_end_id`.
  */
 function liveMessages(slice: PiSlice): Msg[] {
-  let start = 0;
-  const seed = graftEntriesOf(slice).find(isSeedEntry);
-  if (seed) {
-    const i = slice.entries.findIndex((e) => e.id === seed.coverage_end_id);
-    if (i >= 0) start = i + 1;
-  }
+  const start = findSeedEndIndex(slice.entries as never);
   return slice.entries
     .slice(start)
     .filter((e) => e.type === "message" && e.message)

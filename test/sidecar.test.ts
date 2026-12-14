@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { loadLineageEntries } from "../src/lineage.ts";
-import { ENTRY_CUSTOM_TYPE, type GraftEntryV1 } from "../src/schema.ts";
+import { ENTRY_CUSTOM_TYPE, type GraftEntry } from "../src/schema.ts";
 import {
   absorbSidecar,
   appendSidecar,
@@ -18,9 +18,9 @@ import {
   writeWorkerFailure,
 } from "../src/sidecar.ts";
 
-export function graftEntry(end: string, goal = "g"): GraftEntryV1 {
+export function graftEntry(end: string, goal = "g"): GraftEntry {
   return {
-    schema_version: 1,
+    schema_version: 2,
     coverage_start_id: null,
     coverage_end_id: end,
     has_human_turn: true,
@@ -33,8 +33,12 @@ export function graftEntry(end: string, goal = "g"): GraftEntryV1 {
     invariants: [],
     dead_ends: [],
     key_files: [],
-    rolling_state: { goal, completed: [], in_progress: [], open_issues: [], next_step: "n" },
-  } as GraftEntryV1;
+    continuation: { goal, approach: "", next_step: "n" },
+    critical_context: [],
+    modified_files: [],
+    verification: [],
+    rolling_state: { completed: [], in_progress: [], open_issues: [] },
+  } as GraftEntry;
 }
 
 function msg(id: string, parentId: string | null): SessionEntry {

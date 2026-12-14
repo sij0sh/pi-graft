@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Stateless `remember` Fact-Plugin for `pi-graft.v2` (v1 and legacy `pi-reel.v1`
- * upgraded on read) custom entries: `pi-graft-remember-plugin` (or `node dist/remember-plugin.js`), JSON
+ * Stateless `remember` Fact-Plugin for `pi-graft.v2` custom entries:
+ * `pi-graft-remember-plugin` (or `node dist/remember-plugin.js`), JSON
  * request on stdin, JSON result on stdout. Folds entries with the extension's
  * own `mergeGraftFields` (supersession, human-authority lock, caps), so the
  * mirror can never drift from `src/schema.ts`. `remember` stays blind to the
@@ -11,13 +11,13 @@ import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  ENTRY_CUSTOM_TYPE,
   type GraftEntry,
-  isEntryCustomType,
+  isGraftEntry,
   isSeedEntry,
   mergeGraftFields,
   type ReducedGraft,
   semanticOf,
-  toGraftEntry,
 } from "./schema.ts";
 
 export const PROTOCOL_SCHEMA = 1;
@@ -107,10 +107,10 @@ function lineageDepth(session: string | null | undefined, parents: Record<string
 
 type ValidRow = PluginEntryRow & { payload: GraftEntry };
 
-/** Valid rows with v1 payloads upgraded to v2. */
+/** Valid rows: canonical `pi-graft.v2` payloads only (seeds excluded). */
 function validRow(r: PluginEntryRow): ValidRow | undefined {
-  if (!r || typeof r.custom_type !== "string" || !isEntryCustomType(r.custom_type)) return undefined;
-  const payload = toGraftEntry(r.payload);
+  if (!r || r.custom_type !== ENTRY_CUSTOM_TYPE) return undefined;
+  const payload = isGraftEntry(r.payload) ? r.payload : undefined;
   // Splice seeds copy the parent ledger: re-ingesting would duplicate deltas
   // and overwrite every carried item's provenance with the synthetic seed.
   if (!payload || isSeedEntry(payload)) return undefined;
@@ -181,7 +181,7 @@ export function reducePluginEntries(
     // A superseding decision also re-stamps its target's status change.
     for (const dec of d.decisions) if (dec.supersedes) prov.set(`decision:${dec.supersedes}`, p);
     for (const pit of d.pitfalls) {
-      if (pit.id) prov.set(`pitfall:${pit.id}`, p);
+      prov.set(`pitfall:${pit.id}`, p);
       if (pit.supersedes) prov.set(`pitfall:${pit.supersedes}`, p);
       prov.set(`statement:${pit.statement}`, p);
     }
@@ -218,15 +218,15 @@ export function reducePluginEntries(
       paths: cleanPaths(x.paths),
       ...at(`decision:${x.id}`),
     })),
-    ...(reduced?.pitfalls ?? []).map((x, i) => ({
-      id: x.id ?? `P${i + 1}`,
+    ...(reduced?.pitfalls ?? []).map((x) => ({
+      id: x.id,
       kind: "pitfall",
-      status: (x.status ?? "active") as string,
+      status: x.status as string,
       authority: "assistant",
       text: x.statement,
       reason: null as string | null,
       paths: cleanPaths(x.paths),
-      ...(x.id && prov.has(`pitfall:${x.id}`) ? at(`pitfall:${x.id}`) : at(`statement:${x.statement}`)),
+      ...(prov.has(`pitfall:${x.id}`) ? at(`pitfall:${x.id}`) : at(`statement:${x.statement}`)),
     })),
     ...(reduced?.dead_ends ?? []).map((x, i) => ({
       id: `X${i + 1}`,

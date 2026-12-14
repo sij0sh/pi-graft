@@ -121,7 +121,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["statement", "paths"],
+        "required": ["id", "statement", "status", "paths"],
         "properties": {
           "id": {
             "type": "string",
