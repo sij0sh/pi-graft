@@ -43,8 +43,8 @@ import {
 } from "./schema.ts";
 import { recoverFromPriorSlices } from "./slices.ts";
 
-export { compileAndGateFork, seedFork } from "./fork-gate.ts";
-export { isReadableOrientPath, resolveOrientPath } from "./orient.ts";
+export { compileAndGateFork } from "./fork-gate.ts";
+export { resolveOrientPath } from "./orient.ts";
 
 /**
  * Compiler assembly: whole-lineage ledger + `remember` enrichment + live
