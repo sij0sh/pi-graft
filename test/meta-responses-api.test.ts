@@ -127,7 +127,8 @@ const DELTA = {
   invariants: [],
   dead_ends: [],
   key_files: [],
-  rolling_state: { goal: "Ship worker", completed: [], in_progress: [], open_issues: [], next_step: "Test" },
+  continuation: { goal: "Ship worker", approach: "", next_step: "Test" },
+  rolling_state: { completed: [], in_progress: [], open_issues: [] },
 };
 
 function fakeResolve(): WorkerDeps["resolveModel"] {

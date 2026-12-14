@@ -1,8 +1,7 @@
-import { appendFileSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { rmSync } from "node:fs";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
-import { compileSplicedFork } from "./assemble.ts";
+import { compileAndGateFork, compileSplicedFork } from "./assemble.ts";
 import { type BuilderResult, runCheckpointBuilder } from "./builder.ts";
 import {
   type CompletionInterface,
@@ -12,28 +11,20 @@ import {
   extractState,
 } from "./extract.ts";
 import type { GitRunner } from "./git.ts";
-import { passesAlignedShrinkage } from "./guards.ts";
 import { loadLineageEntries } from "./lineage.ts";
 import { createNativeSummarizer, type NativeSummarizer } from "./native-summary.ts";
 import {
   ENTRY_CUSTOM_TYPE,
   type GraftEntry,
   isEmptyReduced,
+  isGraftEntry,
   reduceGraftEntries,
   refIndexFromRows,
   type StoredGraftEntry,
-  toGraftEntry,
 } from "./schema.ts";
-import {
-  absorbSidecar,
-  appendSidecar,
-  clearWorkerFailure,
-  isPidAlive,
-  readSidecar,
-  tryAcquireSessionLock,
-  writeWorkerFailure,
-} from "./sidecar.ts";
-import { jobsDir, locksDir, type WorkerJob } from "./spawn.ts";
+import { absorbSidecar, appendSidecar, clearWorkerFailure, readSidecar, writeWorkerFailure } from "./sidecar.ts";
+import { appendJobLog, locksDir, type WorkerJob } from "./spawn.ts";
+import { acquireWithWait, reapStaleJobs, waitForPidExit } from "./worker-lock.ts";
 
 /**
  * Detached job runner (see `worker.ts`). Runs with zero extensions loaded,
@@ -45,7 +36,6 @@ import { jobsDir, locksDir, type WorkerJob } from "./spawn.ts";
  * A per-session `O_EXCL` lock serializes record and shutdown workers.
  */
 
-const STALE_JOB_MS = 60 * 60_000;
 /** Share of a record job's budget the builder may use before the one-shot fallback. */
 const BUILDER_BUDGET_SHARE = 0.7;
 
@@ -71,54 +61,7 @@ export interface WorkerDeps {
 export function logWorker(event: Record<string, unknown>): void {
   // Extraction outcomes (`producer`) always log: success rate is a tracked metric.
   if (!process.env.PI_GRAFT_DEBUG && !event.error && !event.warning && !event.producer) return;
-  try {
-    const file = join(jobsDir(), "worker.log");
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    appendFileSync(file, `${JSON.stringify({ ts: new Date().toISOString(), pid: process.pid, ...event })}\n`, {
-      mode: 0o600,
-    });
-  } catch {
-    // best-effort
-  }
-}
-
-/** Removes job files a failed spawn left behind (they hold transcripts). */
-function reapStaleJobs(now: number): void {
-  let dir: string;
-  try {
-    dir = jobsDir();
-    for (const name of readdirSync(dir)) {
-      if (!name.endsWith(".json")) continue;
-      const path = join(dir, name);
-      try {
-        if (now - statSync(path).mtimeMs > STALE_JOB_MS) rmSync(path, { force: true });
-      } catch {
-        // raced with another worker
-      }
-    }
-  } catch {
-    // no jobs dir yet
-  }
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function waitForPidExit(pid: number, timeoutMs: number): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (!isPidAlive(pid)) return true;
-    await sleep(100);
-  }
-  return !isPidAlive(pid);
-}
-
-async function acquireWithWait(lockDir: string, job: WorkerJob, waitMs: number) {
-  const deadline = Date.now() + waitMs;
-  for (;;) {
-    const lock = tryAcquireSessionLock(lockDir, job.sessionId, job.mode);
-    if (lock || Date.now() >= deadline) return lock;
-    await sleep(150);
-  }
+  appendJobLog("worker.log", event);
 }
 
 async function defaultResolveModel(provider: string, modelId: string): Promise<ResolvedWorkerModel | undefined> {
@@ -135,18 +78,18 @@ async function defaultResolveModel(provider: string, modelId: string): Promise<R
 }
 
 /**
- * Target model first; else, only when it was the inherited session model,
- * the first resolvable `fallbackModels` entry (a zero-extension worker cannot
- * see extension-registered providers). An explicit `models.*` target never
- * falls back: billing another model silently would hide the misconfiguration.
+ * Target model first; else, only when the target was the inherited session
+ * model, the single Pi-default `fallbackModel` (a zero-extension worker
+ * cannot see extension-registered providers). An explicitly configured
+ * `models.*` target never falls back: billing another model silently would
+ * hide the misconfiguration. Fail closed (undefined) otherwise.
  */
-async function resolveWithFallback(
+async function resolveWorkerModel(
   job: WorkerJob,
   target: {
     provider: string;
     modelId: string;
-    explicitModel?: boolean;
-    fallbackModels?: Array<{ provider: string; modelId: string }>;
+    fallbackModel?: { provider: string; modelId: string };
   },
   deps: WorkerDeps,
   what: string,
@@ -154,23 +97,21 @@ async function resolveWithFallback(
   const resolve = deps.resolveModel ?? defaultResolveModel;
   const primary = await resolve(target.provider, target.modelId).catch(() => undefined);
   if (primary) return { resolved: primary, fallback: false };
-  if (target.explicitModel) return undefined;
-  for (const f of target.fallbackModels ?? []) {
-    const alt = await resolve(f.provider, f.modelId).catch(() => undefined);
-    if (!alt) continue;
-    logWorker({
-      mode: job.mode,
-      sessionId: job.sessionId,
-      status: "model_fallback",
-      warning: `${what}: session model ${target.provider}/${target.modelId} not resolvable in worker; using ${f.provider}/${f.modelId} (cold)`,
-    });
-    return { resolved: alt, fallback: true };
-  }
-  return undefined;
+  const f = target.fallbackModel;
+  if (!f || (f.provider === target.provider && f.modelId === target.modelId)) return undefined;
+  const alt = await resolve(f.provider, f.modelId).catch(() => undefined);
+  if (!alt) return undefined;
+  logWorker({
+    mode: job.mode,
+    sessionId: job.sessionId,
+    status: "model_fallback",
+    warning: `${what}: session model ${target.provider}/${target.modelId} not resolvable in worker; using ${f.provider}/${f.modelId} (cold)`,
+  });
+  return { resolved: alt, fallback: true };
 }
 
-function modelNotFound(job: WorkerJob, provider: string, modelId: string, explicit: boolean | undefined): string {
-  const error = `model_not_found (${provider}/${modelId}${explicit ? ", configured" : ""})`;
+function modelNotFound(job: WorkerJob, provider: string, modelId: string, configured: boolean): string {
+  const error = `model_not_found (${provider}/${modelId}${configured ? ", configured" : ""})`;
   logWorker({ mode: job.mode, sessionId: job.sessionId, status: "model_not_found", error });
   return error;
 }
@@ -180,10 +121,8 @@ interface ExtractionOutcome {
   failed?: { error: string };
 }
 
-/** Job files may predate v2: upgrade the frozen previous entry. */
 function previousOf(prev: StoredGraftEntry | undefined): StoredGraftEntry | undefined {
-  const data = prev ? toGraftEntry(prev.data) : undefined;
-  return prev && data ? { ...prev, data } : undefined;
+  return prev && isGraftEntry(prev.data) ? prev : undefined;
 }
 
 async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<ExtractionOutcome> {
@@ -193,13 +132,13 @@ async function runExtraction(job: WorkerJob, deps: WorkerDeps): Promise<Extracti
   if (job.sessionFile && readSidecar(job.sessionFile).some((e) => e.data.coverage_end_id === ex.coverageEndId)) {
     return {};
   }
-  const picked = await resolveWithFallback(
+  const picked = await resolveWorkerModel(
     job,
-    { provider: ex.provider, modelId: ex.modelId, explicitModel: ex.explicitModel, fallbackModels: ex.fallbackModels },
+    { provider: ex.provider, modelId: ex.modelId, fallbackModel: ex.fallbackModel },
     deps,
     "extract",
   );
-  if (!picked) return { failed: { error: modelNotFound(job, ex.provider, ex.modelId, ex.explicitModel) } };
+  if (!picked) return { failed: { error: modelNotFound(job, ex.provider, ex.modelId, !ex.fallbackModel) } };
   const { resolved, fallback } = picked;
   // Not the session model: its own window (gate on the smaller one), no shared prefix.
   const crossModel = fallback || Boolean(ex.isolated);
@@ -305,9 +244,9 @@ async function workerSummarizer(
   ns: NonNullable<NonNullable<WorkerJob["splice"]>["nativeSummary"]>,
   deps: WorkerDeps,
 ): Promise<NativeSummarizer | undefined> {
-  const picked = await resolveWithFallback(job, ns, deps, "native summary");
+  const picked = await resolveWorkerModel(job, ns, deps, "native summary");
   if (!picked) {
-    modelNotFound(job, ns.provider, ns.modelId, ns.explicitModel);
+    modelNotFound(job, ns.provider, ns.modelId, !ns.fallbackModel);
     return undefined;
   }
   if (!picked.resolved.streamSimple) return undefined;
@@ -387,38 +326,63 @@ export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promi
       sp.nativeSummary && sp.nativeSummary.mode !== "off"
         ? await workerSummarizer(job, sp.nativeSummary, deps)
         : undefined;
-    if ((loaded.entries.length === 0 || isEmptyReduced(reduced)) && !summarizer) {
-      logWorker({ mode: job.mode, sessionId: job.sessionId, status: "skipped_empty_ledger" });
+    const emptyLedger = loaded.entries.length === 0 || isEmptyReduced(reduced);
+    const gated = await compileAndGateFork(
+      {
+        cwd: job.cwd,
+        sessionFile: job.sessionFile,
+        sessionDir: job.sessionDir,
+        branch,
+        api: sp.api,
+        provider: sp.provider,
+        model: sp.model,
+        thinking: sp.thinking,
+        tailRounds: sp.tailRounds,
+        rememberScript: sp.rememberScript,
+        rememberTimeoutMs: sp.rememberTimeoutMs,
+        maxTailTokens: sp.maxTailTokens,
+        maxLineageDepth: sp.maxLineageDepth,
+        maxRecoveredTokens: sp.maxRecoveredTokens,
+        sessionName: job.sessionName,
+        ...(sp.nativeSummary
+          ? {
+              nativeSummary: {
+                mode: sp.nativeSummary.mode,
+                maxTokens: sp.nativeSummary.maxTokens,
+                staleRounds: sp.nativeSummary.staleRounds,
+                ...(summarizer ? { summarize: summarizer } : {}),
+              },
+            }
+          : {}),
+      },
+      {
+        emptyLedger,
+        hasSummarizer: Boolean(summarizer),
+        currentTokens: sp.currentTokens,
+        shrinkageRatio: sp.shrinkageRatio,
+        applyShrinkage: true,
+      },
+      deps.compile ?? compileSplicedFork,
+    );
+    if ("skip" in gated) {
+      if (gated.result?.nativeSummary) {
+        logWorker({
+          mode: job.mode,
+          sessionId: job.sessionId,
+          ...gated.result.nativeSummary,
+          status: `native_summary_${gated.result.nativeSummary.status}`,
+          ...(gated.result.nativeSummary.error ? { warning: gated.result.nativeSummary.error } : {}),
+        });
+      }
+      logWorker({
+        mode: job.mode,
+        sessionId: job.sessionId,
+        status: gated.skip === "empty_ledger" ? "skipped_empty_ledger" : "skipped_no_shrinkage",
+        ...(gated.skip === "no_shrinkage" ? { before: sp.currentTokens, after: gated.result?.approxTokens } : {}),
+      });
       return;
     }
-
-    const compiled = await (deps.compile ?? compileSplicedFork)({
-      cwd: job.cwd,
-      sessionFile: job.sessionFile,
-      sessionDir: job.sessionDir,
-      branch,
-      api: sp.api,
-      provider: sp.provider,
-      model: sp.model,
-      thinking: sp.thinking,
-      tailRounds: sp.tailRounds,
-      rememberScript: sp.rememberScript,
-      rememberTimeoutMs: sp.rememberTimeoutMs,
-      maxTailTokens: sp.maxTailTokens,
-      maxLineageDepth: sp.maxLineageDepth,
-      maxRecoveredTokens: sp.maxRecoveredTokens,
-      sessionName: job.sessionName,
-      ...(sp.nativeSummary
-        ? {
-            nativeSummary: {
-              mode: sp.nativeSummary.mode,
-              maxTokens: sp.nativeSummary.maxTokens,
-              staleRounds: sp.nativeSummary.staleRounds,
-              ...(summarizer ? { summarize: summarizer } : {}),
-            },
-          }
-        : {}),
-    });
+    const compiled = gated.result;
     if (compiled.nativeSummary) {
       logWorker({
         mode: job.mode,
@@ -427,25 +391,6 @@ export async function runWorkerJob(job: WorkerJob, deps: WorkerDeps = {}): Promi
         status: `native_summary_${compiled.nativeSummary.status}`,
         ...(compiled.nativeSummary.error ? { warning: compiled.nativeSummary.error } : {}),
       });
-    }
-    if ((loaded.entries.length === 0 || isEmptyReduced(reduced)) && compiled.nativeSummary?.status !== "ok") {
-      // Fail closed: no ledger and no summary means nothing worth forking.
-      rmSync(compiled.fork, { force: true });
-      logWorker({ mode: job.mode, sessionId: job.sessionId, status: "skipped_empty_ledger" });
-      return;
-    }
-    if (
-      !passesAlignedShrinkage(sp.currentTokens, compiled.parentApproxTokens, compiled.approxTokens, sp.shrinkageRatio)
-    ) {
-      rmSync(compiled.fork, { force: true });
-      logWorker({
-        mode: job.mode,
-        sessionId: job.sessionId,
-        status: "skipped_no_shrinkage",
-        before: sp.currentTokens,
-        after: compiled.approxTokens,
-      });
-      return;
     }
     logWorker({
       mode: job.mode,

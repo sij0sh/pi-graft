@@ -17,10 +17,9 @@ import {
   ENTRY_CUSTOM_TYPE,
   type GraftDependencies,
   resolveSpliceModel,
-  workerFallbackModels,
 } from "../src/index.ts";
 import { lastMessageEntryId } from "../src/lineage.ts";
-import type { GraftEntryV1 } from "../src/schema.ts";
+import type { GraftEntry } from "../src/schema.ts";
 
 /** Splice-focused harness: extraction disabled, splice config injected. */
 function createSpliceExtension(
@@ -57,8 +56,8 @@ function abortedMsg(id: string): SessionEntry {
 }
 
 function graft(id: string, end: string, goal = "current task"): SessionEntry {
-  const data: GraftEntryV1 = {
-    schema_version: 1,
+  const data: GraftEntry = {
+    schema_version: 2,
     coverage_start_id: null,
     coverage_end_id: end,
     has_human_turn: true,
@@ -71,7 +70,11 @@ function graft(id: string, end: string, goal = "current task"): SessionEntry {
     invariants: [],
     dead_ends: [],
     key_files: [],
-    rolling_state: { goal, completed: [], in_progress: [], open_issues: [], next_step: "next" },
+    continuation: { goal, approach: "", next_step: "next" },
+    critical_context: [],
+    modified_files: [],
+    verification: [],
+    rolling_state: { completed: [], in_progress: [], open_issues: [] },
   };
   return {
     type: "custom",
@@ -137,11 +140,12 @@ function fakeSpliceHost() {
 describe("splice guards", () => {
   it("fresh-fork immunity + thresholds + shrinkage", () => {
     const base = {
-      idleThresholdPercent: 20,
-      midSessionThresholdPercent: 70,
       minRoundsSinceFork: 2,
       shrinkageRatio: 0.85,
       suppressedBypassTokens: 8000,
+      onIdle: { thresholdPercent: 20 },
+      onShutdown: { thresholdPercent: 20 },
+      onMidSession: { thresholdPercent: 70 },
     };
     assert.equal(
       checkPreconditions("idle", { percent: 50, tokens: 1, newRoundsSinceFork: 0, leafId: "a" }, base).fire,
@@ -162,14 +166,12 @@ describe("splice guards", () => {
 
   it("per-trigger gates: enabled, own threshold, token floor (AND), own round immunity", () => {
     const base = {
-      idleThresholdPercent: 20,
-      midSessionThresholdPercent: 70,
       minRoundsSinceFork: 2,
       shrinkageRatio: 0.85,
       suppressedBypassTokens: 8000,
-      onIdle: { enabled: true, minimumTokens: 20_000 },
+      onIdle: { enabled: true, thresholdPercent: 20, minimumTokens: 20_000 },
       onShutdown: { enabled: true, thresholdPercent: 40, minimumTokens: 0, minRoundsSinceFork: 1 },
-      onMidSession: { enabled: false, minimumTokens: 0 },
+      onMidSession: { enabled: false, thresholdPercent: 70, minimumTokens: 0 },
     };
     const snap = (percent: number, tokens: number, rounds = 2) => ({
       percent,
@@ -189,9 +191,9 @@ describe("splice guards", () => {
     // Disabled trigger; manual is never gated by triggers.
     assert.equal(checkPreconditions("mid_session", snap(90, 90_000), base).reason, "trigger_disabled");
     assert.equal(checkPreconditions("manual", snap(1, 1, 0), base).fire, true);
-    // Shutdown falls back to the flat idle threshold when unset.
-    const flat = { ...base, onShutdown: { enabled: true, minimumTokens: 0 } };
-    assert.equal(checkPreconditions("shutdown", snap(25, 1), flat).fire, true);
+    // Shutdown runs on its own required thresholdPercent gate.
+    const own = { ...base, onShutdown: { enabled: true, thresholdPercent: 20, minimumTokens: 0 } };
+    assert.equal(checkPreconditions("shutdown", snap(25, 1), own).fire, true);
   });
 
   it("aligned shrinkage compares on one clock (system overhead on both sides)", () => {
@@ -208,13 +210,13 @@ describe("splice guards", () => {
   it("message-leaf guard ignores custom entries", () => {
     const branch = [msg("u1", "user"), msg("a1", "assistant")];
     assert.equal(lastMessageEntryId(branch), "a1");
-    // Both the canonical and the legacy custom types are ignored by the message-leaf guard.
+    // Custom entries are ignored by the message-leaf guard.
     const withLegacyCustom = [
       ...branch,
-      { type: "custom", id: "c0", customType: "pi-reel.v1" } as unknown as SessionEntry,
+      { type: "custom", id: "c0", customType: "pi-graft.v2" } as unknown as SessionEntry,
     ];
     assert.equal(lastMessageEntryId(withLegacyCustom), "a1");
-    const withCustom = [...branch, { type: "custom", id: "c1", customType: "pi-graft.v1" } as unknown as SessionEntry];
+    const withCustom = [...branch, { type: "custom", id: "c1", customType: "pi-graft.v2" } as unknown as SessionEntry];
     assert.equal(lastMessageEntryId(withCustom), "a1");
   });
 });
@@ -255,11 +257,8 @@ describe("splice model resolution", () => {
     });
   });
 
-  it("builtin defaultProvider/defaultModel is last", () => {
-    assert.deepEqual(resolveSpliceModel(ctxWith(undefined), base, undefined), {
-      provider: "commandcode",
-      model: "deepseek/deepseek-v4.1-flash",
-    });
+  it("no configured/session/Pi-default model fails closed (undefined)", () => {
+    assert.equal(resolveSpliceModel(ctxWith(undefined), base, undefined), undefined);
   });
 
   it("well-formed unknown pair passes through without registry gating", () => {
@@ -431,9 +430,9 @@ describe("splice extension", () => {
       switchToFork: (async () => true) as never,
     } as never);
     ext(host.pi);
-    // Custom entries (canonical and legacy) bump raw leafId but not the message leaf.
-    host.branch.push({ type: "custom", id: "c0", customType: "pi-reel.v1", data: {} } as unknown as SessionEntry);
-    host.branch.push({ type: "custom", id: "c1", customType: "pi-graft.v1", data: {} } as unknown as SessionEntry);
+    // Custom entries bump raw leafId but not the message leaf.
+    host.branch.push({ type: "custom", id: "c0", customType: "pi-graft.v2", data: {} } as unknown as SessionEntry);
+    host.branch.push({ type: "custom", id: "c1", customType: "pi-graft.v2", data: {} } as unknown as SessionEntry);
     const entry = host.commands.get("splice");
     assert.ok(entry);
     await entry("", host.cmdCtx);
@@ -456,7 +455,11 @@ describe("splice extension", () => {
     delete (host.pi as unknown as Record<string, unknown>).sendUserMessage;
     host.branch.push(msg("u1", "user"), msg("a1", "assistant"));
     const ext = createSpliceExtension({
-      loadConfig: async () => ({ ...defaultConfig().splice, minRoundsSinceFork: 1, midSessionThresholdPercent: 10 }),
+      loadConfig: async () => ({
+        ...defaultConfig().splice,
+        minRoundsSinceFork: 1,
+        onMidSession: { ...defaultConfig().splice.onMidSession, thresholdPercent: 10 },
+      }),
       compile: (async () => fakeResult()) as never,
       switchToFork: (async () => true) as never,
     } as never);
@@ -795,24 +798,5 @@ describe("splice extension", () => {
     assert.equal(h.state.compiles, 3);
     assert.equal(h.state.log.at(-1)?.outcome, "forked");
     assert.equal(h.state.resumes.length, resumesBeforeRecovery);
-  });
-});
-
-describe("worker fallback models", () => {
-  it("dedupes, drops blanks and the session model, keeps priority order", () => {
-    assert.deepEqual(
-      workerFallbackModels({ provider: "mistral-vibe", id: "glm" }, [
-        undefined,
-        { provider: "mistral-vibe", id: "glm" },
-        { provider: "a", id: "1" },
-        { provider: " ", id: "x" },
-        { provider: "a", id: "1" },
-        { provider: "commandcode", id: "deepseek/deepseek-v4.1-flash" },
-      ]),
-      [
-        { provider: "a", modelId: "1" },
-        { provider: "commandcode", modelId: "deepseek/deepseek-v4.1-flash" },
-      ],
-    );
   });
 });

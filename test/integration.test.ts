@@ -12,7 +12,7 @@ import type {
 import { defaultConfig } from "../src/config.ts";
 import { createGraftExtension, type GraftDependencies } from "../src/index.ts";
 import { lastMessageEntryId } from "../src/lineage.ts";
-import { ENTRY_CUSTOM_TYPE, type GraftEntryV1, isGraftEntry } from "../src/schema.ts";
+import { ENTRY_CUSTOM_TYPE, type GraftEntry, isGraftEntry } from "../src/schema.ts";
 import { appendSidecar, sidecarPathFor, writeWorkerFailure } from "../src/sidecar.ts";
 import type { WorkerJob } from "../src/spawn.ts";
 
@@ -165,13 +165,11 @@ function annotatorCompletion(calls: string[] = []) {
               ],
               dead_ends: [],
               key_files: [{ path: "src/api.ts", role: "target" }],
-              rolling_state: {
-                goal: "Harden API",
-                completed: ["Turn 1"],
-                in_progress: ["Turn 2"],
-                open_issues: [],
-                next_step: "Add regression test",
-              },
+              continuation: { goal: "Harden API", approach: "", next_step: "Add regression test" },
+              critical_context: [],
+              modified_files: [],
+              verification: [],
+              rolling_state: { completed: ["Turn 1"], in_progress: ["Turn 2"], open_issues: [] },
             }),
           },
         ],
@@ -218,7 +216,7 @@ describe("unified pipeline: extract -> record -> compile -> switch", () => {
         const graftEntries = live.filter(
           (e) => e.type === "custom" && (e as unknown as { customType: string }).customType === ENTRY_CUSTOM_TYPE,
         );
-        assert.ok(graftEntries.length >= 1, "compile must see the freshly recorded pi-graft.v1 entry");
+        assert.ok(graftEntries.length >= 1, "compile must see the freshly recorded pi-graft.v2 entry");
         const latest = graftEntries[graftEntries.length - 1]!;
         const payload = (latest as unknown as { data: unknown }).data;
         assert.equal(isGraftEntry(payload), true);
@@ -464,7 +462,7 @@ describe("detached worker wiring", () => {
     })(host.pi);
     pushTurn(host, "u1", "hi", "a1", "yo");
     const entry = {
-      schema_version: 1,
+      schema_version: 2,
       coverage_start_id: null,
       coverage_end_id: "a1",
       has_human_turn: true,
@@ -477,8 +475,12 @@ describe("detached worker wiring", () => {
       invariants: [],
       dead_ends: [],
       key_files: [],
-      rolling_state: { goal: "bg", completed: [], in_progress: [], open_issues: [], next_step: "" },
-    } as unknown as GraftEntryV1;
+      continuation: { goal: "bg", approach: "", next_step: "" },
+      critical_context: [],
+      modified_files: [],
+      verification: [],
+      rolling_state: { completed: [], in_progress: [], open_issues: [] },
+    } as unknown as GraftEntry;
     appendSidecar(host.sessionFile, entry);
     await fire(host, "agent_settled");
     assert.equal(host.appended.length, 1);
@@ -554,14 +556,12 @@ describe("detached worker wiring", () => {
     assert.equal(ex.provider, "cc");
     assert.equal(ex.modelId, "bg/flash");
     assert.equal(ex.thinkingLevel, "minimal");
-    assert.equal(ex.explicitModel, true);
+    assert.equal(ex.fallbackModel, undefined, "configured model never falls back");
     assert.equal(ex.isolated, true);
-    assert.equal(ex.fallbackModels, undefined);
     assert.equal(ex.thinkingBudgets, undefined);
     const ns = shutdown.splice?.nativeSummary;
     assert.equal(ns?.provider, "sum");
-    assert.equal(ns?.explicitModel, true);
-    assert.equal(ns?.fallbackModels, undefined);
+    assert.equal(ns?.fallbackModel, undefined, "configured summary model never falls back");
   });
 
   it("onShutdown disabled: no shutdown job", async () => {
@@ -637,7 +637,7 @@ describe("detached worker wiring", () => {
 
     // 4) Once a sidecar entry is absorbed at 55%, recordedMidBand advances to 50 and blocks another spawn in band 50.
     const entry = {
-      schema_version: 1,
+      schema_version: 2,
       coverage_start_id: null,
       coverage_end_id: "a8",
       has_human_turn: true,
@@ -650,8 +650,12 @@ describe("detached worker wiring", () => {
       invariants: [],
       dead_ends: [],
       key_files: [],
-      rolling_state: { goal: "bg", completed: [], in_progress: [], open_issues: [], next_step: "" },
-    } as unknown as GraftEntryV1;
+      continuation: { goal: "bg", approach: "", next_step: "" },
+      critical_context: [],
+      modified_files: [],
+      verification: [],
+      rolling_state: { completed: [], in_progress: [], open_issues: [] },
+    } as unknown as GraftEntry;
     appendSidecar(host.sessionFile, entry);
     pushTurn(host, "u9", "more8", "a9", "ok8");
     pushTurn(host, "u10", "more9", "a10", "ok9");

@@ -1,4 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
+import { readFileSync, statSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -91,4 +93,60 @@ export function listDirtyFiles(cwd: string): string[] {
     return [];
   }
   return parsePorcelainDirtyFiles(stdout);
+}
+
+function readGitOriginName(cwd: string): string | undefined {
+  try {
+    let gitDir = join(cwd, ".git");
+    if (statSync(gitDir).isFile()) {
+      const ptr = readFileSync(gitDir, "utf8")
+        .match(/^gitdir:\s*(.+)$/m)?.[1]
+        ?.trim();
+      if (!ptr) return undefined;
+      gitDir = resolve(cwd, ptr);
+    }
+    const candidates = [join(gitDir, "config")];
+    try {
+      const common = readFileSync(join(gitDir, "commondir"), "utf8").trim();
+      if (common) candidates.push(join(resolve(gitDir, common), "config"));
+    } catch {
+      // not a linked worktree
+    }
+    for (const cfgPath of candidates) {
+      let text: string;
+      try {
+        text = readFileSync(cfgPath, "utf8");
+      } catch {
+        continue;
+      }
+      const origin = text.match(/\[remote\s+"origin"\][\s\S]*?(?=\n\[|$)/)?.[0];
+      const url = origin?.match(/^\s*url\s*=\s*(.+)$/m)?.[1]?.trim();
+      if (!url) continue;
+      const cleaned = url.replace(/\/+$/, "").replace(/\.git$/i, "");
+      const last = cleaned.split(/[/:]/).pop()?.trim();
+      if (last) return last;
+    }
+  } catch {
+    // not a git repo or unreadable
+  }
+  return undefined;
+}
+
+/** Names this repository may be prefixed with in multi-repo session paths (e.g. `retcon/src/...`). */
+export function repoAliases(cwd: string): Set<string> {
+  const aliases = new Set<string>();
+  const base = basename(resolve(cwd));
+  if (base) aliases.add(base);
+  try {
+    const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { name?: unknown };
+    if (typeof pkg.name === "string" && pkg.name.trim()) {
+      const unscoped = pkg.name.trim().replace(/^@[^/]+\//, "");
+      if (unscoped) aliases.add(unscoped);
+    }
+  } catch {
+    // no package.json
+  }
+  const origin = readGitOriginName(cwd);
+  if (origin) aliases.add(origin);
+  return aliases;
 }

@@ -1,6 +1,7 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { generateSummaryWithUsage, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { isEntryCustomType, isSeedEntry, toGraftEntry } from "./schema.ts";
+import type { NativeSummaryMode } from "./config.ts";
+import { findSeedEndIndex } from "./schema.ts";
 
 /**
  * Pi native compaction summary for the fork brief (`Earlier context:`).
@@ -169,14 +170,57 @@ function messageText(msg: unknown): string {
 }
 
 function hasSeedEntry(entries: readonly SessionEntry[]): boolean {
-  for (const e of entries) {
-    if (e.type !== "custom") continue;
-    const custom = e as { customType?: unknown; data?: unknown };
-    if (typeof custom.customType !== "string" || !isEntryCustomType(custom.customType)) continue;
-    const data = toGraftEntry(custom.data);
-    if (data && isSeedEntry(data)) return true;
+  return findSeedEndIndex(entries as never) > 0;
+}
+
+/** Span after the latest compaction: start index, plus its summary as `previousSummary` when present. */
+export function activeCompactionSpan(branch: readonly SessionEntry[]): {
+  start: number;
+  previousSummary?: string;
+} {
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    const e = branch[i]!;
+    if (e.type !== "compaction") continue;
+    const c = e as { firstKeptEntryId?: string; summary?: string };
+    const kept = c.firstKeptEntryId ? branch.findIndex((x) => x.id === c.firstKeptEntryId) : -1;
+    return {
+      start: kept >= 0 ? kept : i + 1,
+      ...(typeof c.summary === "string" && c.summary.trim() ? { previousSummary: c.summary } : {}),
+    };
   }
-  return false;
+  return { start: 0 };
+}
+
+export interface NativeSummaryInput {
+  mode: NativeSummaryMode;
+  maxTokens: number;
+  /** Uncovered rounds past the last ledger entry that make the ledger stale. */
+  staleRounds: number;
+  /** Absent: no model to summarize with (mode then has no effect). */
+  summarize?: NativeSummarizer;
+  signal?: AbortSignal;
+}
+
+export interface NativeSummaryOutcome {
+  reason: "always" | "empty_ledger" | "stale_ledger";
+  status: "ok" | "failed" | "unavailable";
+  chars?: number;
+  rawChars?: number;
+  clipped?: boolean;
+  error?: string;
+}
+
+/** Why (if at all) this fork wants a native summary. */
+export function nativeSummaryReason(
+  mode: NativeSummaryMode,
+  ledger: { entries: number; empty: boolean; uncoveredRounds: number },
+  staleRounds: number,
+): NativeSummaryOutcome["reason"] | undefined {
+  if (mode === "off") return undefined;
+  if (mode === "always") return "always";
+  if (ledger.entries === 0 || ledger.empty) return "empty_ledger";
+  if (ledger.uncoveredRounds > staleRounds) return "stale_ledger";
+  return undefined;
 }
 
 /**
@@ -192,17 +236,7 @@ export function nativeSummaryInput(
   branch: readonly SessionEntry[],
   dropTail: number,
 ): { messages: SummaryMessages; previousSummary?: string } {
-  let start = 0;
-  let previousSummary: string | undefined;
-  for (let i = branch.length - 1; i >= 0; i -= 1) {
-    const e = branch[i]!;
-    if (e.type !== "compaction") continue;
-    const c = e as { firstKeptEntryId?: string; summary?: string };
-    const kept = c.firstKeptEntryId ? branch.findIndex((x) => x.id === c.firstKeptEntryId) : -1;
-    start = kept >= 0 ? kept : i + 1;
-    if (typeof c.summary === "string" && c.summary.trim()) previousSummary = c.summary;
-    break;
-  }
+  const { start, previousSummary } = activeCompactionSpan(branch);
   const slice = branch.slice(start);
   const msgs = slice.filter((e) => e.type === "message").map((e) => (e as { message: unknown }).message);
 

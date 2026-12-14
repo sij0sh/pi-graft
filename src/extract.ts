@@ -4,13 +4,11 @@ import type { ExtractConfig } from "./config.ts";
 import { type GitRunner, probeGitState } from "./git.ts";
 import type { UncoveredWindow } from "./lineage.ts";
 import {
-  applyRefRules,
-  ENTRY_SCHEMA_VERSION,
+  finalizeCheckpoint,
   findNonCausalPitfalls,
   type GraftDeltaFields,
   type GraftEntry,
   looksTruncatedJson,
-  mergeGraftFields,
   type PitfallIssue,
   parseGraftDeltaOutput,
   type ReducedGraft,
@@ -18,6 +16,7 @@ import {
   type RefRuleReport,
   type StoredGraftEntry,
   semanticOf,
+  stampGraftEntry,
 } from "./schema.ts";
 
 /**
@@ -90,7 +89,7 @@ ${checkpointRules("tool call ids from the conversation above (the id of the tool
 
 function compactPrior(previous: ReducedGraft): Record<string, unknown> {
   const retiredDecisions = previous.decisions.filter((d) => d.status !== "active").map((d) => d.id);
-  const retiredPitfalls = previous.pitfalls.filter((p) => p.status === "superseded" && p.id).map((p) => p.id!);
+  const retiredPitfalls = previous.pitfalls.filter((p) => p.status === "superseded").map((p) => p.id);
   return {
     ...previous,
     decisions: previous.decisions.filter((d) => d.status === "active"),
@@ -135,7 +134,7 @@ const CORRECTION_PROMPT =
 const TRUNCATED_CORRECTION_PROMPT =
   "Your previous reply hit the output limit before the JSON was complete. Do NOT call tools. Reply with ONE raw JSON object holding only concise NEW delta items.";
 /** Ceiling for the truncation retry's output budget. */
-const MAX_RETRY_TOKENS = 16_384;
+export const MAX_RETRY_TOKENS = 16_384;
 
 type MessageKey = { role?: unknown; timestamp?: unknown; toolCallId?: unknown };
 
@@ -184,7 +183,7 @@ function hasToolCall(message: AssistantMessage): boolean {
   return message.content.some((b) => b.type === "toolCall");
 }
 
-function userMessage(text: string): Message {
+export function userMessage(text: string): Message {
   return { role: "user", content: [{ type: "text", text }], timestamp: Date.now() };
 }
 
@@ -271,7 +270,10 @@ export function isTruncatedReply(
   return looksTruncatedJson(assistantText(reply));
 }
 
-function addUsage(acc: ExtractUsage | undefined, u: AssistantMessage["usage"] | undefined): ExtractUsage | undefined {
+export function addUsage(
+  acc: ExtractUsage | undefined,
+  u: AssistantMessage["usage"] | undefined,
+): ExtractUsage | undefined {
   if (!u) return acc;
   const base = acc ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   return {
@@ -355,6 +357,8 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
   const gitPromise = probeGitState(input.cwd, input.gitRunner);
   let usage: ExtractUsage | undefined;
   let delta: GraftDeltaFields | undefined;
+  let finalized: ReturnType<typeof finalizeCheckpoint> | undefined;
+  let finalizedDelta: GraftDeltaFields | undefined;
   let lastError = "no reply";
   let context: Context = { messages };
   let attemptOptions = options;
@@ -378,9 +382,12 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
       if (hasToolCall(reply) && !assistantText(reply)) throw new Error("model attempted a tool call");
       const parsed = parseGraftDeltaOutput(assistantText(reply));
       if (attempt === 0) {
-        const checkedPreview = applyRefRules(parsed, input.refIndex);
-        const mergedPreview = mergeGraftFields(previous, checkedPreview.delta, window.hasHumanTurn);
-        const pitfallIssues = findNonCausalPitfalls(mergedPreview);
+        finalized = finalizeCheckpoint(previous, parsed, {
+          hasHumanTurn: window.hasHumanTurn,
+          refIndex: input.refIndex,
+        });
+        finalizedDelta = parsed;
+        const pitfallIssues = findNonCausalPitfalls(finalized.semantic);
         if (pitfallIssues.length > 0) {
           context = {
             messages: [
@@ -414,18 +421,21 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
   const diag = { ...(stopReason ? { stopReason } : {}), ...(anyTruncated ? { truncated: true } : {}) };
   if (!delta) return { status: "failed", usage, coldRisk, error: lastError, ...diag };
 
-  const checked = applyRefRules(delta, input.refIndex);
+  const checked =
+    finalizedDelta === delta && finalized
+      ? finalized
+      : finalizeCheckpoint(previous, delta, {
+          hasHumanTurn: window.hasHumanTurn,
+          refIndex: input.refIndex,
+        });
   const git = await gitPromise;
-  const semantic = mergeGraftFields(previous, checked.delta, window.hasHumanTurn);
-  const entry: GraftEntry = {
-    schema_version: ENTRY_SCHEMA_VERSION,
-    coverage_start_id: window.coverageStartId,
-    coverage_end_id: window.coverageEndId ?? input.previous?.data.coverage_end_id ?? "",
-    has_human_turn: window.hasHumanTurn,
-    git_head: git.git_head,
-    dirty_files: git.dirty_files,
-    producer_model: `${input.model.provider}/${input.model.id}`,
-    ...semantic,
-  };
+  const entry: GraftEntry = stampGraftEntry(checked.semantic, {
+    coverageStartId: window.coverageStartId,
+    coverageEndId: window.coverageEndId ?? input.previous?.data.coverage_end_id ?? "",
+    hasHumanTurn: window.hasHumanTurn,
+    gitHead: git.git_head,
+    dirtyFiles: git.dirty_files,
+    producerModel: `${input.model.provider}/${input.model.id}`,
+  });
   return { status: "appended", entry, usage, coldRisk, refs: checked.report, ...diag };
 }

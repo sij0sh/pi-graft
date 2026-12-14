@@ -11,7 +11,7 @@ import {
 } from "../src/extract.ts";
 import { createGraftExtension } from "../src/index.ts";
 import { uncoveredWindow } from "../src/lineage.ts";
-import { ENTRY_CUSTOM_TYPE, type GraftEntryV1, type StoredGraftEntry } from "../src/schema.ts";
+import { ENTRY_CUSTOM_TYPE, type GraftEntry, type StoredGraftEntry } from "../src/schema.ts";
 
 const gitRunner = async () => "";
 
@@ -34,7 +34,8 @@ const DELTA = {
   invariants: [{ statement: "Never mutate req.body", paths: ["src/api.ts"], authority: "assistant" }],
   dead_ends: [],
   key_files: [{ path: "src/api.ts", role: "target" }],
-  rolling_state: { goal: "Harden API", completed: [], in_progress: [], open_issues: [], next_step: "Add test" },
+  continuation: { goal: "Harden API", approach: "", next_step: "Add test" },
+  rolling_state: { completed: [], in_progress: [], open_issues: [] },
 };
 
 function reply(text: string, extra: Record<string, unknown> = {}) {
@@ -260,6 +261,9 @@ describe("extraction retry + gates", () => {
           dirty_files: [],
           producer_model: "p/m",
           ...DELTA,
+          critical_context: [],
+          modified_files: [],
+          verification: [],
           pitfalls: [{ id: "P1", statement: "Context is at 24%, above 20% threshold", status: "active", paths: [] }],
         },
       } as never,
@@ -347,7 +351,7 @@ function fakeHost(opts: { completion?: CompletionInterface; enabled?: boolean; u
   const handlers = new Map<string, Array<(event: unknown, ctx: ExtensionContext) => unknown>>();
   const commands = new Map<string, (args: string, ctx: ExtensionContext) => Promise<unknown>>();
   const branch: SessionEntry[] = [];
-  const appended: Array<{ customType: string; data: GraftEntryV1 }> = [];
+  const appended: Array<{ customType: string; data: GraftEntry }> = [];
   const notices: string[] = [];
   const pi = {
     on(event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) {
@@ -357,7 +361,7 @@ function fakeHost(opts: { completion?: CompletionInterface; enabled?: boolean; u
     registerCommand(name: string, spec: { handler: (args: string, ctx: ExtensionContext) => Promise<unknown> }) {
       commands.set(name, spec.handler);
     },
-    appendEntry(customType: string, data: GraftEntryV1) {
+    appendEntry(customType: string, data: GraftEntry) {
       appended.push({ customType, data });
       branch.push({
         type: "custom",
@@ -406,7 +410,7 @@ function fakeHost(opts: { completion?: CompletionInterface; enabled?: boolean; u
 }
 
 describe("/annotate + /graft", () => {
-  it("/annotate records a pi-graft.v1 entry on the parent session, then reports up to date", async () => {
+  it("/annotate records a pi-graft.v2 entry on the parent session, then reports up to date", async () => {
     const host = fakeHost();
     host.branch.push(msg("u1", null, "user", "x"), msg("a1", "u1", "assistant", "y"));
     await host.commands.get("annotate")!("", host.ctx);
@@ -520,9 +524,9 @@ describe("stale context guards", () => {
     return ctx as unknown as ExtensionContext;
   }
 
-  it("/annotate, /graft and /reel resolve on a stale ctx without touching the session", async () => {
+  it("/annotate and /graft resolve on a stale ctx without touching the session", async () => {
     const host = fakeHost();
-    for (const name of ["annotate", "graft", "reel"]) await host.commands.get(name)!("", staleCtx());
+    for (const name of ["annotate", "graft"]) await host.commands.get(name)!("", staleCtx());
     assert.equal(host.appended.length, 0);
   });
 

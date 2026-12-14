@@ -38,6 +38,15 @@ export function sanitizeForContext(value: string, cwd: string): string {
   return result;
 }
 
+/** Runs `fn`, returning `undefined` on throw (fail-open host calls). */
+export function safe<T>(fn: () => T): T | undefined {
+  try {
+    return fn();
+  } catch {
+    return undefined;
+  }
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

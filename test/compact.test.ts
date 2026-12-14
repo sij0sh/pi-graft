@@ -13,7 +13,6 @@ import {
   ENTRY_CUSTOM_TYPE,
   findLatestEntry,
   type GraftEntry,
-  type GraftEntryV1,
   reduceGraftEntries,
   SEED_PRODUCER,
 } from "../src/schema.ts";
@@ -28,9 +27,9 @@ function msg(id: string, role: string, ts = "2026-12-03T10:00:00Z"): SessionEntr
   } as unknown as SessionEntry;
 }
 
-function data(overrides: Partial<GraftEntryV1> = {}): GraftEntryV1 {
+function data(overrides: Partial<GraftEntry> = {}): GraftEntry {
   return {
-    schema_version: 1,
+    schema_version: 2,
     coverage_start_id: null,
     coverage_end_id: "a1",
     has_human_turn: true,
@@ -39,22 +38,20 @@ function data(overrides: Partial<GraftEntryV1> = {}): GraftEntryV1 {
     producer_model: "m",
     topics: [],
     decisions: [{ id: "D1", statement: "use sqlite", status: "active", paths: [] }],
-    pitfalls: [{ statement: "flaky test x", paths: [] }],
+    pitfalls: [{ id: "P1", statement: "flaky test x", status: "active", paths: [] }],
     invariants: [{ statement: "never touch prod", paths: [], authority: "human" }],
     dead_ends: [{ approach: "regex parser", reason: "too brittle", paths: [] }],
     key_files: [{ path: "src/a.ts", role: "target" }],
-    rolling_state: {
-      goal: "ship feature",
-      completed: ["wrote schema"],
-      in_progress: ["migrations"],
-      open_issues: ["bug #12 unresolved"],
-      next_step: "run tests",
-    },
+    continuation: { goal: "ship feature", approach: "", next_step: "run tests" },
+    critical_context: [],
+    modified_files: [],
+    verification: [],
+    rolling_state: { completed: ["wrote schema"], in_progress: ["migrations"], open_issues: ["bug #12 unresolved"] },
     ...overrides,
   };
 }
 
-function graft(id: string, d: GraftEntryV1, ts = "2026-12-03T10:00:01Z"): SessionEntry {
+function graft(id: string, d: GraftEntry, ts = "2026-12-03T10:00:01Z"): SessionEntry {
   return {
     type: "custom",
     id,

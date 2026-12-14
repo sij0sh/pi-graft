@@ -110,3 +110,16 @@ export async function switchToFork(
     return false;
   }
 }
+
+/** `waitForIdle` bounded by `ms`; false on timeout (the run is still going). */
+export async function settlesWithin(ctx: ExtensionCommandContext, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([ctx.waitForIdle().then(() => true as const), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}

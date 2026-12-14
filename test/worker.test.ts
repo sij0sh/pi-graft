@@ -20,7 +20,8 @@ const DELTA = {
   invariants: [],
   dead_ends: [],
   key_files: [],
-  rolling_state: { goal: "Ship worker", completed: [], in_progress: [], open_issues: [], next_step: "Test" },
+  continuation: { goal: "Ship worker", approach: "", next_step: "Test" },
+  rolling_state: { completed: [], in_progress: [], open_issues: [] },
 };
 
 function fakeResolve(calls: { n: number }): WorkerDeps["resolveModel"] {
@@ -146,7 +147,7 @@ describe("worker: record mode", () => {
     assert.equal(consumeWorkerFailure(s.file), undefined);
   });
 
-  it("falls back to a built-in model when the session provider is unresolvable, logging the switch", async () => {
+  it("falls back once to the Pi-default model when the session provider is unresolvable, logging the switch", async () => {
     const s = realSession();
     const calls = { n: 0 };
     const real = fakeResolve(calls)!;
@@ -156,10 +157,7 @@ describe("worker: record mode", () => {
       ...j.extract,
       provider: "ext-only",
       modelId: "m",
-      fallbackModels: [
-        { provider: "gone", modelId: "x" },
-        { provider: "commandcode", modelId: "deepseek/deepseek-v4.1-flash" },
-      ],
+      fallbackModel: { provider: "commandcode", modelId: "deepseek/deepseek-v4.1-flash" },
     };
     await runWorkerJob(
       j,
@@ -170,7 +168,7 @@ describe("worker: record mode", () => {
         },
       }),
     );
-    assert.deepEqual(tried, ["ext-only/m", "gone/x", "commandcode/deepseek/deepseek-v4.1-flash"]);
+    assert.deepEqual(tried, ["ext-only/m", "commandcode/deepseek/deepseek-v4.1-flash"]);
     assert.equal(readSidecar(s.file).length, 1);
     assert.equal(consumeWorkerFailure(s.file), undefined);
     const log = readFileSync(join(process.env.PI_CODING_AGENT_DIR!, "graft-jobs", "worker.log"), "utf8");
@@ -190,12 +188,12 @@ describe("worker: record mode", () => {
       if (before !== undefined) process.env.PI_GRAFT_DEBUG = before;
     }
     const log = readFileSync(join(process.env.PI_CODING_AGENT_DIR!, "graft-jobs", "worker.log"), "utf8");
-    assert.match(log, /"status":"model_not_found","error":"model_not_found \(p\/m\)"/);
+    assert.match(log, /"status":"model_not_found","error":"model_not_found \(p\/m, configured\)"/);
   });
 });
 
 describe("worker: configured background models", () => {
-  it("explicit model unresolvable: fails loud, never tries fallbacks", async () => {
+  it("configured model unresolvable: fails loud, never falls back", async () => {
     const s = realSession();
     const tried: string[] = [];
     const j = job({ sessionFile: s.file, sessionDir: s.dir, leaf: s.leaf });
@@ -203,9 +201,7 @@ describe("worker: configured background models", () => {
       ...j.extract,
       provider: "cfg",
       modelId: "bg",
-      explicitModel: true,
       isolated: true,
-      fallbackModels: [{ provider: "commandcode", modelId: "x" }],
     };
     await runWorkerJob(
       j,
@@ -248,7 +244,6 @@ describe("worker: configured background models", () => {
       ...j.extract,
       provider: "cfg",
       modelId: "bg",
-      explicitModel: true,
       isolated: true,
       thinkingBudgets: { low: 1 },
       usage: { tokens: 50_000, contextWindow: 200_000 },
@@ -433,20 +428,17 @@ describe("worker: shutdown native summary model", () => {
   };
   const ns = { mode: "always" as const, maxTokens: 500, staleRounds: 8, thinkingLevel: "low" };
 
-  it("explicit summary model unresolvable: no fallback, no summarizer", async () => {
-    const out = await run(
-      { ...ns, provider: "sum", modelId: "s", explicitModel: true, fallbackModels: [{ provider: "p", modelId: "x" }] },
-      new Set(["p"]),
-    );
+  it("configured summary model unresolvable: no fallback, no summarizer", async () => {
+    const out = await run({ ...ns, provider: "sum", modelId: "s" }, new Set(["p"]));
     assert.ok(!out.tried.includes("p/x"));
     assert.equal(out.summarizerPassed, false);
     const log = readFileSync(join(process.env.PI_CODING_AGENT_DIR!, "graft-jobs", "worker.log"), "utf8");
     assert.match(log, /model_not_found \(sum\/s, configured\)/);
   });
 
-  it("inherited session model unresolvable: falls back to a built-in model", async () => {
+  it("inherited session model unresolvable: falls back once to the Pi-default model", async () => {
     const out = await run(
-      { ...ns, provider: "ext-only", modelId: "m", fallbackModels: [{ provider: "p", modelId: "x" }] },
+      { ...ns, provider: "ext-only", modelId: "m", fallbackModel: { provider: "p", modelId: "x" } },
       new Set(["p"]),
     );
     assert.ok(out.tried.includes("p/x"));

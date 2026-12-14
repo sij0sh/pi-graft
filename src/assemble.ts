@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import {
   apiFor,
@@ -15,11 +15,20 @@ import {
   type ThinkingLevel as RetconThinking,
   resolveDialect,
 } from "@retcon/core";
-import type { NativeSummaryMode } from "./config.ts";
-import { listDirtyFiles } from "./git.ts";
+import { seedFork } from "./fork-gate.ts";
+import { listDirtyFiles, repoAliases } from "./git.ts";
+import { passesAlignedShrinkage } from "./guards.ts";
 import { extractTailMessages, lastMessageEntryId, loadLineageEntries } from "./lineage.ts";
-import { type NativeSummarizer, nativeSummaryInput, survivingTailDropCount } from "./native-summary.ts";
+import {
+  activeCompactionSpan,
+  type NativeSummaryInput,
+  type NativeSummaryOutcome,
+  nativeSummaryInput,
+  nativeSummaryReason,
+  survivingTailDropCount,
+} from "./native-summary.ts";
 import { sanitizeForContext } from "./normalize.ts";
+import { resolveOrientPath } from "./orient.ts";
 import { queryRememberContext } from "./remember.ts";
 import { buildGoalBlock } from "./render.ts";
 import {
@@ -33,6 +42,9 @@ import {
   selectForFork,
 } from "./schema.ts";
 import { recoverFromPriorSlices } from "./slices.ts";
+
+export { compileAndGateFork, seedFork } from "./fork-gate.ts";
+export { isReadableOrientPath, resolveOrientPath } from "./orient.ts";
 
 /**
  * Compiler assembly: whole-lineage ledger + `remember` enrichment + live
@@ -65,25 +77,6 @@ export interface SpliceBuildInput {
   nativeSummary?: NativeSummaryInput;
 }
 
-export interface NativeSummaryInput {
-  mode: NativeSummaryMode;
-  maxTokens: number;
-  /** Uncovered rounds past the last ledger entry that make the ledger stale. */
-  staleRounds: number;
-  /** Absent: no model to summarize with (mode then has no effect). */
-  summarize?: NativeSummarizer;
-  signal?: AbortSignal;
-}
-
-export interface NativeSummaryOutcome {
-  reason: "always" | "empty_ledger" | "stale_ledger" | "legacy_ledger";
-  status: "ok" | "failed" | "unavailable";
-  chars?: number;
-  rawChars?: number;
-  clipped?: boolean;
-  error?: string;
-}
-
 export interface SpliceBuildResult {
   /** Final fork path inside the Pi session dir, ready to switch onto. */
   fork: string;
@@ -102,110 +95,13 @@ export interface SpliceBuildResult {
   nativeSummary?: NativeSummaryOutcome;
 }
 
-/** Orient read slot candidate: an existing text file (retcon's extension + NUL-byte probe). */
-export const isReadableOrientPath = (cwd: string, p: string): boolean =>
-  Boolean(p) && !p.endsWith("/") && !isBinaryFile(join(cwd, p));
-
-function readGitOriginName(cwd: string): string | undefined {
-  try {
-    let gitDir = join(cwd, ".git");
-    if (statSync(gitDir).isFile()) {
-      const ptr = readFileSync(gitDir, "utf8")
-        .match(/^gitdir:\s*(.+)$/m)?.[1]
-        ?.trim();
-      if (!ptr) return undefined;
-      gitDir = resolve(cwd, ptr);
-    }
-    const candidates = [join(gitDir, "config")];
-    try {
-      const common = readFileSync(join(gitDir, "commondir"), "utf8").trim();
-      if (common) candidates.push(join(resolve(gitDir, common), "config"));
-    } catch {
-      // not a linked worktree
-    }
-    for (const cfgPath of candidates) {
-      let text: string;
-      try {
-        text = readFileSync(cfgPath, "utf8");
-      } catch {
-        continue;
-      }
-      const origin = text.match(/\[remote\s+"origin"\][\s\S]*?(?=\n\[|$)/)?.[0];
-      const url = origin?.match(/^\s*url\s*=\s*(.+)$/m)?.[1]?.trim();
-      if (!url) continue;
-      const cleaned = url.replace(/\/+$/, "").replace(/\.git$/i, "");
-      const last = cleaned.split(/[/:]/).pop()?.trim();
-      if (last) return last;
-    }
-  } catch {
-    // not a git repo or unreadable
-  }
-  return undefined;
-}
-
-/** Names this repository may be prefixed with in multi-repo session paths (e.g. `retcon/src/...`). */
-export function repoAliases(cwd: string): Set<string> {
-  const aliases = new Set<string>();
-  const base = basename(resolve(cwd));
-  if (base) aliases.add(base);
-  try {
-    const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { name?: unknown };
-    if (typeof pkg.name === "string" && pkg.name.trim()) {
-      const unscoped = pkg.name.trim().replace(/^@[^/]+\//, "");
-      if (unscoped) aliases.add(unscoped);
-    }
-  } catch {
-    // no package.json
-  }
-  const origin = readGitOriginName(cwd);
-  if (origin) aliases.add(origin);
-  return aliases;
-}
-
-/**
- * Resolves a ledger/orient candidate path against `cwd`:
- * - strips `./`, relativizes absolute paths inside `cwd`, rejects `..` / external absolute paths
- * - if not directly readable, strips a leading `<repo-alias>/` prefix (multi-repo sessions)
- *   only when it matches this repo's aliases, dropping other-repo paths cleanly.
- */
-export function resolveOrientPath(cwd: string, rawPath: string, aliases?: ReadonlySet<string>): string | undefined {
-  let p = rawPath.trim().replace(/\\/g, "/");
-  if (!p || p.endsWith("/")) return undefined;
-  if (isAbsolute(p)) {
-    const rel = relative(resolve(cwd), resolve(p)).replace(/\\/g, "/");
-    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return undefined;
-    p = rel;
-  } else {
-    p = p.replace(/^(?:\.\/)+/, "");
-    if (!p || p.startsWith("..")) return undefined;
-  }
-  if (isReadableOrientPath(cwd, p)) return p;
-  const slash = p.indexOf("/");
-  if (slash > 0) {
-    const first = p.slice(0, slash);
-    const rest = p.slice(slash + 1);
-    const repoNames = aliases ?? repoAliases(cwd);
-    if (rest && repoNames.has(first) && isReadableOrientPath(cwd, rest)) return rest;
-  }
-  return undefined;
-}
-
 /**
  * Parent's live context (post latest compaction: summary + kept messages) on
  * retcon's approxTokens clock, so the shrink gate compares like with like.
  */
 export function activeParentTokens(branch: readonly SessionEntry[]): number {
-  let start = 0;
-  let summaryTok = 0;
-  for (let i = branch.length - 1; i >= 0; i -= 1) {
-    const e = branch[i]!;
-    if (e.type !== "compaction") continue;
-    const c = e as { firstKeptEntryId?: string; summary?: string };
-    const kept = c.firstKeptEntryId ? branch.findIndex((x) => x.id === c.firstKeptEntryId) : -1;
-    start = kept >= 0 ? kept : i + 1;
-    if (typeof c.summary === "string") summaryTok = Math.round(c.summary.length / 3.6);
-    break;
-  }
+  const { start, previousSummary } = activeCompactionSpan(branch);
+  const summaryTok = previousSummary ? Math.round(previousSummary.length / 3.6) : 0;
   const msgs = branch
     .slice(start)
     .filter((e) => e.type === "message")
@@ -269,20 +165,6 @@ function firstUserGoal(branch: readonly SessionEntry[], cwd: string): string {
     if (clean) return clean.length > 500 ? `${clean.slice(0, 497).trimEnd()}…` : clean;
   }
   return "";
-}
-
-/** Why (if at all) this fork wants a native summary. */
-export function nativeSummaryReason(
-  mode: NativeSummaryMode,
-  ledger: { entries: number; empty: boolean; uncoveredRounds: number; hasLegacyEntry?: boolean },
-  staleRounds: number,
-): NativeSummaryOutcome["reason"] | undefined {
-  if (mode === "off") return undefined;
-  if (mode === "always") return "always";
-  if (ledger.entries === 0 || ledger.empty) return "empty_ledger";
-  if (ledger.hasLegacyEntry) return "legacy_ledger";
-  if (ledger.uncoveredRounds > staleRounds) return "stale_ledger";
-  return undefined;
 }
 
 /**
@@ -349,7 +231,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     thinking,
   });
 
-  // Step 1: Pi native summary (always by default, or fallback when empty/legacy/stale).
+  // Step 1: Pi native summary (always by default, or fallback when empty/stale).
   let earlierContext: string | undefined;
   let nativeOutcome: NativeSummaryOutcome | undefined;
   const ns = input.nativeSummary;
@@ -360,7 +242,6 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
           entries: loaded.entries.length,
           empty: isEmptyReduced(reduced),
           uncoveredRounds: loaded.uncoveredRounds,
-          hasLegacyEntry: loaded.hasLegacyEntry,
         },
         ns.staleRounds,
       )
@@ -557,35 +438,4 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
       droppedToEmpty: tailMessages.length > 0 && compiled.tailMessages === 0,
     },
   };
-}
-
-/**
- * Appends the ledger watermark (and session name) to a compiled fork so the
- * ledger's first delta window starts after the synthetic prefix + spliced
- * tail instead of re-annotating them as uncovered (and as human-authored).
- */
-export function seedFork(
-  forkPath: string,
-  sessionDir: string,
-  reduced: ReducedGraft,
-  meta: { gitHead: string | null; dirtyFiles: string[]; sessionName?: string },
-): void {
-  const manager = SessionManager.open(forkPath, sessionDir);
-  const coverageEndId = lastMessageEntryId(manager.getBranch());
-  if (!coverageEndId) return;
-  // Hints are consumed by this fork; never carried forward in the seed.
-  const { recover_hints: _consumed, ...carried } = reduced;
-  const seed: GraftEntry = {
-    schema_version: ENTRY_SCHEMA_VERSION,
-    coverage_start_id: null,
-    coverage_end_id: coverageEndId,
-    has_human_turn: false,
-    git_head: meta.gitHead,
-    dirty_files: meta.dirtyFiles,
-    producer_model: SEED_PRODUCER,
-    ...structuredClone(carried),
-  };
-  manager.appendCustomEntry(ENTRY_CUSTOM_TYPE, seed);
-  const name = meta.sessionName?.trim();
-  if (name) manager.appendSessionInfo(name);
 }

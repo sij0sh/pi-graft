@@ -21,13 +21,12 @@ export interface WorkerExtractJob {
   provider?: string;
   modelId?: string;
   /**
-   * Built-in models to try, in order, when the worker cannot resolve the
+   * Pi-default model to try once when the worker cannot resolve the inherited
    * session model (e.g. a provider registered by another extension, which a
-   * zero-extension worker never loads). Cold: no shared KV prefix.
+   * zero-extension worker never loads). Cold: no shared KV prefix. Absent
+   * for explicitly configured `models.*` targets: never fall back (fail loud).
    */
-  fallbackModels?: Array<{ provider: string; modelId: string }>;
-  /** provider/modelId came from `models.*` config: never fall back (fail loud with model_not_found). */
-  explicitModel?: boolean;
+  fallbackModel?: { provider: string; modelId: string };
   /** Target differs from the session model: cold, clamp headroom, omit session id + thinking budgets. */
   isolated?: boolean;
   thinkingLevel?: string;
@@ -72,10 +71,8 @@ export interface WorkerSpliceJob {
     provider: string;
     modelId: string;
     thinkingLevel?: string;
-    /** From `models.summary`/`models.background`: no fallback when unresolvable. */
-    explicitModel?: boolean;
-    /** Inherited session model only: built-in models to try when it is unresolvable in the worker. */
-    fallbackModels?: Array<{ provider: string; modelId: string }>;
+    /** Inherited session model only: Pi-default model to try once when it is unresolvable in the worker. */
+    fallbackModel?: { provider: string; modelId: string };
   };
 }
 
