@@ -7,16 +7,10 @@
 export type { PitfallIssue } from "./pitfalls.ts";
 export { findNonCausalPitfalls, MAX_PITFALLS } from "./pitfalls.ts";
 export { finalizeCheckpoint, mergeGraftFields, reduceGraftEntries, selectForFork } from "./schema-merge.ts";
-export { looksTruncatedJson, parseGraftDelta, parseGraftDeltaOutput } from "./schema-parse.ts";
-export type { RefIndex, RefIndexRows, RefRuleReport } from "./schema-refs.ts";
-export { applyRefRules, buildRefIndex, refIndexFromRows, refIndexToRows } from "./schema-refs.ts";
-export type {
-  GraftDeltaFields,
-  GraftEntry,
-  RecoverHints,
-  ReducedGraft,
-  StoredGraftEntry,
-} from "./schema-types.ts";
+export { looksTruncatedJson, parseGraftDeltaOutput } from "./schema-parse.ts";
+export type { RefIndex, RefRuleReport } from "./schema-refs.ts";
+export { applyRefRules, buildRefIndex } from "./schema-refs.ts";
+export type { GraftDeltaFields, GraftEntry, ReducedGraft, StoredGraftEntry } from "./schema-types.ts";
 export {
   ENTRY_CUSTOM_TYPE,
   ENTRY_SCHEMA_VERSION,

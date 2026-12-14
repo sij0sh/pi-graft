@@ -61,8 +61,7 @@ export const CHECKPOINT_SHAPE = `{
     "completed": ["concise settled milestones"],
     "in_progress": ["uncommitted, temporary, or partial work on disk right now"],
     "open_issues": ["unresolved bugs or unverified requirements"]
-  },
-  "recover_hints": { "paths": ["repo-relative/file.ts"], "topics": ["older-subsystem"], "queries": ["what earlier context to bring back"] }
+  }
 }`;
 
 /** Rules shared by both producers; `refNoun` names what a ref is for that producer. */
@@ -75,8 +74,7 @@ export function checkpointRules(refNoun: string): string {
 5. Refs are ${refNoun}. Cite them only when you are sure: an unknown ref drops the whole item. "verified" requires a ref to the tool result that shows it; otherwise use "unverified".
 6. Do NOT record transient typos or generic tool errors as pitfalls; only non-obvious root causes or constraints.
 7. Every active pitfall (new or inherited from PREVIOUS STATE) must state trigger → consequence via "trigger" and "consequence" fields (or a causal statement naming the action/condition and what fails/happens). A bare fact ("A is at N%, above the M% threshold") is rejected as a pitfall — put bare facts/numbers in "critical_context" instead, and supersede/replace any bare active pitfall inherited from PREVIOUS STATE.
-8. Keep every string concise and factual. Never invent file paths, commands, numbers or outcomes not present in the session. All file paths must be relative to the session's repo root (e.g. "src/foo.ts"), never prefixed with the repo directory name.
-9. "recover_hints" is OPTIONAL: include it only when the current work returns to something handled much earlier in this session that is no longer visible in detail (files, subsystems, earlier conclusions). Omit it otherwise.`;
+8. Keep every string concise and factual. Never invent file paths, commands, numbers or outcomes not present in the session. All file paths must be relative to the session's repo root (e.g. "src/foo.ts"), never prefixed with the repo directory name.`;
 }
 
 const EXTRACTION_INSTRUCTIONS = `[pi-graft state checkpoint — not a task request]
@@ -108,11 +106,6 @@ export function formatPitfallIssues(issues: readonly PitfallIssue[]): string {
     `If it is a bare fact/number, move it to "critical_context" or retire it with "status": "superseded". ` +
     `For an inherited pitfall from PREVIOUS STATE, emit a causal replacement with "supersedes": "<id>" or retire it with {"id": "<id>", "status": "superseded", "paths": []}.`
   );
-}
-
-/** Retired (superseded/rejected) decisions ride as ids only: keeps PREVIOUS STATE small, ids never reused. */
-export function previousStateJson(previous: ReducedGraft): string {
-  return JSON.stringify(compactPrior(previous));
 }
 
 export function buildExtractionPrompt(
@@ -364,7 +357,9 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
   let attemptOptions = options;
   let stopReason: string | undefined;
   let anyTruncated = false;
-  for (let attempt = 0; attempt < 2 && !delta; attempt += 1) {
+  let pitfallRejected = false;
+  const MAX_ATTEMPTS = 3;
+  for (let attempt = 0; attempt < MAX_ATTEMPTS && !delta; attempt += 1) {
     let reply: AssistantMessage;
     try {
       reply = await input.completion.complete(input.model, context, attemptOptions);
@@ -381,7 +376,7 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
     try {
       if (hasToolCall(reply) && !assistantText(reply)) throw new Error("model attempted a tool call");
       const parsed = parseGraftDeltaOutput(assistantText(reply));
-      if (attempt === 0) {
+      if (!pitfallRejected && attempt < MAX_ATTEMPTS - 1) {
         finalized = finalizeCheckpoint(previous, parsed, {
           hasHumanTurn: window.hasHumanTurn,
           refIndex: input.refIndex,
@@ -389,6 +384,7 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
         finalizedDelta = parsed;
         const pitfallIssues = findNonCausalPitfalls(finalized.semantic);
         if (pitfallIssues.length > 0) {
+          pitfallRejected = true;
           context = {
             messages: [
               ...context.messages,

@@ -76,16 +76,6 @@ export interface RollingState {
   open_issues: string[];
 }
 
-/**
- * Live model's request for earlier context it wants back on the next fork.
- * Momentary: latest record wins, never accumulated, never carried in a fork seed.
- */
-export interface RecoverHints {
-  paths: string[];
-  topics: string[];
-  queries: string[];
-}
-
 interface EntryEnvelope {
   coverage_start_id: string | null;
   coverage_end_id: string;
@@ -108,7 +98,6 @@ export interface ReducedGraft {
   verification: VerificationItem[];
   continuation: Continuation;
   rolling_state: RollingState;
-  recover_hints?: RecoverHints;
 }
 
 export interface GraftEntry extends EntryEnvelope, ReducedGraft {
@@ -125,8 +114,6 @@ export interface StoredGraftEntry {
 }
 
 export const MAX_TOPICS = 8;
-export const MAX_RECOVER_PATHS = 12;
-export const MAX_RECOVER_QUERIES = 4;
 export const MAX_DECISIONS = 24;
 export const MAX_INVARIANTS = 16;
 export const MAX_DEAD_ENDS = 16;
@@ -262,10 +249,6 @@ export function isGraftEntry(value: unknown): value is GraftEntry {
   const c = value.continuation;
   if (!isRecord(c) || typeof c.goal !== "string" || typeof c.approach !== "string" || typeof c.next_step !== "string")
     return false;
-  if (value.recover_hints !== undefined) {
-    const h = value.recover_hints;
-    if (!isRecord(h) || !isStringArray(h.paths) || !isStringArray(h.topics) || !isStringArray(h.queries)) return false;
-  }
   return true;
 }
 
@@ -310,8 +293,8 @@ export function isSeedEntry(entry: Pick<GraftEntry, "producer_model">): boolean 
   return entry.producer_model === SEED_PRODUCER;
 }
 
-/** Semantic payload of an entry (envelope and momentary hints stripped unless asked). */
-export function semanticOf(entry: GraftEntry, withHints = false): ReducedGraft {
+/** Semantic payload of an entry (envelope stripped). */
+export function semanticOf(entry: GraftEntry): ReducedGraft {
   return {
     topics: entry.topics,
     decisions: entry.decisions,
@@ -324,7 +307,6 @@ export function semanticOf(entry: GraftEntry, withHints = false): ReducedGraft {
     verification: entry.verification,
     continuation: entry.continuation,
     rolling_state: entry.rolling_state,
-    ...(withHints && entry.recover_hints ? { recover_hints: entry.recover_hints } : {}),
   };
 }
 

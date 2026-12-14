@@ -1,25 +1,17 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { cacheRatio, type RecordOutcome, type RecordReason } from "./commands.ts";
-import { type GraftConfig, type ModelConfig, type ModelPair, resolveBackgroundModel } from "./config.ts";
-import {
-  type CompletionInterface,
-  clampUsage,
-  type ExtractResult,
-  extractState,
-  reconcileWireMessages,
-} from "./extract.ts";
+import { type GraftConfig, type ModelConfig } from "./config.ts";
+import { type CompletionInterface, clampUsage, type ExtractResult, extractState } from "./extract.ts";
 import type { GitRunner } from "./git.ts";
 import { hasUnresolvedToolCalls, uncoveredWindow } from "./lineage.ts";
 import { safe } from "./normalize.ts";
-import { buildRefIndex, ENTRY_CUSTOM_TYPE, findLatestEntry, refIndexToRows, type StoredGraftEntry } from "./schema.ts";
-import { isPidAlive } from "./sidecar.ts";
-import type { WorkerExtractJob, WorkerJob } from "./spawn.ts";
+import { buildRefIndex, ENTRY_CUSTOM_TYPE, findLatestEntry, type StoredGraftEntry } from "./schema.ts";
 import { isContextStale } from "./switch.ts";
 
 /**
- * Record step (extract → append) plus detached-worker record freezing.
+ * Record step (extract → append).
  * `index.ts` owns session state transitions and event wiring; this module
  * owns the extraction runs against a shared `RecordState`.
  */
@@ -30,10 +22,6 @@ export interface RecordState {
   lastFailedLeafId: string | null;
   /** Highest mid-session band (percent floor) already recorded. */
   recordedMidBand: number;
-  /** Last detached record worker: one at a time, never twice for one leaf. */
-  recordWorker: { pid: number | undefined; leafId: string } | null;
-  consecutiveWorkerFailures: number;
-  workerFailureNotified: boolean;
 }
 
 export function createRecordState(): RecordState {
@@ -42,9 +30,6 @@ export function createRecordState(): RecordState {
     extractAbort: null,
     lastFailedLeafId: null,
     recordedMidBand: 0,
-    recordWorker: null,
-    consecutiveWorkerFailures: 0,
-    workerFailureNotified: false,
   };
 }
 
@@ -53,9 +38,6 @@ export function resetRecordState(state: RecordState): void {
   state.extractAbort = null;
   state.extractInFlight = null;
   state.lastFailedLeafId = null;
-  state.recordWorker = null;
-  state.consecutiveWorkerFailures = 0;
-  state.workerFailureNotified = false;
   state.recordedMidBand = 0;
 }
 
@@ -100,23 +82,19 @@ export interface RecordEnv {
   state: RecordState;
   getConfig(ctx: ExtensionContext): Promise<GraftConfig>;
   notify(ctx: ExtensionContext, text: string, level: "info" | "warning" | "error"): void;
-  absorb(ctx: ExtensionContext): number;
   inheritedEntry(ctx: ExtensionContext): Promise<StoredGraftEntry | undefined>;
   /** Session generation counter; a run started under an older generation is stale. */
   getGeneration(): number;
   wireSnapshot(): unknown[] | undefined;
   resolveCompletion(ctx: ExtensionContext): CompletionInterface;
   gitRunner?: GitRunner;
-  /** Detached worker launcher; `null`/absent keeps background records in-process. */
-  spawnWorker?: ((job: WorkerJob) => number | undefined) | null;
-  getPiDefaults(pi: ExtensionAPI): ModelPair | undefined;
   /** Invalid-config warning already reported once per session. */
   configErrorReported(): boolean;
   markConfigErrorReported(): void;
 }
 
 export function createRecordRunner(env: RecordEnv) {
-  const { pi, state, getConfig, notify, absorb, inheritedEntry } = env;
+  const { pi, state, getConfig, notify, inheritedEntry } = env;
 
   const runRecord = async (
     ctx: ExtensionContext,
@@ -149,7 +127,6 @@ export function createRecordRunner(env: RecordEnv) {
       if (state.extractInFlight === pending) break;
     }
     if (safe(() => isContextStale(ctx)) !== false) return { status: "skipped", reason: "stale_context" };
-    absorb(ctx);
 
     const branch = ctx.sessionManager.getBranch();
     if (hasUnresolvedToolCalls(branch)) return { status: "skipped", reason: "tool_in_flight" };
@@ -175,7 +152,7 @@ export function createRecordRunner(env: RecordEnv) {
     if (budget) signals.push(budget);
 
     const sessionThinking = ctx.thinkingLevel ?? safe(() => pi.getThinkingLevel());
-    const role = resolveBackgroundModel(config.models, "extract");
+    const role = config.models.extract;
     const target = role ? findConfiguredModel(ctx, role) : ctx.model;
     const crossModel = Boolean(role && target && differsFromSession(ctx, target));
 
@@ -212,7 +189,7 @@ export function createRecordRunner(env: RecordEnv) {
         }
       if (process.env.PI_GRAFT_DEBUG) {
         console.error(
-          `[pi-graft] extract ${JSON.stringify({ reason, status: result.status, usage: result.usage, coldRisk: result.coldRisk, error: result.error })}`,
+          `[pi-graft] extract ${JSON.stringify({ reason, status: result.status, usage: result.usage, coldRisk: result.coldRisk, refs: result.refs, error: result.error })}`,
         );
       }
       if (result.status !== "appended" || !result.entry) {
@@ -252,109 +229,5 @@ export function createRecordRunner(env: RecordEnv) {
     }
   };
 
-  // ---------------------------------------------------------------- detached worker jobs
-
-  const noExtract = (config: GraftConfig, budgetMs: number): WorkerExtractJob => ({
-    enabled: false,
-    maxTokens: config.extract.maxTokens,
-    wireMessages: [],
-    coldRisk: false,
-    coverageStartId: null,
-    coverageEndId: null,
-    rounds: 0,
-    hasHumanTurn: false,
-    budgetMs,
-  });
-
-  /** Freezes the extraction half of a job (same inputs as `runRecord`). */
-  const freezeExtract = async (
-    ctx: ExtensionContext,
-    config: GraftConfig,
-    budgetMs: number,
-  ): Promise<WorkerExtractJob> => {
-    const off = noExtract(config, budgetMs);
-    const role = resolveBackgroundModel(config.models, "builder");
-    const session = safe(() => ctx.model);
-    if (!config.extract.enabled || (!session && !role)) return off;
-    const branch = ctx.sessionManager.getBranch();
-    if (hasUnresolvedToolCalls(branch)) return off;
-    const latestOnBranch = findLatestEntry(branch);
-    const window = uncoveredWindow(branch, latestOnBranch);
-    if (!window.coverageEndId) return off;
-    const previous = latestOnBranch ?? (await inheritedEntry(ctx));
-    if (safe(() => isContextStale(ctx)) !== false) return off;
-    const { messages, coldRisk } = reconcileWireMessages(
-      env.wireSnapshot() as never,
-      ctx.sessionManager.buildSessionProjection().messages,
-    );
-    const settings = safe(() => pi.getSettings()) as { thinkingBudgets?: Record<string, unknown> } | undefined;
-    const usage = safe(() => ctx.getContextUsage());
-    const sessionThinking = ctx.thinkingLevel ?? safe(() => pi.getThinkingLevel());
-    // Configured builder/background model: fail loud in the worker, no fallback.
-    // Inherited session model: one Pi-default fallback for extension-registered providers.
-    const piDefaults = safe(() => env.getPiDefaults(pi));
-    const target = role
-      ? {
-          provider: role.provider,
-          modelId: role.id,
-          isolated: differsFromSession(ctx, role),
-          thinkingLevel: role.thinkingLevel ?? sessionThinking,
-        }
-      : session && {
-          provider: session.provider,
-          modelId: session.id,
-          ...(piDefaults && (piDefaults.provider !== session.provider || piDefaults.id !== session.id)
-            ? { fallbackModel: { provider: piDefaults.provider, modelId: piDefaults.id } }
-            : {}),
-          thinkingLevel: sessionThinking,
-        };
-    if (!target) return off;
-    return {
-      enabled: true,
-      ...target,
-      ...("isolated" in target && target.isolated ? {} : { thinkingBudgets: settings?.thinkingBudgets }),
-      maxTokens: config.extract.maxTokens,
-      wireMessages: messages as unknown[],
-      coldRisk,
-      previous,
-      coverageStartId: window.coverageStartId,
-      coverageEndId: window.coverageEndId,
-      rounds: window.rounds,
-      hasHumanTurn: window.hasHumanTurn,
-      usage: usage ? { tokens: usage.tokens ?? null, contextWindow: usage.contextWindow } : undefined,
-      budgetMs,
-      refs: refIndexToRows(buildRefIndex(branch)),
-      builder: config.extract.workerBuilder,
-      maxLineageDepth: config.splice.maxLineageDepth,
-    };
-  };
-
-  const jobBase = (ctx: ExtensionContext, sessionFile: string) => ({
-    version: 1 as const,
-    parentPid: process.pid,
-    cwd: ctx.cwd,
-    sessionFile,
-    sessionDir: dirname(sessionFile),
-    sessionId: ctx.sessionManager.getSessionId(),
-    sessionName: safe(() => ctx.sessionManager.getSessionName?.()),
-  });
-
-  /** Background record in a detached worker; false = caller runs it in-process. */
-  const spawnRecord = async (ctx: ExtensionContext, config: GraftConfig, budgetMs: number): Promise<boolean> => {
-    if (!env.spawnWorker) return false;
-    const sessionFile = safe(() => ctx.sessionManager.getSessionFile?.());
-    if (!sessionFile) return false;
-    if (state.extractInFlight) return true;
-    if (state.recordWorker?.pid !== undefined && isPidAlive(state.recordWorker.pid)) return true;
-    const extract = await freezeExtract(ctx, config, budgetMs);
-    if (!extract.enabled || !extract.coverageEndId) return true;
-    if (state.recordWorker?.leafId === extract.coverageEndId || state.lastFailedLeafId === extract.coverageEndId)
-      return true;
-    if (safe(() => isContextStale(ctx)) !== false) return true;
-    const pid = safe(() => env.spawnWorker!({ ...jobBase(ctx, sessionFile), mode: "record", extract }));
-    state.recordWorker = { pid, leafId: extract.coverageEndId };
-    return true;
-  };
-
-  return { runRecord, freezeExtract, noExtract, spawnRecord, jobBase };
+  return { runRecord };
 }

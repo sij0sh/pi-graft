@@ -1,22 +1,10 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { AssistantMessage, Context, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
-import { LineageHistory, runCheckpointBuilder } from "../src/builder.ts";
+import type { AssistantMessage, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
 import { type CompletionInterface, extractState, reconcileWireMessages } from "../src/extract.ts";
 import { uncoveredWindow } from "../src/lineage.ts";
-import { buildRefIndex, SEED_PRODUCER } from "../src/schema.ts";
-import {
-  makeAssistantEntry,
-  makeAssistantReply,
-  makeGraftCustomEntry,
-  makeGraftData,
-  makeModel,
-  makeToolResultEntry,
-  makeUserEntry,
-  withTempDir,
-  writeSessionJsonl,
-} from "./_helpers.ts";
+import { buildRefIndex } from "../src/schema.ts";
+import { makeAssistantEntry, makeAssistantReply, makeModel, makeToolResultEntry, makeUserEntry } from "./_helpers.ts";
 
 const VALID_DELTA = {
   topics: ["extract"],
@@ -128,138 +116,5 @@ describe("reconcileWireMessages & extractState", () => {
     });
     assert.equal(res.status, "appended");
     assert.equal(calls, 2);
-  });
-});
-
-describe("LineageHistory & runCheckpointBuilder", () => {
-  it("flags synthetic fork prefixes as non-required and enforces required turn reads before submit", async () => {
-    await withTempDir(async (dir) => {
-      const parentFile = join(dir, "s1.jsonl");
-      const childFile = join(dir, "s2.jsonl");
-      writeSessionJsonl(parentFile, { id: "s1", cwd: dir }, [
-        makeUserEntry("u1", null, "original goal", 1),
-        makeAssistantEntry("a1", "u1", "done", { ts: 2 }),
-      ]);
-      const seed = makeGraftData({ producer_model: SEED_PRODUCER, coverage_end_id: "syn2" });
-      writeSessionJsonl(childFile, { id: "s2", cwd: dir, parentSession: parentFile }, [
-        makeUserEntry("syn1", null, "Goal brief", 3),
-        makeAssistantEntry("syn2", "syn1", "Context refreshed", { ts: 4 }),
-        makeGraftCustomEntry("seed1", "syn2", seed),
-        makeUserEntry("u2", "seed1", "no, wrong approach — use foo instead", 5),
-        makeAssistantEntry("a2", "u2", "", {
-          ts: 6,
-          toolCalls: [{ type: "toolCall", id: "tc1", name: "bash", arguments: { command: "npm test" } }],
-        }),
-        makeToolResultEntry("tr1", "a2", "tc1", "bash", "10/10 ok", false, 7),
-      ]);
-
-      const history = new LineageHistory(
-        [
-          {
-            file: parentFile,
-            header: null,
-            parentSession: null,
-            leafId: "a1",
-            entries: [
-              makeUserEntry("u1", null, "original goal", 1),
-              makeAssistantEntry("a1", "u1", "done", { ts: 2 }),
-            ] as never,
-          },
-          {
-            file: childFile,
-            header: null,
-            parentSession: parentFile,
-            leafId: "tr1",
-            entries: [
-              makeUserEntry("syn1", null, "Goal brief", 3),
-              makeAssistantEntry("syn2", "syn1", "Context refreshed", { ts: 4 }),
-              makeGraftCustomEntry("seed1", "syn2", seed),
-              makeUserEntry("u2", "seed1", "no, wrong approach — use foo instead", 5),
-              makeToolResultEntry("tr1", "u2", "tc1", "bash", "10/10 ok", false, 7),
-            ] as never,
-          },
-        ],
-        { coverageStartId: "seed1", coverageEndId: "tr1" },
-      );
-      assert.equal(history.turns[1]!.synthetic, true);
-      assert.deepEqual(history.requiredTurns(), [1, 3]);
-
-      let round = 0;
-      const seenContexts: Context[] = [];
-      const completion: CompletionInterface = {
-        async complete(_m, ctx) {
-          seenContexts.push(ctx);
-          round += 1;
-          if (round === 1) {
-            return makeAssistantReply("", {
-              toolCalls: [
-                { type: "toolCall", id: "s1", name: "submit_checkpoint", arguments: { checkpoint: VALID_DELTA } },
-              ],
-            });
-          }
-          if (round === 2) {
-            return makeAssistantReply("", {
-              toolCalls: [{ type: "toolCall", id: "r1", name: "read_turns", arguments: { turns: [1, 3] } }],
-            });
-          }
-          return makeAssistantReply("", {
-            toolCalls: [
-              { type: "toolCall", id: "s2", name: "submit_checkpoint", arguments: { checkpoint: VALID_DELTA } },
-            ],
-          });
-        },
-      };
-
-      const built = await runCheckpointBuilder({
-        cwd: dir,
-        sessionFile: childFile,
-        model: makeModel(),
-        completion,
-        coverageStartId: "seed1",
-        coverageEndId: "tr1",
-        hasHumanTurn: true,
-        maxTokens: 4_096,
-        gitRunner: noGit,
-      });
-
-      assert.equal(built.status, "appended");
-      assert.equal(built.rounds, 3);
-      assert.equal(built.entry?.continuation.goal, "fix parser");
-      // First submit was rejected as a tool error asking for required turns
-      const firstSubmitResult = seenContexts[1]!.messages.find(
-        (m) => m.role === "toolResult" && (m as { toolCallId?: string }).toolCallId === "s1",
-      ) as { isError?: boolean } | undefined;
-      assert.equal(firstSubmitResult?.isError, true);
-    });
-  });
-
-  it("fails cleanly when input token budget is exceeded", async () => {
-    await withTempDir(async (dir) => {
-      const file = join(dir, "s1.jsonl");
-      writeSessionJsonl(file, { id: "s1", cwd: dir }, [
-        makeUserEntry("u1", null, "start", 1),
-        makeAssistantEntry("a1", "u1", "done", { ts: 2 }),
-      ]);
-      const built = await runCheckpointBuilder({
-        cwd: dir,
-        sessionFile: file,
-        model: makeModel(),
-        completion: {
-          complete: async () =>
-            makeAssistantReply("", {
-              toolCalls: [{ type: "toolCall", id: "m1", name: "session_manifest", arguments: {} }],
-              usage: { input: 50_000, output: 10 },
-            }),
-        },
-        coverageStartId: null,
-        coverageEndId: "a1",
-        hasHumanTurn: true,
-        maxTokens: 4_096,
-        maxInputTokens: 10_000,
-        gitRunner: noGit,
-      });
-      assert.equal(built.status, "failed");
-      assert.match(built.error ?? "", /input token budget/);
-    });
   });
 });

@@ -9,16 +9,13 @@ import { defaultConfig } from "../src/config.ts";
 import { nativeSummaryInput, stripDecisionIds, survivingTailDropCount } from "../src/native-summary.ts";
 import { parsePiSession } from "../src/pi-session.ts";
 import { ENTRY_CUSTOM_TYPE, isSeedEntry, SEED_PRODUCER } from "../src/schema.ts";
-import { recoverFromPriorSlices } from "../src/slices.ts";
 import {
   makeAssistantEntry,
   makeGraftCustomEntry,
   makeGraftData,
   makeMockHost,
-  makeToolResultEntry,
   makeUserEntry,
   withTempDir,
-  writeSessionJsonl,
 } from "./_helpers.ts";
 
 describe("compileSplicedFork, orient paths & signed-API dialect", () => {
@@ -161,59 +158,5 @@ describe("compact takeover", () => {
       },
     );
     assert.equal(refreshed, 1);
-  });
-});
-
-describe("prior-slice recovery", () => {
-  it("scores prior slices without replaying tool outputs and respects skipDecisions + token budget", async () => {
-    await withTempDir(async (dir) => {
-      writeFileSync(join(dir, "auth.ts"), "export const token = 1;\n");
-      const s1 = join(dir, "s1.jsonl");
-      const s2 = join(dir, "s2.jsonl");
-      writeSessionJsonl(s1, { id: "s1", cwd: dir }, [
-        makeUserEntry("u1", null, "debug oauth login failure in auth.ts", 1),
-        makeAssistantEntry("a1", "u1", "", {
-          ts: 2,
-          toolCalls: [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "auth.ts" } }],
-        }),
-        makeToolResultEntry("tr1", "a1", "c1", "read", "STALE_TOOL_OUTPUT_SECRET", false, 3),
-        makeAssistantEntry("a2", "tr1", "oauth login failed due to clock skew", { ts: 4 }),
-        makeGraftCustomEntry(
-          "g1",
-          "a2",
-          makeGraftData({
-            coverage_end_id: "a2",
-            topics: ["oauth"],
-            key_files: [{ path: "auth.ts", role: "target" }],
-            decisions: [
-              { id: "D1", statement: "Keep 30s leeway", status: "active", paths: ["auth.ts"] },
-              { id: "D2", statement: "Superseded choice", status: "active", paths: ["auth.ts"] },
-            ],
-          }),
-        ),
-      ]);
-      writeSessionJsonl(s2, { id: "s2", cwd: dir, parentSession: s1 }, [
-        makeUserEntry("u2", null, "now working on billing", 5),
-        makeAssistantEntry("a3", "u2", "done", { ts: 6 }),
-      ]);
-
-      const rec = recoverFromPriorSlices({
-        sessionFile: s2,
-        cwd: dir,
-        hints: { paths: ["auth.ts"], topics: ["oauth"], queries: ["clock skew"] },
-        skipDecisions: { ids: new Set(["D2"]), statements: new Set() },
-        maxRecoveredTokens: 400,
-      });
-
-      assert.ok(rec);
-      assert.deepEqual(rec.files, ["auth.ts"]);
-      assert.ok(rec.decisions.some((d) => d.includes("30s leeway")));
-      assert.equal(
-        rec.decisions.some((d) => d.includes("Superseded choice")),
-        false,
-      );
-      assert.ok(rec.hypotheses.some((h) => h.includes("clock skew")));
-      assert.equal(JSON.stringify(rec).includes("STALE_TOOL_OUTPUT_SECRET"), false);
-    });
   });
 });

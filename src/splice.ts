@@ -1,34 +1,25 @@
-import { rmSync } from "node:fs";
-import { dirname } from "node:path";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { appendFileSync, mkdirSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { compileAndGateFork, type compileSplicedFork } from "./assemble.ts";
 import type { AutoTrigger, RecordOutcome, RecordReason } from "./commands.ts";
-import {
-  type BriefConfig,
-  type ModelPair,
-  type ModelsConfig,
-  resolveBackgroundModel,
-  type SpliceConfig,
-} from "./config.ts";
+import type { BriefConfig, SpliceConfig } from "./config.ts";
 import { checkPreconditions, nextSuppressionFloor, type TriggerKind } from "./guards.ts";
 import { safe } from "./normalize.ts";
 import type { SpliceEnv, SpliceState } from "./splice-model.ts";
-import { buildShutdownSpliceJob, resolveSpliceModel } from "./splice-model.ts";
+import { resolveSpliceModel } from "./splice-model.ts";
 
 export type { SpliceEnv, SpliceState } from "./splice-model.ts";
 export { defaultGetPiDefaults, type ResolvedSpliceModel, resolveSpliceModel } from "./splice-model.ts";
 
 import { endsMidTask, hasUnresolvedToolCalls, lastMessageEntryId, loadLineageEntries, runTookOver } from "./lineage.ts";
-import type { NativeSummarizer } from "./native-summary.ts";
 import { isEmptyReduced, reduceGraftEntries } from "./schema.ts";
-import { appendJobLog, type WorkerSpliceJob } from "./spawn.ts";
 import {
   AUTO_DISPATCH_FALLBACK_NOTICE,
   canSwitchDirectly,
   dispatchAutoSplice,
   isContextStale,
   settlesWithin,
-  type switchToFork,
 } from "./switch.ts";
 
 /**
@@ -48,7 +39,12 @@ export const AUTO_WAIT_IDLE_MS = 30_000;
 export const SPLICE_LOG = "splice.log";
 
 export function defaultSpliceLog(event: Record<string, unknown>): void {
-  appendJobLog(SPLICE_LOG, event);
+  const dir = join(getAgentDir(), "graft-jobs");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  appendFileSync(join(dir, SPLICE_LOG), `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
 }
 /** In-process shutdown extraction budget (fallback when no detached worker). */
 export const SHUTDOWN_EXTRACT_CAP_MS = 3_000;
@@ -167,30 +163,6 @@ export function createSpliceRunner(env: SpliceEnv) {
     return { config, usage, initialLeafId, initialMessageId };
   };
 
-  /**
-   * Shutdown plan for the detached worker: same gates as an in-process
-   * shutdown splice, frozen into plain data. Undefined = do not fork.
-   */
-  const planShutdown = async (ctx: ExtensionContext): Promise<WorkerSpliceJob | undefined> => {
-    const g = await gate(ctx, "shutdown");
-    if (!g) return undefined;
-    const { config, usage } = g;
-    const piDefaults = safe(() => getPiDefaults(pi));
-    const spliceModel = resolveSpliceModel(ctx, config, piDefaults);
-    if (!spliceModel) return undefined;
-    return buildShutdownSpliceJob({
-      config,
-      currentTokens: usage?.tokens ?? null,
-      thinking: ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "low",
-      spliceModel,
-      brief: await briefOf(ctx),
-      models: await Promise.resolve(env.getModelsConfig?.(ctx)).catch(() => undefined),
-      sessionModel: safe(() => ctx.model),
-      piDefaults,
-      sessionThinking: ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "low",
-    });
-  };
-
   const runSplice = async (
     ctx: ExtensionContext,
     trigger: TriggerKind,
@@ -200,6 +172,7 @@ export function createSpliceRunner(env: SpliceEnv) {
       dry?: boolean;
       resumeAfter?: boolean;
       fromAutoSplice?: boolean;
+      skipExtract?: boolean;
     } = {},
   ): Promise<boolean> => {
     const g = await gate(ctx, trigger, opts.fromAutoSplice);
@@ -242,9 +215,11 @@ export function createSpliceRunner(env: SpliceEnv) {
     state.spliceInFlight = true;
     try {
       // 1. extract → record, on the untouched live prefix, BEFORE compiling.
-      await runRecord(ctx, trigger === "shutdown" ? "shutdown" : "splice", {
-        ...(trigger === "shutdown" ? { budgetMs: SHUTDOWN_EXTRACT_CAP_MS } : {}),
-      });
+      if (!opts.skipExtract) {
+        await runRecord(ctx, trigger === "shutdown" ? "shutdown" : "splice", {
+          ...(trigger === "shutdown" ? { budgetMs: SHUTDOWN_EXTRACT_CAP_MS } : {}),
+        });
+      }
       if (isContextStale(ctx)) return done(false, "stale_context");
 
       // 2. compile from the branch as it stands now (with the fresh entry).
@@ -276,7 +251,6 @@ export function createSpliceRunner(env: SpliceEnv) {
           rememberTimeoutMs: config.rememberTimeoutMs,
           maxTailTokens: config.maxTailTokens,
           maxLineageDepth: config.maxLineageDepth,
-          maxRecoveredTokens: config.maxRecoveredTokens,
           sessionName: safe(() => ctx.sessionManager.getSessionName?.()),
           nativeSummary: {
             mode: brief.nativeSummary,
@@ -353,10 +327,7 @@ export function createSpliceRunner(env: SpliceEnv) {
         return done(false, "switch_failed");
       }
       const before = currentTokens !== null ? `${currentTokens}` : "?";
-      const recovered = result.recoveredSlices?.length
-        ? `, recovered ${result.recoveredSlices.length} prior slice(s)`
-        : "";
-      notify(ctx, `pi-splice: forked (${trigger}) ${before} -> ~${result.approxTokens} tok${recovered}`, "info");
+      notify(ctx, `pi-splice: forked (${trigger}) ${before} -> ~${result.approxTokens} tok`, "info");
       return done(true, "forked", { approxTokens: result.approxTokens, ...ns });
     } catch (error) {
       // Fail-closed: leave the current session untouched for native compaction.
@@ -422,5 +393,5 @@ export function createSpliceRunner(env: SpliceEnv) {
     }
   };
 
-  return { runSplice, runAutoSplice, planShutdown };
+  return { runSplice, runAutoSplice };
 }

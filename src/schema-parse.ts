@@ -1,5 +1,5 @@
 import { parsePitfalls } from "./pitfalls.ts";
-import { cleanPaths, cleanRecoverHints, cleanRefs, cleanStringList, cleanText, mergeRefs } from "./schema-clean.ts";
+import { cleanPaths, cleanRefs, cleanStringList, cleanText, mergeRefs } from "./schema-clean.ts";
 import {
   type CriticalContextItem,
   DECISION_STATUS_SET,
@@ -252,7 +252,6 @@ export function parseGraftDelta(raw: Record<string, unknown>): GraftDeltaFields 
     next_step: cleanText(c.next_step, MAX_TEXT_CHARS),
   };
 
-  const recover_hints = cleanRecoverHints(raw.recover_hints);
   return {
     topics,
     decisions,
@@ -265,6 +264,5 @@ export function parseGraftDelta(raw: Record<string, unknown>): GraftDeltaFields 
     verification,
     continuation,
     rolling_state,
-    ...(recover_hints ? { recover_hints } : {}),
   };
 }

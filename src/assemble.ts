@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import {
   apiFor,
@@ -9,7 +9,6 @@ import {
   compileSession,
   gitState,
   inferApiFor,
-  isBinaryFile,
   type Msg,
   prepareTail,
   type ThinkingLevel as RetconThinking,
@@ -17,8 +16,7 @@ import {
 } from "@retcon/core";
 import { seedFork } from "./fork-gate.ts";
 import { listDirtyFiles, repoAliases } from "./git.ts";
-import { passesAlignedShrinkage } from "./guards.ts";
-import { extractTailMessages, lastMessageEntryId, loadLineageEntries } from "./lineage.ts";
+import { extractTailMessages, loadLineageEntries } from "./lineage.ts";
 import {
   activeCompactionSpan,
   type NativeSummaryInput,
@@ -31,17 +29,7 @@ import { sanitizeForContext } from "./normalize.ts";
 import { resolveOrientPath } from "./orient.ts";
 import { queryRememberContext } from "./remember.ts";
 import { buildGoalBlock } from "./render.ts";
-import {
-  ENTRY_CUSTOM_TYPE,
-  ENTRY_SCHEMA_VERSION,
-  type GraftEntry,
-  isEmptyReduced,
-  type ReducedGraft,
-  reduceGraftEntries,
-  SEED_PRODUCER,
-  selectForFork,
-} from "./schema.ts";
-import { recoverFromPriorSlices } from "./slices.ts";
+import { isEmptyReduced, reduceGraftEntries, selectForFork } from "./schema.ts";
 
 export { compileAndGateFork } from "./fork-gate.ts";
 export { resolveOrientPath } from "./orient.ts";
@@ -71,8 +59,6 @@ export interface SpliceBuildInput {
   maxLineageDepth?: number;
   /** Parent Pi session name; re-applied to the fork via `session_info`. */
   sessionName?: string;
-  /** Token budget for prior-slice primer lines (recover_hints). */
-  maxRecoveredTokens?: number;
   /** Pi native summary under `Earlier context:` (brief step 1). */
   nativeSummary?: NativeSummaryInput;
 }
@@ -89,8 +75,6 @@ export interface SpliceBuildResult {
   tailAppended: number;
   thinkingStripped: boolean;
   tailGuard: { engaged: boolean; droppedToEmpty: boolean };
-  /** Prior-slice indexes folded into the fork (empty when none). */
-  recoveredSlices?: number[];
   /** Set when a native summary was wanted for this fork. */
   nativeSummary?: NativeSummaryOutcome;
 }
@@ -165,32 +149,6 @@ function firstUserGoal(branch: readonly SessionEntry[], cwd: string): string {
     if (clean) return clean.length > 500 ? `${clean.slice(0, 497).trimEnd()}…` : clean;
   }
   return "";
-}
-
-/**
- * Decisions prior-slice recovery must not resurrect: every id/statement whose
- * latest status across the whole lineage is not active (or that an active
- * decision supersedes), plus decisions Turn 1 already carries.
- */
-function settledDecisions(
-  lineage: readonly GraftEntry[],
-  inTurn1: readonly { id: string; statement: string }[],
-): { ids: Set<string>; statements: Set<string> } {
-  const byId = new Map<string, string>();
-  const byStatement = new Map<string, string>();
-  const superseded = new Set<string>();
-  for (const entry of lineage) {
-    for (const d of entry.decisions) {
-      byId.set(d.id, d.status);
-      byStatement.set(d.statement, d.status);
-      if (d.supersedes) superseded.add(d.supersedes);
-    }
-  }
-  const ids = new Set(superseded);
-  for (const [id, status] of byId) if (status !== "active") ids.add(id);
-  const statements = new Set(inTurn1.map((d) => d.statement));
-  for (const [statement, status] of byStatement) if (status !== "active") statements.add(statement);
-  return { ids, statements };
 }
 
 function forkFileName(): string {
@@ -304,25 +262,10 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
       })
     : undefined;
 
-  // Prior-slice recovery, only when the live model asked for it.
-  const recovered = reduced.recover_hints
-    ? recoverFromPriorSlices({
-        sessionFile: input.sessionFile,
-        cwd: input.cwd,
-        hints: reduced.recover_hints,
-        maxLineageDepth: input.maxLineageDepth ?? 16,
-        maxRecoveredTokens: input.maxRecoveredTokens,
-        lineage: loaded.branches,
-        skipDecisions: settledDecisions(lineage, forked.decisions),
-        skipDeadEnds: new Set(forked.dead_ends.map((x) => x.approach)),
-      })
-    : undefined;
-
   const files = Array.from(
     new Set(
       [
         ...dirtyPaths,
-        ...(recovered?.files ?? []),
         ...[...reduced.key_files]
           .sort((a, b) => roleRank(a.role) - roleRank(b.role) || a.path.localeCompare(b.path))
           .map((k) => k.path),
@@ -337,42 +280,21 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
   // `remember`'s graph-verified pitfalls ride as retcon verified_pitfalls.
   const verifiedPitfalls = (rem?.verifiedPitfalls ?? []).slice(0, 6);
 
-  // retcon rejects a primer with neither diagnosis nor hypotheses: without
-  // recovered conclusions, recovered decisions/dead ends go to Turn 1.
-  const primer =
-    recovered && recovered.hypotheses.length > 0
-      ? {
-          diagnosis: [],
-          hypotheses: recovered.hypotheses,
-          ...(recovered.decisions.length ? { decisions: recovered.decisions } : {}),
-          ...(recovered.dead_ends.length ? { dead_ends: recovered.dead_ends } : {}),
-          edit_plan: [],
-        }
-      : undefined;
-
   const checkpoint: CuratedCheckpoint = {
     schema_version: 2,
     ...(repo.repo ? { repo: { root: input.cwd, head: repo.head, branch: repo.branch, dirty: repo.dirty } } : {}),
     task: {
       goal: buildGoalBlock(rawGoal, forked, {
         ...(earlierContext ? { earlierContext } : {}),
-        ...(recovered && !primer ? { extraDecisions: recovered.decisions, extraDeadEnds: recovered.dead_ends } : {}),
         ...(input.userHint?.trim() ? { focus: input.userHint } : {}),
       }),
     },
     recommended_thinking: thinking,
     files,
     ...(verifiedPitfalls.length > 0 ? { verified_pitfalls: verifiedPitfalls } : {}),
-    ...(primer ? { primer } : {}),
     // No tail-derived `think`: Turn 4 precedes the replayed tail, so the
     // tail's final thought would appear before the rounds that produced it.
     closing_anchor: {
-      ...(primer
-        ? {
-            think:
-              "Earlier context from prior slices is recovered but unverified against the current tree; files above were re-read live.",
-          }
-        : {}),
       say:
         `Context refreshed from session lineage.\n` +
         `- Branch: ${repo.repo ? `${repo.branch} @ ${repo.head.slice(0, 10)}${repo.dirty ? " (dirty)" : ""}` : "non-git"}\n` +
@@ -430,7 +352,6 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     files: compiled.files,
     gitRepo: compiled.gitRepo,
     tailAppended: compiled.tailMessages,
-    recoveredSlices: recovered?.slices ?? [],
     ...(nativeOutcome ? { nativeSummary: nativeOutcome } : {}),
     thinkingStripped: compiled.dialect !== "plaintext_inject",
     tailGuard: {

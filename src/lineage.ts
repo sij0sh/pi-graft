@@ -12,14 +12,11 @@ import {
   toolCallPaths,
 } from "./pi-session.ts";
 import { ENTRY_CUSTOM_TYPE, findSeedEndIndex, isGraftEntry, type StoredGraftEntry } from "./schema.ts";
-import { readSidecar } from "./sidecar.ts";
 
 /**
  * Pi lifecycle adapter over the session walkers in `pi-session.ts` (`loadPiLineage`,
  * `activeBranch`): folds ledger entries across S1..Sn on the active
  * ancestry only, so an entry on an abandoned `/tree` branch never leaks in.
- * Unabsorbed detached-worker records (`<session>.graft.ndjson`) on the live
- * branch are merged in, deduped by `coverage_end_id`.
  */
 
 export interface LineageFileReader {
@@ -77,7 +74,7 @@ export interface LineageEntries {
 export function loadLineageEntries(
   currentSessionFile: string | undefined,
   liveBranch: readonly SessionEntry[],
-  options: { maxLineageDepth?: number; includeSidecar?: boolean } & LineageFs = {},
+  options: { maxLineageDepth?: number } & LineageFs = {},
 ): LineageEntries {
   const lineage = currentSessionFile
     ? loadPiLineage(currentSessionFile, { ...options, maxDepth: options.maxLineageDepth ?? 16 })
@@ -87,17 +84,6 @@ export function loadLineageEntries(
   const entries: StoredLineageEntry[] = [];
   for (const anc of ancestors) collectEntries(anc.entries, anc.file, entries);
   collectEntries(liveBranch, currentSessionFile ?? null, entries);
-  if (currentSessionFile && options.includeSidecar !== false) {
-    // Detached-worker records not yet absorbed: only those anchored on this branch.
-    const onBranch = new Set(liveBranch.map((e) => e.id));
-    const seen = new Set(entries.map((e) => e.data.coverage_end_id));
-    for (const pending of readSidecar(currentSessionFile)) {
-      const end = pending.data.coverage_end_id;
-      if (!onBranch.has(end) || seen.has(end)) continue;
-      seen.add(end);
-      entries.push({ ...pending, sourceFile: currentSessionFile });
-    }
-  }
   entries.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
 
   const lastCoverageEndId = entries.length > 0 ? entries[entries.length - 1]!.data.coverage_end_id : null;

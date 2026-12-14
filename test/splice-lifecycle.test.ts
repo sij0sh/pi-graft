@@ -121,7 +121,6 @@ describe("extension lifecycle, auto-splice & mid-session safety", () => {
       });
       const ext = createGraftExtension({
         now: () => clock,
-        spawnWorker: null,
         createSummarizer: null,
         loadConfig: async () => ({ ...defaultConfig(), extract: { ...defaultConfig().extract, enabled: false } }),
         compile: async () => {
@@ -194,7 +193,6 @@ describe("extension lifecycle, auto-splice & mid-session safety", () => {
       host.setUsage({ tokens: 80_000, contextWindow: 100_000, percent: 80 });
 
       const ext = createGraftExtension({
-        spawnWorker: null,
         createSummarizer: null,
         autoWaitIdleMs: 25,
         logSplice: (e) => logs.push(e),
@@ -247,7 +245,6 @@ describe("extension lifecycle, auto-splice & mid-session safety", () => {
         ],
       });
       const ext = createGraftExtension({
-        spawnWorker: null,
         createSummarizer: null,
         logSplice: (e) => logs.push(e),
         loadConfig: async () => ({ ...defaultConfig(), extract: { ...defaultConfig().extract, enabled: false } }),

@@ -25,8 +25,6 @@ export function seedFork(
   const manager = SessionManager.open(forkPath, sessionDir);
   const coverageEndId = lastMessageEntryId(manager.getBranch());
   if (!coverageEndId) return;
-  // Hints are consumed by this fork; never carried forward in the seed.
-  const { recover_hints: _consumed, ...carried } = reduced;
   const seed: GraftEntry = {
     schema_version: ENTRY_SCHEMA_VERSION,
     coverage_start_id: null,
@@ -35,7 +33,7 @@ export function seedFork(
     git_head: meta.gitHead,
     dirty_files: meta.dirtyFiles,
     producer_model: SEED_PRODUCER,
-    ...structuredClone(carried),
+    ...structuredClone(reduced),
   };
   manager.appendCustomEntry(ENTRY_CUSTOM_TYPE, seed);
   const name = meta.sessionName?.trim();

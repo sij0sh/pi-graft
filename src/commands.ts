@@ -35,8 +35,6 @@ export interface CommandHost {
   /** Takes (and clears) the queued auto-splice request. */
   takePendingAutoSplice(): { trigger: AutoTrigger; at: number } | undefined;
   inheritedEntry(ctx: ExtensionContext): Promise<StoredGraftEntry | undefined>;
-  /** Folds finished background (sidecar) records into the session first. */
-  absorb?(ctx: ExtensionContext): number;
   notify(ctx: ExtensionContext, text: string, level: "info" | "warning" | "error"): void;
   now(): number;
 }
@@ -85,7 +83,6 @@ export function registerCommands(pi: ExtensionAPI, host: CommandHost): void {
     let branch: ReturnType<ExtensionContext["sessionManager"]["getBranch"]>;
     try {
       if (isContextStale(cmdCtx)) return;
-      host.absorb?.(cmdCtx);
       branch = cmdCtx.sessionManager.getBranch();
     } catch {
       return;

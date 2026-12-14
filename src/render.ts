@@ -20,10 +20,6 @@ export interface CheckpointRenderOptions {
   goal?: string;
   /** Native-summary text placed right after the goal block (`Earlier context`). */
   earlierContext?: string;
-  /** Extra decision lines (e.g. recovered from prior slices). */
-  extraDecisions?: readonly string[];
-  /** Extra dead-end lines. */
-  extraDeadEnds?: readonly string[];
   /** User focus / `/compact` custom instructions. */
   focus?: string;
   /** compact: files touched in the compacted span. */
@@ -87,7 +83,6 @@ export function renderCheckpoint(
     ...reduced.decisions
       .filter((d) => d.status === "active")
       .map((d) => `${d.id}: ${d.statement}${d.why ? ` (why: ${d.why})` : ""}`),
-    ...(opts.extraDecisions ?? []),
     // Retired ids as one-liners: every id the session used stays resolvable.
     ...reduced.decisions
       .filter((d) => d.status !== "active")
@@ -98,10 +93,10 @@ export function renderCheckpoint(
   ]);
 
   // 5. Dead ends
-  list("Abandoned approaches (do not repeat)", [
-    ...reduced.dead_ends.map((x) => `${x.approach} (${x.reason})`),
-    ...(opts.extraDeadEnds ?? []),
-  ]);
+  list(
+    "Abandoned approaches (do not repeat)",
+    reduced.dead_ends.map((x) => `${x.approach} (${x.reason})`),
+  );
 
   // 6. Verification
   list(

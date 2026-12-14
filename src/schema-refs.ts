@@ -9,7 +9,6 @@ export interface RefTarget {
 }
 
 export type RefIndex = ReadonlyMap<string, RefTarget>;
-export type RefIndexRows = Array<[key: string, entryId: string, role: string]>;
 
 /**
  * Indexes entry ids, plus tool call ids (the model sees those on the wire,
@@ -27,21 +26,6 @@ export function buildRefIndex(
     if (msg?.role === "toolResult" && typeof msg.toolCallId === "string" && msg.toolCallId) {
       index.set(msg.toolCallId, { entryId: e.id, role: "toolResult" });
     }
-  }
-  return index;
-}
-
-export function refIndexToRows(index: RefIndex): RefIndexRows {
-  return [...index].map(([k, v]) => [k, v.entryId, v.role]);
-}
-
-export function refIndexFromRows(rows: unknown): Map<string, RefTarget> | undefined {
-  if (!Array.isArray(rows)) return undefined;
-  const index = new Map<string, RefTarget>();
-  for (const row of rows) {
-    if (!Array.isArray(row) || typeof row[0] !== "string" || typeof row[1] !== "string" || typeof row[2] !== "string")
-      continue;
-    index.set(row[0], { entryId: row[1], role: row[2] });
   }
   return index;
 }

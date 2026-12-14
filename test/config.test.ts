@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { defaultConfig, loadConfig, resolveBackgroundModel } from "../src/config.ts";
+import { defaultConfig, loadConfig } from "../src/config.ts";
 import { applyEnvOverrides } from "../src/config-env.ts";
 import { withTempDir } from "./_helpers.ts";
 
@@ -15,11 +15,11 @@ describe("config precedence, validation & model roles", () => {
       mkdirSync(join(projDir, ".pi"), { recursive: true });
       writeFileSync(
         join(agentDir, "pi-graft.json"),
-        JSON.stringify({ extract: { maxTokens: 4096 }, models: { background: { provider: "g", id: "bg" } } }),
+        JSON.stringify({ extract: { maxTokens: 4096 }, models: { extract: { provider: "g", id: "ex" } } }),
       );
       writeFileSync(
         join(projDir, ".pi", "pi-graft.json"),
-        JSON.stringify({ extract: { maxTokens: 8192 }, models: { background: null } }),
+        JSON.stringify({ extract: { maxTokens: 8192 }, models: { extract: null } }),
       );
 
       const prevAgent = process.env.PI_CODING_AGENT_DIR;
@@ -27,11 +27,11 @@ describe("config precedence, validation & model roles", () => {
       try {
         const untrusted = await loadConfig({ cwd: projDir, isProjectTrusted: () => false });
         assert.equal(untrusted.extract.maxTokens, 4096);
-        assert.equal(untrusted.models.background?.id, "bg");
+        assert.equal(untrusted.models.extract?.id, "ex");
 
         const trusted = await loadConfig({ cwd: projDir, isProjectTrusted: () => true });
         assert.equal(trusted.extract.maxTokens, 8192);
-        assert.equal(trusted.models.background, undefined); // null resets global layer
+        assert.equal(trusted.models.extract, undefined); // null resets global layer
       } finally {
         if (prevAgent === undefined) delete process.env.PI_CODING_AGENT_DIR;
         else process.env.PI_CODING_AGENT_DIR = prevAgent;
@@ -44,8 +44,8 @@ describe("config precedence, validation & model roles", () => {
       [{ ledger: { enabled: true } }, /unknown setting/],
       [{ splice: { idleThresholdPercent: 25 } }, /unknown setting/],
       [{ splice: { shrinkageRatio: 1.2 } }, /\(0, 1\)/],
-      [{ brief: { nativeSummary: "bad" } }, /off.*fallback.*always/],
-      [{ models: { builder: { provider: "only-provider" } } }, /both provider and id/],
+      [{ brief: { nativeSummary: "always" } }, /"off" or "fallback"/],
+      [{ models: { extract: { provider: "only-provider" } } }, /both provider and id/],
     ];
     await withTempDir(async (dir) => {
       const agentDir = join(dir, "agent");
@@ -63,24 +63,23 @@ describe("config precedence, validation & model roles", () => {
       }
     });
 
-    assert.throws(() => applyEnvOverrides(defaultConfig(), { PI_GRAFT_BG_PROVIDER: "p" }), /must be set together/);
+    assert.throws(() => applyEnvOverrides(defaultConfig(), { PI_GRAFT_SUMMARY_PROVIDER: "p" }), /must be set together/);
     assert.throws(() => applyEnvOverrides(defaultConfig(), { PI_GRAFT_SPLICE_IDLE_MIN_TOKENS: "-5" }), /non-negative/);
 
     const overridden = applyEnvOverrides(defaultConfig(), {
       PI_GRAFT_EXTRACT_ENABLED: "0",
       PI_GRAFT_SPLICE_ON_IDLE: "false",
       PI_GRAFT_SPLICE_IDLE_MIN_TOKENS: "25000",
-      PI_GRAFT_BG_PROVIDER: "cc",
-      PI_GRAFT_BG_MODEL: "ds/v4",
-      PI_GRAFT_BG_THINKING: "low",
-      PI_GRAFT_NATIVE_SUMMARY: "always",
+      PI_GRAFT_SUMMARY_PROVIDER: "cc",
+      PI_GRAFT_SUMMARY_MODEL: "ds/v4",
+      PI_GRAFT_SUMMARY_THINKING: "low",
+      PI_GRAFT_NATIVE_SUMMARY: "off",
     });
     assert.equal(overridden.extract.enabled, false);
     assert.equal(overridden.splice.onIdle.enabled, false);
     assert.equal(overridden.splice.onIdle.minimumTokens, 25_000);
-    assert.equal(overridden.brief.nativeSummary, "always");
-    assert.equal(resolveBackgroundModel(overridden.models, "builder")?.id, "ds/v4");
-    assert.equal(resolveBackgroundModel(overridden.models, "summary")?.id, "ds/v4");
-    assert.equal(resolveBackgroundModel(overridden.models, "extract"), undefined);
+    assert.equal(overridden.brief.nativeSummary, "off");
+    assert.equal(overridden.models.summary?.id, "ds/v4");
+    assert.equal(overridden.models.extract, undefined);
   });
 });

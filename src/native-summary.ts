@@ -202,7 +202,7 @@ export interface NativeSummaryInput {
 }
 
 export interface NativeSummaryOutcome {
-  reason: "always" | "empty_ledger" | "stale_ledger";
+  reason: "empty_ledger" | "stale_ledger";
   status: "ok" | "failed" | "unavailable";
   chars?: number;
   rawChars?: number;
@@ -217,7 +217,6 @@ export function nativeSummaryReason(
   staleRounds: number,
 ): NativeSummaryOutcome["reason"] | undefined {
   if (mode === "off") return undefined;
-  if (mode === "always") return "always";
   if (ledger.entries === 0 || ledger.empty) return "empty_ledger";
   if (ledger.uncoveredRounds > staleRounds) return "stale_ledger";
   return undefined;

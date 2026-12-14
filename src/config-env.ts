@@ -63,8 +63,6 @@ export function applyEnvOverrides(config: GraftConfig, env: NodeJS.ProcessEnv = 
   const shutdownMin = envNonNegativeInt(env, "PI_GRAFT_SPLICE_SHUTDOWN_MIN_TOKENS");
   const models: ModelsConfig = { ...config.models };
   for (const [key, prefix] of [
-    ["background", "PI_GRAFT_BG"],
-    ["builder", "PI_GRAFT_BUILDER"],
     ["summary", "PI_GRAFT_SUMMARY"],
     ["extract", "PI_GRAFT_EXTRACT"],
   ] as const) {

@@ -22,33 +22,17 @@ export interface ModelConfig extends ModelPair {
 
 /**
  * Per-role model overrides. Unset = inherit the session model.
- *  - background: default for cold work (builder, worker one-shot, native summary).
- *  - builder:    worker checkpoint builder + worker one-shot extract.
- *  - summary:    native compaction summary (fork brief).
- *  - extract:    in-process extract (/annotate, /splice, compaction); never
- *                inherits `background` so interactive calls stay cache-warm.
  */
 export interface ModelsConfig {
-  background?: ModelConfig;
-  builder?: ModelConfig;
   summary?: ModelConfig;
   extract?: ModelConfig;
 }
 
-export type ModelRole = "builder" | "summary" | "extract";
-const MODEL_KEYS = ["background", "builder", "summary", "extract"] as const;
-
-/** Configured model for a role; undefined = inherit the session model. */
-export function resolveBackgroundModel(models: ModelsConfig | undefined, role: ModelRole): ModelConfig | undefined {
-  if (!models) return undefined;
-  if (role === "extract") return models.extract;
-  return models[role] ?? models.background;
-}
+const MODEL_KEYS = ["summary", "extract"] as const;
 
 /**
  * Cache-warm state extraction (record step). Runs on the live session model
- * + thinking level unless `models.extract` (in-process) or `models.builder` /
- * `models.background` (detached worker) name another model.
+ * + thinking level unless `models.extract` names another model.
  */
 export interface ExtractConfig {
   enabled: boolean;
@@ -61,8 +45,6 @@ export interface ExtractConfig {
   /** Completed rounds since the last record before an automatic record-only run. */
   minNewRounds: number;
   notifyOnExtract: boolean;
-  /** Detached record worker runs the tool-calling checkpoint builder (falls back to one-shot JSON). */
-  workerBuilder: boolean;
 }
 
 /** Per-trigger automatic splice gate. Fires only when every set gate passes (AND). */
@@ -98,8 +80,6 @@ export interface SpliceConfig {
   maxTailTokens: number;
   /** Cap on parentSession ancestry walk (S1..Sn). */
   maxLineageDepth: number;
-  /** Token budget for prior-slice recovery lines (`recover_hints`). */
-  maxRecoveredTokens: number;
   /** Optional path to a `remember` script for static graph impact + verified pitfalls. */
   rememberScript?: string;
   /** Bounded `remember context` budget in ms; failures fall open. */
@@ -114,14 +94,14 @@ export interface SpliceConfig {
   compactMaxUncoveredRounds: number;
 }
 
-export const NATIVE_SUMMARY_MODES = ["off", "fallback", "always"] as const;
+export const NATIVE_SUMMARY_MODES = ["off", "fallback"] as const;
 export type NativeSummaryMode = (typeof NATIVE_SUMMARY_MODES)[number];
 
 /** Fork Turn 1 (brief) composition. */
 export interface BriefConfig {
   /**
    * Pi native compaction summary of the parent branch under `Earlier context:`.
-   * "fallback" = only when the ledger is empty or stale; "always" = every fork.
+   * "fallback" = only when the ledger is empty or stale; "off" = disabled.
    */
   nativeSummary: NativeSummaryMode;
   /** Output cap for that summary (tokens; text clipped at ~4 chars/token). */
@@ -145,7 +125,6 @@ export function defaultConfig(): GraftConfig {
       midSessionThresholdPercent: 45,
       minNewRounds: 2,
       notifyOnExtract: false,
-      workerBuilder: true,
     },
     splice: {
       enabled: true,
@@ -159,7 +138,6 @@ export function defaultConfig(): GraftConfig {
       midSessionTailRounds: 4,
       maxTailTokens: 16_000,
       maxLineageDepth: 16,
-      maxRecoveredTokens: 800,
       rememberScript: undefined,
       rememberTimeoutMs: 8_000,
       fallbackSessionDir: undefined,
@@ -281,7 +259,6 @@ const EXTRACT_SPEC: FieldSpec<ExtractConfig> = {
   midSessionThresholdPercent: percentField("midSessionThresholdPercent"),
   minNewRounds: posIntField("minNewRounds"),
   notifyOnExtract: boolField("notifyOnExtract"),
-  workerBuilder: boolField("workerBuilder"),
 };
 
 const TRIGGER_SPEC: FieldSpec<SpliceTriggerConfig> = {
@@ -318,7 +295,6 @@ const SPLICE_SPEC: FieldSpec<SpliceConfig> = {
   midSessionTailRounds: posIntField("midSessionTailRounds"),
   maxTailTokens: posIntField("maxTailTokens"),
   maxLineageDepth: posIntField("maxLineageDepth"),
-  maxRecoveredTokens: posIntField("maxRecoveredTokens"),
   rememberScript: strField("rememberScript"),
   rememberTimeoutMs: posIntField("rememberTimeoutMs"),
   model: (target, value, label) => {
@@ -335,7 +311,7 @@ const SPLICE_SPEC: FieldSpec<SpliceConfig> = {
 const BRIEF_SPEC: FieldSpec<BriefConfig> = {
   nativeSummary: (target, value, label) => {
     if (!(NATIVE_SUMMARY_MODES as readonly unknown[]).includes(value))
-      throw new Error(`${label} must be "off", "fallback" or "always"`);
+      throw new Error(`${label} must be "off" or "fallback"`);
     target.nativeSummary = value as NativeSummaryMode;
   },
   nativeSummaryMaxTokens: posIntField("nativeSummaryMaxTokens"),

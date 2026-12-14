@@ -1,5 +1,9 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { ModelPair, SpliceConfig } from "./config.ts";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { compileSplicedFork } from "./assemble.ts";
+import type { AutoTrigger, RecordOutcome, RecordReason } from "./commands.ts";
+import type { BriefConfig, ModelPair, SpliceConfig } from "./config.ts";
+import type { NativeSummarizer } from "./native-summary.ts";
+import type { switchToFork } from "./switch.ts";
 
 export function defaultGetPiDefaults(pi: ExtensionAPI): ModelPair | undefined {
   const settings = pi.getSettings();
@@ -46,75 +50,6 @@ export function resolveSpliceModel(
   return undefined;
 }
 
-import type { BriefConfig, ModelConfig, ModelsConfig } from "./config.ts";
-import { resolveBackgroundModel } from "./config.ts";
-import type { WorkerSpliceJob } from "./spawn.ts";
-
-export interface ShutdownPlanInput {
-  config: SpliceConfig;
-  currentTokens: number | null;
-  thinking: string;
-  spliceModel: ResolvedSpliceModel;
-  brief: BriefConfig;
-  models: ModelsConfig | undefined;
-  sessionModel: { provider: string; id: string } | undefined;
-  piDefaults: ModelPair | undefined;
-  sessionThinking: string;
-}
-
-/**
- * Pure shutdown-job construction (gate + model resolution stay with the
- * caller): explicit summary model fails loud in the worker; the inherited
- * session model gets one Pi-default fallback.
- */
-export function buildShutdownSpliceJob(input: ShutdownPlanInput): WorkerSpliceJob {
-  const { config, spliceModel, brief, sessionThinking, piDefaults } = input;
-  const role: ModelConfig | undefined = resolveBackgroundModel(input.models, "summary");
-  const model = input.sessionModel;
-  const summaryTarget = role
-    ? { provider: role.provider, modelId: role.id, thinkingLevel: role.thinkingLevel ?? sessionThinking }
-    : model
-      ? {
-          provider: model.provider,
-          modelId: model.id,
-          thinkingLevel: sessionThinking,
-          ...(piDefaults && (piDefaults.provider !== model.provider || piDefaults.id !== model.id)
-            ? { fallbackModel: { provider: piDefaults.provider, modelId: piDefaults.id } }
-            : {}),
-        }
-      : undefined;
-  return {
-    ...(brief.nativeSummary !== "off" && summaryTarget
-      ? {
-          nativeSummary: {
-            mode: brief.nativeSummary,
-            maxTokens: brief.nativeSummaryMaxTokens,
-            staleRounds: config.compactMaxUncoveredRounds,
-            ...summaryTarget,
-          },
-        }
-      : {}),
-    api: spliceModel.api,
-    provider: spliceModel.provider,
-    model: spliceModel.model,
-    thinking: input.thinking,
-    tailRounds: config.idleTailRounds,
-    currentTokens: input.currentTokens,
-    shrinkageRatio: config.shrinkageRatio,
-    maxTailTokens: config.maxTailTokens,
-    maxLineageDepth: config.maxLineageDepth,
-    maxRecoveredTokens: config.maxRecoveredTokens,
-    rememberScript: config.rememberScript,
-    rememberTimeoutMs: config.rememberTimeoutMs,
-  };
-}
-
-import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { compileSplicedFork } from "./assemble.ts";
-import type { AutoTrigger, RecordOutcome, RecordReason } from "./commands.ts";
-import type { NativeSummarizer } from "./native-summary.ts";
-import type { switchToFork } from "./switch.ts";
-
 export interface SpliceState {
   spliceInFlight: boolean;
   /** Set for the whole `/splice --auto` run, incl. abort + waitForIdle, before spliceInFlight. */
@@ -146,8 +81,6 @@ export interface SpliceEnv {
   waitIdleMs?: number;
   /** Brief composition (native summary). Default: built-in defaults. */
   getBriefConfig?(ctx: ExtensionContext): Promise<BriefConfig>;
-  /** Native summarizer (`models.summary` → `models.background` → session model); undefined = none available. */
+  /** Native summarizer (`models.summary` → session model); undefined = none available. */
   createSummarizer?(ctx: ExtensionContext): NativeSummarizer | undefined;
-  /** Background model overrides (shutdown worker's native summary). Default: none. */
-  getModelsConfig?(ctx: ExtensionContext): Promise<ModelsConfig>;
 }

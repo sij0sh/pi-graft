@@ -118,7 +118,6 @@ export function mergeGraftFields(
       verification: mergeVerification([], delta.verification),
       continuation,
       rolling_state: delta.rolling_state,
-      ...(delta.recover_hints ? { recover_hints: delta.recover_hints } : {}),
     };
   }
 
@@ -221,7 +220,6 @@ export function mergeGraftFields(
       next_step: continuation.next_step,
     },
     rolling_state,
-    ...(delta.recover_hints ? { recover_hints: delta.recover_hints } : {}),
   };
 }
 
@@ -247,7 +245,7 @@ export function reduceGraftEntries(entries: readonly GraftEntry[]): ReducedGraft
       acc = structuredClone(semanticOf(entry));
       continue;
     }
-    acc = mergeGraftFields(acc, semanticOf(entry, true), entry.has_human_turn);
+    acc = mergeGraftFields(acc, semanticOf(entry), entry.has_human_turn);
   }
   return acc ?? emptyReduced();
 }
