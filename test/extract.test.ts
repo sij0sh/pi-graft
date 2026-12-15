@@ -4,7 +4,7 @@ import type { AssistantMessage, ModelsSimpleStreamOptions } from "@earendil-work
 import { extractState, reconcileWireMessages } from "../src/extract.ts";
 import { uncoveredWindow } from "../src/lineage.ts";
 import { buildRefIndex } from "../src/schema.ts";
-import { makeAssistantEntry, makeAssistantReply, makeModel, makeUserEntry } from "./_helpers.ts";
+import { makeAssistantEntry, makeAssistantReply, makeGraftData, makeModel, makeUserEntry } from "./_helpers.ts";
 
 const VALID_DELTA = {
   topics: ["extract"],
@@ -58,6 +58,7 @@ describe("reconcileWireMessages & extractState", () => {
     assert.equal(noHeadroom.status, "no_headroom");
 
     const seenOpts: Array<ModelsSimpleStreamOptions | undefined> = [];
+    const seenRetryPrompts: string[] = [];
     const replies: AssistantMessage[] = [
       makeAssistantReply('{"continuation": {"goal": "cut', { stopReason: "length", usage: { output: 2048 } }),
       makeAssistantReply(JSON.stringify(VALID_DELTA), { usage: { input: 50, output: 100, cacheRead: 950 } }),
@@ -74,9 +75,19 @@ describe("reconcileWireMessages & extractState", () => {
       usage: { tokens: 1_000, contextWindow: 100_000 },
       config: { maxTokens: 2_048 },
       completion: {
-        complete: async (_m, _c, opts) => {
+        complete: async (_m, ctx, opts) => {
           seenOpts.push(opts);
-          return replies.shift()!;
+          const last = ctx.messages.at(-1);
+          if (last?.role === "user" && Array.isArray(last.content)) {
+            const text = last.content
+              .filter((b): b is { type: "text"; text: string } => b.type === "text")
+              .map((b) => b.text)
+              .join("");
+            seenRetryPrompts.push(text);
+          }
+          const next = replies.shift();
+          if (!next) throw new Error("unexpected extra completion call");
+          return next;
         },
       },
       gitRunner: noGit,
@@ -92,6 +103,75 @@ describe("reconcileWireMessages & extractState", () => {
     assert.equal(seenOpts[1]?.maxTokens, 4_096);
     assert.equal(seenOpts[0]?.sessionId, undefined);
     assert.equal(seenOpts[0]?.thinkingBudgets, undefined);
+    assert.match(seenRetryPrompts[1] ?? "", /first checkpoint/);
+    assert.doesNotMatch(seenRetryPrompts[1] ?? "", /only concise NEW delta items/i);
+  });
+
+  it("clamps maxTokens to model.maxTokens and adapts truncation retry wording when previous exists", async () => {
+    const branch = [makeUserEntry("u1", null, "fix it", 10), makeAssistantEntry("a1", "u1", "working", { ts: 20 })];
+    const window = uncoveredWindow(branch);
+    const projection = branch.map((e) => (e as { message: unknown }).message) as never;
+    const seenOpts: Array<ModelsSimpleStreamOptions | undefined> = [];
+    const seenPrompts: string[] = [];
+    const replies: AssistantMessage[] = [
+      makeAssistantReply('{"continuation": {"goal": "cut', { stopReason: "length", usage: { output: 16_384 } }),
+      makeAssistantReply(JSON.stringify(VALID_DELTA), { usage: { input: 50, output: 100, cacheRead: 950 } }),
+    ];
+
+    const res = await extractState({
+      cwd: "/tmp",
+      model: makeModel({ maxTokens: 32_768 }),
+      thinkingLevel: "high",
+      projection,
+      previous: { entryId: "g0", timestamp: "2026-12-14T00:00:00.000Z", data: makeGraftData() },
+      window,
+      usage: { tokens: 1_000, contextWindow: 200_000 },
+      config: { maxTokens: 16_384 },
+      completion: {
+        complete: async (_m, ctx, opts) => {
+          seenOpts.push(opts);
+          const last = ctx.messages.at(-1);
+          if (last?.role === "user" && Array.isArray(last.content)) {
+            seenPrompts.push(
+              last.content
+                .filter((b): b is { type: "text"; text: string } => b.type === "text")
+                .map((b) => b.text)
+                .join(""),
+            );
+          }
+          const next = replies.shift();
+          if (!next) throw new Error("unexpected extra completion call");
+          return next;
+        },
+      },
+      gitRunner: noGit,
+    });
+
+    assert.equal(res.status, "appended");
+    assert.equal(seenOpts[0]?.maxTokens, 16_384);
+    assert.equal(seenOpts[1]?.maxTokens, 24_576);
+    assert.match(seenPrompts[1] ?? "", /PREVIOUS STATE/);
+    assert.doesNotMatch(seenPrompts[1] ?? "", /only concise NEW delta items/i);
+
+    // Smaller model ceiling clamps the initial request cleanly.
+    const smallOpts: Array<ModelsSimpleStreamOptions | undefined> = [];
+    const clamped = await extractState({
+      cwd: "/tmp",
+      model: makeModel({ maxTokens: 8_192 }),
+      thinkingLevel: "off",
+      projection,
+      window,
+      config: { maxTokens: 16_384 },
+      completion: {
+        complete: async (_m, _ctx, opts) => {
+          smallOpts.push(opts);
+          return makeAssistantReply(JSON.stringify(VALID_DELTA));
+        },
+      },
+      gitRunner: noGit,
+    });
+    assert.equal(clamped.status, "appended");
+    assert.equal(smallOpts[0]?.maxTokens, 8_192);
   });
 
   it("retries once when an active pitfall is non-causal", async () => {

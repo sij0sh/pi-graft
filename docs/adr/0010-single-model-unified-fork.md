@@ -29,7 +29,7 @@ After ADR 0009 moved state extraction in-process (`src/extract.ts`), `src/native
 `retcon-bench` on `0.2.44` showed that moving the checkpoint brief to Turn 3 lost opening-turn primacy (early recall fell from `9.00/9` to `6.50/9`, with unchanged facts still missed and early reasoning tokens rising ~4.5x). It also showed that the expanded v2 checkpoint reply can exceed the `6_144` extraction budget, triggering the truncation retry and over-compressing `critical_context` (dropping exact ids).
 
 - **Fork layout:** `renderCheckpoint(forked, "fork")` returns to Turn 1 (`checkpoint.task.goal`, user context, including human + assistant invariants); Turn 3 (`closing_anchor`) is again a concise branch/next-step anchor. `Summary` stays after `Pitfalls`, and Turn 2a/2b reads/replay are unchanged.
-- **Extraction budget:** `DEFAULT_MAX_TOKENS` rises from `6_144` to `10_240` so a single extraction reply covers reasoning plus the v2 checkpoint delta without a truncation retry.
+- **Extraction budget & truncation retry (updated after r17-045):** `DEFAULT_MAX_TOKENS` rises from `6_144` → `10_240` → `16_384` (clamped to `model.maxTokens`, retry ceiling `24_576`) so high/max-thinking extraction replies do not truncate on attempt 0. The truncation retry prompt is now `previous`-aware and no longer instructs `"only concise NEW delta items"` (which caused `r17-045`'s first-checkpoint retry to drop `D1–D3` from the opening context).
 - Single background model, zero-LLM `compact.ts` shim, and `critical_tool_calls` replay remain as decided above.
 
 ## Consequences

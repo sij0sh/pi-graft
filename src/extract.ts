@@ -126,10 +126,15 @@ export function buildExtractionPrompt(
 const CORRECTION_PROMPT =
   "That was not a valid checkpoint. Do NOT call tools. Reply with the single raw JSON object only, exactly matching the shape above.";
 
-const TRUNCATED_CORRECTION_PROMPT =
-  "Your previous reply hit the output limit before the JSON was complete. Do NOT call tools. Reply with ONE raw JSON object holding only concise NEW delta items.";
-/** Ceiling for the truncation retry's output budget. */
-const MAX_RETRY_TOKENS = 16_384;
+function truncatedCorrectionPrompt(hasPrevious: boolean): string {
+  const scope = hasPrevious
+    ? "emit all new/updated items since PREVIOUS STATE concisely without dropping decisions, pitfalls, invariants, or exact ids/thresholds"
+    : "this is the first checkpoint (no PREVIOUS STATE is saved), so emit the complete session checkpoint concisely—do not omit earlier decisions, pitfalls, invariants, or exact ids/thresholds from the opening context";
+  return `Your previous reply hit the output limit before the JSON was complete; the output limit has been raised. Do NOT call tools. Reply with ONE raw JSON object only: ${scope}.`;
+}
+const MAX_RETRY_TOKENS = 24_576;
+const effectiveMaxTokens = (requested: number, model: Pick<Model<Api>, "maxTokens">): number =>
+  model.maxTokens > 0 ? Math.min(requested, model.maxTokens) : requested;
 
 type MessageKey = { role?: unknown; timestamp?: unknown; toolCallId?: unknown };
 
@@ -174,13 +179,12 @@ function assistantText(message: AssistantMessage): string {
     .trim();
 }
 
-function hasToolCall(message: AssistantMessage): boolean {
-  return message.content.some((b) => b.type === "toolCall");
-}
-
-function userMessage(text: string): Message {
-  return { role: "user", content: [{ type: "text", text }], timestamp: Date.now() };
-}
+const hasToolCall = (message: AssistantMessage): boolean => message.content.some((b) => b.type === "toolCall");
+const userMessage = (text: string): Message => ({
+  role: "user",
+  content: [{ type: "text", text }],
+  timestamp: Date.now(),
+});
 
 /** Assistant reply re-sent on retry: text only (a toolCall without its result would be rejected). */
 function retryEcho(reply: AssistantMessage): Message {
@@ -244,9 +248,8 @@ export interface ExtractInput {
   refIndex?: RefIndex;
 }
 
-function reducedOf(previous: StoredGraftEntry | undefined): ReducedGraft | undefined {
-  return previous ? semanticOf(previous.data) : undefined;
-}
+const reducedOf = (previous: StoredGraftEntry | undefined): ReducedGraft | undefined =>
+  previous ? semanticOf(previous.data) : undefined;
 
 /**
  * Output-cap detection: an explicit `length` stop, output that reached the
@@ -289,18 +292,14 @@ export function extractionOverheadTokens(prompt: string, maxTokens: number): num
   return Math.ceil(prompt.length / 4) + maxTokens + 64;
 }
 
-/** Doubled output budget for a truncated reply, or undefined when remaining headroom cannot fit a retry. */
-function retryMaxTokens(input: ExtractInput, prompt: string): number | undefined {
-  const base = input.config.maxTokens;
-  const next = Math.max(base, Math.min(MAX_RETRY_TOKENS, base * 2));
+/** Widened output budget for a truncated reply, or undefined when remaining headroom cannot fit a retry. */
+function retryMaxTokens(input: ExtractInput, model: Pick<Model<Api>, "maxTokens">, prompt: string, currentMax: number) {
+  const next = effectiveMaxTokens(Math.max(currentMax, Math.min(MAX_RETRY_TOKENS, currentMax * 2)), model);
   const u = input.usage;
-  if (u && u.tokens !== null && u.contextWindow > 0) {
-    // Reply echo + nudge ride along: budget the first reply's size too.
-    const room = u.contextWindow - u.tokens - extractionOverheadTokens(prompt, 0) - base - 256;
-    if (room < 512) return undefined;
-    return Math.min(next, room);
-  }
-  return next;
+  if (!u || u.tokens === null || u.contextWindow <= 0) return next;
+  // Reply echo + nudge ride along: budget the first reply's size too.
+  const room = u.contextWindow - u.tokens - extractionOverheadTokens(prompt, 0) - currentMax - 256;
+  return room < 512 ? undefined : Math.min(next, room);
 }
 
 /**
@@ -314,8 +313,9 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
 
   const previous = reducedOf(input.previous);
   const prompt = buildExtractionPrompt(previous, window);
+  const initialMaxTokens = effectiveMaxTokens(input.config.maxTokens, input.model);
   if (input.usage && input.usage.tokens !== null && input.usage.contextWindow > 0) {
-    const need = input.usage.tokens + extractionOverheadTokens(prompt, input.config.maxTokens);
+    const need = input.usage.tokens + extractionOverheadTokens(prompt, initialMaxTokens);
     if (need >= input.usage.contextWindow) return { status: "no_headroom" };
   }
 
@@ -324,7 +324,7 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
   const coldRisk = reconciled.coldRisk || Boolean(input.crossModel);
   const messages: Message[] = [...convertToLlm(wire), userMessage(prompt)];
   const options: ModelsSimpleStreamOptions = {
-    maxTokens: input.config.maxTokens,
+    maxTokens: initialMaxTokens,
     ...(input.sessionId && !input.crossModel ? { sessionId: input.sessionId } : {}),
     // Never continue (or hijack) the main conversation's server-side thread.
     disableContinuation: true,
@@ -401,11 +401,12 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
       const truncated = isTruncatedReply(reply, attemptOptions.maxTokens, input.model);
       if (truncated) {
         anyTruncated = true;
-        const widened = retryMaxTokens(input, prompt);
+        const currentMax = attemptOptions.maxTokens ?? initialMaxTokens;
+        const widened = retryMaxTokens(input, input.model, prompt, currentMax);
         if (widened === undefined) break;
         attemptOptions = { ...options, maxTokens: widened };
       }
-      const nudge = truncated ? TRUNCATED_CORRECTION_PROMPT : CORRECTION_PROMPT;
+      const nudge = truncated ? truncatedCorrectionPrompt(Boolean(previous)) : CORRECTION_PROMPT;
       context = { messages: [...context.messages, retryEcho(reply), userMessage(nudge)] };
     }
   }

@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { CONFIG_DIR_NAME, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { applyEnvOverrides } from "./config-env.ts";
 
-/** Covers reasoning_content + the v2 checkpoint delta (summary/critical_tool_calls pushed replies past 6_144). */
-export const DEFAULT_MAX_TOKENS = 10_240;
+/** Covers reasoning_content + the v2 checkpoint JSON (high/max thinking replies exceeded 10_240). */
+export const DEFAULT_MAX_TOKENS = 16_384;
 
 export interface ModelPair {
   provider: string;
