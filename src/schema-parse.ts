@@ -2,6 +2,7 @@ import { parsePitfalls } from "./pitfalls.ts";
 import { cleanPaths, cleanRefs, cleanStringList, cleanText, mergeRefs } from "./schema-clean.ts";
 import {
   type CriticalContextItem,
+  type CriticalToolCall,
   DECISION_STATUS_SET,
   type DecisionStatus,
   type GraftDeltaFields,
@@ -13,6 +14,7 @@ import {
   type LedgerInvariant,
   type LedgerKeyFile,
   MAX_CRITICAL_CONTEXT,
+  MAX_CRITICAL_TOOL_CALLS,
   MAX_DEAD_ENDS,
   MAX_DECISIONS,
   MAX_INVARIANTS,
@@ -20,7 +22,9 @@ import {
   MAX_MODIFIED_FILES,
   MAX_ROLLING_ITEMS,
   MAX_SHORT_CHARS,
+  MAX_SUMMARY_CHARS,
   MAX_TEXT_CHARS,
+  MAX_TOOL_WHY_CHARS,
   MAX_TOPICS,
   MAX_VERIFICATION,
   MAX_WHY_CHARS,
@@ -239,6 +243,17 @@ export function parseGraftDelta(raw: Record<string, unknown>): GraftDeltaFields 
     },
   );
 
+  const summary = cleanText(raw.summary, MAX_SUMMARY_CHARS);
+  const critical_tool_calls: CriticalToolCall[] = collectList(
+    raw.critical_tool_calls,
+    MAX_CRITICAL_TOOL_CALLS,
+    (item) => cleanText(item.ref, 64),
+    (item) => ({
+      ref: cleanText(item.ref, 64),
+      why: cleanText(item.why, MAX_TOOL_WHY_CHARS),
+    }),
+  );
+
   const rs = raw.rolling_state;
   const c = raw.continuation;
   const rolling_state = {
@@ -262,6 +277,8 @@ export function parseGraftDelta(raw: Record<string, unknown>): GraftDeltaFields 
     critical_context,
     modified_files,
     verification,
+    summary,
+    critical_tool_calls,
     continuation,
     rolling_state,
   };

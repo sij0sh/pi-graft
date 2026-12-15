@@ -12,6 +12,7 @@ import {
   type LedgerInvariant,
   type LedgerKeyFile,
   MAX_CRITICAL_CONTEXT,
+  MAX_CRITICAL_TOOL_CALLS,
   MAX_DEAD_ENDS,
   MAX_DECISIONS,
   MAX_INVARIANTS,
@@ -116,6 +117,8 @@ export function mergeGraftFields(
       critical_context: mergeCritical([], delta.critical_context),
       modified_files: mergeModified([], delta.modified_files),
       verification: mergeVerification([], delta.verification),
+      summary: delta.summary,
+      critical_tool_calls: delta.critical_tool_calls.slice(-MAX_CRITICAL_TOOL_CALLS),
       continuation,
       rolling_state: delta.rolling_state,
     };
@@ -214,6 +217,11 @@ export function mergeGraftFields(
     critical_context: mergeCritical(previous.critical_context, delta.critical_context),
     modified_files: mergeModified(previous.modified_files, delta.modified_files),
     verification: mergeVerification(previous.verification, delta.verification),
+    summary: delta.summary || previous.summary,
+    critical_tool_calls:
+      delta.critical_tool_calls.length > 0
+        ? delta.critical_tool_calls.slice(-MAX_CRITICAL_TOOL_CALLS)
+        : previous.critical_tool_calls,
     continuation: {
       goal: continuation.goal || previous.continuation.goal,
       approach: continuation.approach || previous.continuation.approach,

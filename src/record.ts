@@ -1,14 +1,30 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { cacheRatio, type RecordOutcome, type RecordReason } from "./commands.ts";
-import { type GraftConfig, type ModelConfig } from "./config.ts";
-import { type CompletionInterface, clampUsage, type ExtractResult, extractState } from "./extract.ts";
+import type { GraftConfig, ModelConfig } from "./config.ts";
+import {
+  type CompletionInterface,
+  clampUsage,
+  type ExtractResult,
+  type ExtractUsage,
+  extractState,
+} from "./extract.ts";
 import type { GitRunner } from "./git.ts";
 import { hasUnresolvedToolCalls, uncoveredWindow } from "./lineage.ts";
-import { safe } from "./normalize.ts";
-import { buildRefIndex, ENTRY_CUSTOM_TYPE, findLatestEntry, type StoredGraftEntry } from "./schema.ts";
-import { isContextStale } from "./switch.ts";
+import { isContextStale, safe } from "./normalize.ts";
+import { buildRefIndex, ENTRY_CUSTOM_TYPE, findLatestEntry, type GraftEntry, type StoredGraftEntry } from "./schema.ts";
+
+export type RecordReason = "manual" | "splice" | "compact" | "idle" | "mid_session" | "shutdown";
+
+export type RecordOutcome =
+  | { status: "appended"; entry: GraftEntry; usage?: ExtractUsage; coldRisk?: boolean }
+  | { status: "skipped"; reason: string; error?: string };
+
+export function cacheRatio(usage: ExtractUsage | undefined): string {
+  if (!usage) return "cache n/a";
+  const total = usage.input + usage.cacheRead + usage.cacheWrite;
+  return total > 0 ? `cache ${Math.round((usage.cacheRead / total) * 100)}%` : "cache n/a";
+}
 
 /**
  * Record step (extract → append).
@@ -152,7 +168,7 @@ export function createRecordRunner(env: RecordEnv) {
     if (budget) signals.push(budget);
 
     const sessionThinking = ctx.thinkingLevel ?? safe(() => pi.getThinkingLevel());
-    const role = config.models.extract;
+    const role = config.extract.model;
     const target = role ? findConfiguredModel(ctx, role) : ctx.model;
     const crossModel = Boolean(role && target && differsFromSession(ctx, target));
 

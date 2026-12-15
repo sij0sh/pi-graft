@@ -15,11 +15,11 @@ describe("config precedence, validation & model roles", () => {
       mkdirSync(join(projDir, ".pi"), { recursive: true });
       writeFileSync(
         join(agentDir, "pi-graft.json"),
-        JSON.stringify({ extract: { maxTokens: 4096 }, models: { extract: { provider: "g", id: "ex" } } }),
+        JSON.stringify({ extract: { maxTokens: 4096, model: { provider: "g", id: "ex" } } }),
       );
       writeFileSync(
         join(projDir, ".pi", "pi-graft.json"),
-        JSON.stringify({ extract: { maxTokens: 8192 }, models: { extract: null } }),
+        JSON.stringify({ extract: { maxTokens: 8192, model: null } }),
       );
 
       const prevAgent = process.env.PI_CODING_AGENT_DIR;
@@ -27,11 +27,11 @@ describe("config precedence, validation & model roles", () => {
       try {
         const untrusted = await loadConfig({ cwd: projDir, isProjectTrusted: () => false });
         assert.equal(untrusted.extract.maxTokens, 4096);
-        assert.equal(untrusted.models.extract?.id, "ex");
+        assert.equal(untrusted.extract.model?.id, "ex");
 
         const trusted = await loadConfig({ cwd: projDir, isProjectTrusted: () => true });
         assert.equal(trusted.extract.maxTokens, 8192);
-        assert.equal(trusted.models.extract, undefined); // null resets global layer
+        assert.equal(trusted.extract.model, undefined); // null resets global layer
       } finally {
         if (prevAgent === undefined) delete process.env.PI_CODING_AGENT_DIR;
         else process.env.PI_CODING_AGENT_DIR = prevAgent;
@@ -39,13 +39,14 @@ describe("config precedence, validation & model roles", () => {
     });
   });
 
-  it("rejects unknown keys, invalid bounds, and half-set env model pairs", async () => {
+  it("rejects unknown keys (incl. removed brief/models), invalid bounds, and half-set env model pairs", async () => {
     const badFiles: Array<[Record<string, unknown>, RegExp]> = [
       [{ ledger: { enabled: true } }, /unknown setting/],
+      [{ brief: { nativeSummary: "off" } }, /unknown setting/],
+      [{ models: { extract: { provider: "g", id: "ex" } } }, /unknown setting/],
       [{ splice: { idleThresholdPercent: 25 } }, /unknown setting/],
       [{ splice: { shrinkageRatio: 1.2 } }, /\(0, 1\)/],
-      [{ brief: { nativeSummary: "always" } }, /"off" or "fallback"/],
-      [{ models: { extract: { provider: "only-provider" } } }, /both provider and id/],
+      [{ extract: { model: { provider: "only-provider" } } }, /both provider and id/],
     ];
     await withTempDir(async (dir) => {
       const agentDir = join(dir, "agent");
@@ -63,23 +64,22 @@ describe("config precedence, validation & model roles", () => {
       }
     });
 
-    assert.throws(() => applyEnvOverrides(defaultConfig(), { PI_GRAFT_SUMMARY_PROVIDER: "p" }), /must be set together/);
+    assert.throws(() => applyEnvOverrides(defaultConfig(), { PI_GRAFT_EXTRACT_PROVIDER: "p" }), /must be set together/);
     assert.throws(() => applyEnvOverrides(defaultConfig(), { PI_GRAFT_SPLICE_IDLE_MIN_TOKENS: "-5" }), /non-negative/);
 
     const overridden = applyEnvOverrides(defaultConfig(), {
       PI_GRAFT_EXTRACT_ENABLED: "0",
+      PI_GRAFT_EXTRACT_PROVIDER: "cc",
+      PI_GRAFT_EXTRACT_MODEL: "ds/v4",
+      PI_GRAFT_EXTRACT_THINKING: "low",
       PI_GRAFT_SPLICE_ON_IDLE: "false",
       PI_GRAFT_SPLICE_IDLE_MIN_TOKENS: "25000",
-      PI_GRAFT_SUMMARY_PROVIDER: "cc",
-      PI_GRAFT_SUMMARY_MODEL: "ds/v4",
-      PI_GRAFT_SUMMARY_THINKING: "low",
-      PI_GRAFT_NATIVE_SUMMARY: "off",
     });
     assert.equal(overridden.extract.enabled, false);
+    assert.equal(overridden.extract.model?.provider, "cc");
+    assert.equal(overridden.extract.model?.id, "ds/v4");
+    assert.equal(overridden.extract.model?.thinkingLevel, "low");
     assert.equal(overridden.splice.onIdle.enabled, false);
     assert.equal(overridden.splice.onIdle.minimumTokens, 25_000);
-    assert.equal(overridden.brief.nativeSummary, "off");
-    assert.equal(overridden.models.summary?.id, "ds/v4");
-    assert.equal(overridden.models.extract, undefined);
   });
 });

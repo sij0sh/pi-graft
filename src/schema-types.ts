@@ -64,6 +64,12 @@ export interface VerificationItem {
   refs: string[];
 }
 
+export interface CriticalToolCall {
+  /** Tool call id on model output; canonicalized to its toolResult/bashExecution entryId by applyRefRules. */
+  ref: string;
+  why: string;
+}
+
 export interface Continuation {
   goal: string;
   approach: string;
@@ -96,6 +102,8 @@ export interface ReducedGraft {
   critical_context: CriticalContextItem[];
   modified_files: ModifiedFile[];
   verification: VerificationItem[];
+  summary: string;
+  critical_tool_calls: CriticalToolCall[];
   continuation: Continuation;
   rolling_state: RollingState;
 }
@@ -127,6 +135,9 @@ export const MAX_REFS_PER_ITEM = 8;
 export const MAX_TEXT_CHARS = 500;
 export const MAX_WHY_CHARS = 300;
 export const MAX_SHORT_CHARS = 120;
+export const MAX_SUMMARY_CHARS = 1_500;
+export const MAX_CRITICAL_TOOL_CALLS = 8;
+export const MAX_TOOL_WHY_CHARS = 160;
 
 export const DECISION_STATUS_SET = new Set<string>(DECISION_STATUSES);
 export const KEY_FILE_ROLE_SET = new Set<string>(KEY_FILE_ROLES);
@@ -158,6 +169,8 @@ export function emptyReduced(): ReducedGraft {
     critical_context: [],
     modified_files: [],
     verification: [],
+    summary: "",
+    critical_tool_calls: [],
     continuation: emptyContinuation(),
     rolling_state: { completed: [], in_progress: [], open_issues: [] },
   };
@@ -246,6 +259,13 @@ export function isGraftEntry(value: unknown): value is GraftEntry {
     if (item.result !== undefined && typeof item.result !== "string") return false;
     if (!isStringArray(item.refs)) return false;
   }
+  if (value.summary !== undefined && typeof value.summary !== "string") return false;
+  if (value.critical_tool_calls !== undefined) {
+    if (!Array.isArray(value.critical_tool_calls)) return false;
+    for (const item of value.critical_tool_calls) {
+      if (!isRecord(item) || typeof item.ref !== "string" || !item.ref || typeof item.why !== "string") return false;
+    }
+  }
   const c = value.continuation;
   if (!isRecord(c) || typeof c.goal !== "string" || typeof c.approach !== "string" || typeof c.next_step !== "string")
     return false;
@@ -282,7 +302,9 @@ export function isEmptyReduced(reduced: ReducedGraft): boolean {
     reduced.dead_ends.length === 0 &&
     reduced.critical_context.length === 0 &&
     reduced.modified_files.length === 0 &&
-    reduced.verification.length === 0
+    reduced.verification.length === 0 &&
+    !reduced.summary.trim() &&
+    reduced.critical_tool_calls.length === 0
   );
 }
 
@@ -305,6 +327,8 @@ export function semanticOf(entry: GraftEntry): ReducedGraft {
     critical_context: entry.critical_context,
     modified_files: entry.modified_files,
     verification: entry.verification,
+    summary: entry.summary ?? "",
+    critical_tool_calls: entry.critical_tool_calls ?? [],
     continuation: entry.continuation,
     rolling_state: entry.rolling_state,
   };

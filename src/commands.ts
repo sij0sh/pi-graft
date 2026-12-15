@@ -1,19 +1,13 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { ExtractUsage } from "./extract.ts";
 import { uncoveredWindow } from "./lineage.ts";
-import { findLatestEntry, type GraftEntry, type StoredGraftEntry } from "./schema.ts";
-import { isContextStale } from "./switch.ts";
+import { isContextStale } from "./normalize.ts";
+import { cacheRatio, type RecordOutcome, type RecordReason } from "./record.ts";
+import { findLatestEntry, type StoredGraftEntry } from "./schema.ts";
 
 /**
  * Slash commands: `/splice` (+ `/fork-compact`), `/annotate`, `/graft`.
  * Thin adapters over the pipeline closures that `index.ts` owns; no state lives here.
  */
-
-export type RecordReason = "manual" | "splice" | "compact" | "idle" | "mid_session" | "shutdown";
-
-export type RecordOutcome =
-  | { status: "appended"; entry: GraftEntry; usage?: ExtractUsage; coldRisk?: boolean }
-  | { status: "skipped"; reason: string; error?: string };
 
 export type AutoTrigger = "idle" | "mid_session";
 
@@ -21,12 +15,6 @@ export const AUTO_DISPATCH_ARG = "--auto";
 const DRY_ARG = "--dry";
 /** A queued `/splice --auto` older than this never fires. */
 export const AUTO_PENDING_TTL_MS = 60_000;
-
-export function cacheRatio(usage: ExtractUsage | undefined): string {
-  if (!usage) return "cache n/a";
-  const total = usage.input + usage.cacheRead + usage.cacheWrite;
-  return total > 0 ? `cache ${Math.round((usage.cacheRead / total) * 100)}%` : "cache n/a";
-}
 
 export interface CommandHost {
   runRecord(ctx: ExtensionContext, reason: RecordReason, opts?: { force?: boolean }): Promise<RecordOutcome>;

@@ -47,6 +47,19 @@ export function safe<T>(fn: () => T): T | undefined {
   }
 }
 
+/** Pi invalidates a captured context after session replacement or reload. */
+export function isContextStale(ctx: { isIdle(): unknown }): boolean {
+  try {
+    ctx.isIdle();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("is stale after session replacement")) {
+      return true;
+    }
+    throw error;
+  }
+  return false;
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

@@ -66,4 +66,14 @@ describe("remember-plugin & remember context bridge", () => {
     );
     assert.deepEqual(ctx, { files: ["src/a.ts", "src/b.ts"], verifiedPitfalls: ["verified pitfall"] });
   });
+
+  it("handles v2 entries with summary and critical_tool_calls in reducePluginEntries", () => {
+    const entry = makeGraftData({ summary: "rolling note", critical_tool_calls: [{ ref: "e1", why: "trace" }] });
+    const out = reducePluginEntries(
+      [{ session: "s1", custom_type: ENTRY_CUSTOM_TYPE, payload: entry, timestamp: "2026-12-14T01:00:00Z" }],
+      {},
+      "/repo",
+    );
+    assert.equal(out.tables.graft_deltas.rows.length, 1);
+  });
 });

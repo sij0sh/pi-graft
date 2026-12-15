@@ -10,7 +10,7 @@ export { finalizeCheckpoint, mergeGraftFields, reduceGraftEntries, selectForFork
 export { looksTruncatedJson, parseGraftDeltaOutput } from "./schema-parse.ts";
 export type { RefIndex, RefRuleReport } from "./schema-refs.ts";
 export { applyRefRules, buildRefIndex } from "./schema-refs.ts";
-export type { GraftDeltaFields, GraftEntry, ReducedGraft, StoredGraftEntry } from "./schema-types.ts";
+export type { CriticalToolCall, GraftDeltaFields, GraftEntry, ReducedGraft, StoredGraftEntry } from "./schema-types.ts";
 export {
   ENTRY_CUSTOM_TYPE,
   ENTRY_SCHEMA_VERSION,

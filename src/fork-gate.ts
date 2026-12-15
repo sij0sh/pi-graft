@@ -41,10 +41,8 @@ export function seedFork(
 }
 
 export interface ForkGate {
-  /** Ledger carries no usable state: only a native summary can justify the fork. */
+  /** Ledger carries no usable state: fail closed instead of compiling an empty fork. */
   emptyLedger: boolean;
-  /** A summarizer is available to run (pre-compile fail-closed check). */
-  hasSummarizer: boolean;
   currentTokens: number | null;
   shrinkageRatio: number;
   /** Apply the aligned-shrinkage gate (automatic triggers only; manual always forks). */
@@ -56,20 +54,16 @@ export type ForkGateOutcome =
   | { skip: "empty_ledger" | "no_shrinkage"; result?: SpliceBuildResult };
 
 /**
- * Shared post-compile gating for splice: fail closed on an empty ledger without an ok native
- * summary, and on insufficient shrinkage. Skipped forks are removed here.
+ * Shared post-compile gating for splice: fail closed on an empty ledger,
+ * and on insufficient shrinkage. Skipped forks are removed here.
  */
 export async function compileAndGateFork(
   input: SpliceBuildInput,
   gate: ForkGate,
   compile: typeof compileSplicedFork,
 ): Promise<ForkGateOutcome> {
-  if (gate.emptyLedger && !gate.hasSummarizer) return { skip: "empty_ledger" };
+  if (gate.emptyLedger) return { skip: "empty_ledger" };
   const result = await compile(input);
-  if (gate.emptyLedger && result.nativeSummary?.status !== "ok") {
-    rmSync(result.fork, { force: true });
-    return { skip: "empty_ledger", result };
-  }
   if (
     gate.applyShrinkage &&
     !passesAlignedShrinkage(gate.currentTokens, result.parentApproxTokens, result.approxTokens, gate.shrinkageRatio)

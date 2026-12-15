@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { extractTailMessages, loadLineageEntries } from "../src/lineage.ts";
+import { activeCompactionSpan, extractTailMessages, loadLineageEntries } from "../src/lineage.ts";
 import { activeBranch, parsePiSession } from "../src/pi-session.ts";
 import { SEED_PRODUCER } from "../src/schema.ts";
 import {
@@ -66,5 +66,14 @@ describe("pi-session & lineage walking", () => {
       );
       assert.equal(loaded.uncoveredRounds, 1);
     });
+  });
+
+  it("computes activeCompactionSpan from the latest compaction entry", () => {
+    const branch = [
+      makeUserEntry("u1", null, "old"),
+      { type: "compaction", id: "c1", parentId: "u1", firstKeptEntryId: "u2", summary: "Prev summary" },
+      makeUserEntry("u2", "c1", "kept"),
+    ] as never;
+    assert.deepEqual(activeCompactionSpan(branch), { start: 2, previousSummary: "Prev summary" });
   });
 });

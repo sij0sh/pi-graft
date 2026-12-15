@@ -21,18 +21,8 @@ export interface ModelConfig extends ModelPair {
 }
 
 /**
- * Per-role model overrides. Unset = inherit the session model.
- */
-export interface ModelsConfig {
-  summary?: ModelConfig;
-  extract?: ModelConfig;
-}
-
-const MODEL_KEYS = ["summary", "extract"] as const;
-
-/**
  * Cache-warm state extraction (record step). Runs on the live session model
- * + thinking level unless `models.extract` names another model.
+ * + thinking level unless `extract.model` names another model.
  */
 export interface ExtractConfig {
   enabled: boolean;
@@ -45,6 +35,8 @@ export interface ExtractConfig {
   /** Completed rounds since the last record before an automatic record-only run. */
   minNewRounds: number;
   notifyOnExtract: boolean;
+  /** Optional background extraction model override (unset = inherit live session model for warm cache). */
+  model?: ModelConfig;
 }
 
 /** Per-trigger automatic splice gate. Fires only when every set gate passes (AND). */
@@ -88,32 +80,13 @@ export interface SpliceConfig {
   model?: ModelPair;
   /** Fallback session dir when the manager exposes no session file (tests). */
   fallbackSessionDir?: string;
-  /** `session_before_compact` takeover: "ledger" = ledger summary (fresh cache-warm extract when stale); "native" = Pi default. */
-  compactTakeover: "ledger" | "native";
-  /** Uncovered completed rounds past the last ledger entry before threshold/manual takeover defers to native. */
+  /** Uncovered completed rounds past the last ledger entry before threshold/manual compaction defers to native. */
   compactMaxUncoveredRounds: number;
-}
-
-export const NATIVE_SUMMARY_MODES = ["off", "fallback"] as const;
-export type NativeSummaryMode = (typeof NATIVE_SUMMARY_MODES)[number];
-
-/** Fork Turn 1 (brief) composition. */
-export interface BriefConfig {
-  /**
-   * Pi native compaction summary of the parent branch under `Earlier context:`.
-   * "fallback" = only when the ledger is empty or stale; "off" = disabled.
-   */
-  nativeSummary: NativeSummaryMode;
-  /** Output cap for that summary (tokens; text clipped at ~4 chars/token). */
-  nativeSummaryMaxTokens: number;
 }
 
 export interface GraftConfig {
   extract: ExtractConfig;
   splice: SpliceConfig;
-  brief: BriefConfig;
-  /** Background-call model overrides (empty = everything on the session model). */
-  models: ModelsConfig;
 }
 
 export function defaultConfig(): GraftConfig {
@@ -141,11 +114,8 @@ export function defaultConfig(): GraftConfig {
       rememberScript: undefined,
       rememberTimeoutMs: 8_000,
       fallbackSessionDir: undefined,
-      compactTakeover: "ledger",
       compactMaxUncoveredRounds: 8,
     },
-    brief: { nativeSummary: "fallback", nativeSummaryMaxTokens: 2_000 },
-    models: {},
   };
 }
 
@@ -240,18 +210,6 @@ function parseModelConfig(value: unknown, label: string): ModelConfig | undefine
   return { ...pair, thinkingLevel: parseThinkingLevel(rec.thinkingLevel, `${label}.thinkingLevel`) };
 }
 
-function mergeModelsConfig(base: ModelsConfig, raw: Record<string, unknown>, sourceLabel: string): ModelsConfig {
-  const next: ModelsConfig = { ...base };
-  for (const key of Object.keys(raw)) {
-    if (!(MODEL_KEYS as readonly string[]).includes(key)) throw new Error(`${sourceLabel}: unknown setting "${key}"`);
-    const parsed = parseModelConfig(raw[key], `${sourceLabel}.${key}`);
-    const k = key as (typeof MODEL_KEYS)[number];
-    if (parsed) next[k] = parsed;
-    else delete next[k];
-  }
-  return next;
-}
-
 const EXTRACT_SPEC: FieldSpec<ExtractConfig> = {
   enabled: boolField("enabled"),
   maxTokens: posIntField("maxTokens"),
@@ -259,6 +217,9 @@ const EXTRACT_SPEC: FieldSpec<ExtractConfig> = {
   midSessionThresholdPercent: percentField("midSessionThresholdPercent"),
   minNewRounds: posIntField("minNewRounds"),
   notifyOnExtract: boolField("notifyOnExtract"),
+  model: (target, value, label) => {
+    target.model = parseModelConfig(value, label);
+  },
 };
 
 const TRIGGER_SPEC: FieldSpec<SpliceTriggerConfig> = {
@@ -301,20 +262,7 @@ const SPLICE_SPEC: FieldSpec<SpliceConfig> = {
     target.model = parseModelPair(value, label);
   },
   fallbackSessionDir: strField("fallbackSessionDir"),
-  compactTakeover: (target, value, label) => {
-    if (value !== "ledger" && value !== "native") throw new Error(`${label} must be "ledger" or "native"`);
-    target.compactTakeover = value;
-  },
   compactMaxUncoveredRounds: posIntField("compactMaxUncoveredRounds"),
-};
-
-const BRIEF_SPEC: FieldSpec<BriefConfig> = {
-  nativeSummary: (target, value, label) => {
-    if (!(NATIVE_SUMMARY_MODES as readonly unknown[]).includes(value))
-      throw new Error(`${label} must be "off" or "fallback"`);
-    target.nativeSummary = value as NativeSummaryMode;
-  },
-  nativeSummaryMaxTokens: posIntField("nativeSummaryMaxTokens"),
 };
 
 // ---------------------------------------------------------------- loading
@@ -338,7 +286,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-const TOP_LEVEL_KEYS = new Set(["extract", "splice", "brief", "models"]);
+const TOP_LEVEL_KEYS = new Set(["extract", "splice"]);
 
 function applyConfigRaw(
   config: GraftConfig,
@@ -360,15 +308,11 @@ function applyConfigRaw(
   if (extract) next.extract = applyFields({ ...config.extract }, extract, `${sourcePath}.extract`, EXTRACT_SPEC);
   const splice = section("splice");
   if (splice) next.splice = applyFields({ ...config.splice }, splice, `${sourcePath}.splice`, SPLICE_SPEC);
-  const brief = section("brief");
-  if (brief) next.brief = applyFields({ ...config.brief }, brief, `${sourcePath}.brief`, BRIEF_SPEC);
-  const models = section("models");
-  if (models) next.models = mergeModelsConfig(config.models, models, `${sourcePath}.models`);
   return next;
 }
 
 /**
- * Loads `~/.pi/agent/pi-graft.json` (`{ extract, splice, brief, models }`),
+ * Loads `~/.pi/agent/pi-graft.json` (`{ extract, splice }`),
  * then `.pi/pi-graft.json` when the project is trusted, then env overrides.
  * Fail-open on missing file; throws on invalid values or unknown settings.
  */

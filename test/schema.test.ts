@@ -170,7 +170,7 @@ describe("merge, human-authority lock, seed reset & fork selection", () => {
     );
   });
 
-  it("renders fork and compact modes with retired decisions and without superseded pitfalls", () => {
+  it("renders fork and compact modes with summary after pitfalls, retired decisions, and human invariant split", () => {
     const { semantic } = finalizeCheckpoint(
       undefined,
       makeDelta({
@@ -183,21 +183,70 @@ describe("merge, human-authority lock, seed reset & fork selection", () => {
           { id: "P1", statement: "Retired pitfall -> old bug", status: "superseded", paths: [] },
           { id: "P2", statement: "Active pitfall -> breaks build", status: "active", paths: [] },
         ],
+        invariants: [
+          { statement: "Never skip tests", paths: [], authority: "human" },
+          { statement: "Prefer small diffs", paths: [], authority: "assistant" },
+        ],
         verification: [{ text: "tests", status: "unverified", command: "npm test", result: "pass", refs: [] }],
+        summary: "Prior narrative summary.",
       }),
       { hasHumanTurn: true },
     );
 
-    const fork = renderCheckpoint(semantic, "fork", { earlierContext: "Prior summary." });
+    const fork = renderCheckpoint(semantic, "fork");
     assert.match(fork, /Ship v2/);
-    assert.match(fork, /Earlier context:\nPrior summary\./);
+    assert.match(fork, /Summary:\nPrior narrative summary\./);
+    assert.ok(fork.indexOf("Pitfalls:") < fork.indexOf("Summary:"), "Summary must follow Pitfalls in fork mode");
     assert.match(fork, /D2: V2 only \(why: less code\)/);
     assert.match(fork, /D1 \(superseded by D2\): Old plan/);
     assert.doesNotMatch(fork, /Retired pitfall/);
     assert.match(fork, /Active pitfall/);
+    assert.doesNotMatch(fork, /Never skip tests/); // human invariants move to Turn 1 user context
+    assert.match(fork, /Prefer small diffs \(assistant-derived\)/);
 
     const compact = renderCheckpoint(semantic, "compact", { uncoveredRounds: 2 });
     assert.match(compact, /^# Session state \(pi-graft ledger\)/);
+    assert.match(compact, /Never skip tests/);
+    assert.match(compact, /## Summary\nPrior narrative summary\./);
     assert.match(compact, /last 2 round\(s\)/);
+  });
+
+  it("supports summary carry-forward, critical_tool_calls ref canonicalization, and legacy v2 entries", () => {
+    const index = buildRefIndex([
+      { id: "e_tool", type: "message", message: { role: "toolResult", toolCallId: "tc-1" } },
+      { id: "e_user", type: "message", message: { role: "user" } },
+    ]);
+    const parsed = parseGraftDeltaOutput(
+      JSON.stringify(
+        makeDelta({
+          summary: "x".repeat(1_800),
+          critical_tool_calls: [
+            { ref: "tc-1", why: "failing test output" },
+            { ref: "e_user", why: "not a tool result" },
+            { ref: "missing-id", why: "hallucinated" },
+          ],
+        }),
+      ),
+    );
+    const first = finalizeCheckpoint(undefined, parsed, { hasHumanTurn: true, refIndex: index });
+    assert.equal(first.semantic.summary.length, 1_500);
+    assert.deepEqual(first.semantic.critical_tool_calls, [{ ref: "e_tool", why: "failing test output" }]);
+    assert.equal(first.report.rejected, 2);
+
+    // Carry-forward when delta omits summary / critical_tool_calls
+    const second = finalizeCheckpoint(first.semantic, makeDelta({ summary: "", critical_tool_calls: [] }), {
+      hasHumanTurn: true,
+    });
+    assert.equal(second.semantic.summary.length, 1_500);
+    assert.deepEqual(second.semantic.critical_tool_calls, [{ ref: "e_tool", why: "failing test output" }]);
+
+    // Legacy v2 entry lacking summary & critical_tool_calls still validates and reduces cleanly
+    const legacy: Record<string, unknown> = { ...makeGraftData() };
+    delete legacy.summary;
+    delete legacy.critical_tool_calls;
+    assert.equal(isGraftEntry(legacy), true);
+    const reduced = reduceGraftEntries([legacy as never]);
+    assert.equal(reduced.summary, "");
+    assert.deepEqual(reduced.critical_tool_calls, []);
   });
 });

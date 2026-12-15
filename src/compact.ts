@@ -4,72 +4,46 @@ import type {
   SessionBeforeCompactResult,
 } from "@earendil-works/pi-coding-agent";
 import type { SpliceConfig } from "./config.ts";
-import { type LineageEntries, loadLineageEntries } from "./lineage.ts";
-import { renderLedgerSummary } from "./render.ts";
+import { loadLineageEntries } from "./lineage.ts";
+import { renderCheckpoint } from "./render.ts";
 import { isEmptyReduced, reduceGraftEntries } from "./schema.ts";
 
 /**
- * `session_before_compact` takeover: replaces Pi's LLM summarizer with a
- * deterministic summary rendered from the ledger checkpoint (same renderer
- * as the fork brief, `renderCheckpoint(…, "compact")`). When the
- * ledger is behind (and this is not an overflow), one cache-warm extraction
- * refreshes it first; overflow never makes an LLM call.
- * Pi keeps its own cut point (`firstKeptEntryId`), so the recent verbatim
- * span survives exactly as with native compaction. Returns `undefined` to
- * defer to native compaction when the ledger has nothing useful.
+ * `session_before_compact` zero-LLM overflow shim: returns a deterministic
+ * summary rendered from the latest saved background checkpoint (`renderCheckpoint`).
+ * Makes zero LLM calls; returns `undefined` when the ledger is empty or stale
+ * (non-overflow) so Pi's native compactor handles cold-start edge cases.
  */
 
 export const COMPACTION_PRODUCER = "pi-graft";
 
-export interface LedgerCompactionDetails {
-  producer: typeof COMPACTION_PRODUCER;
-  coverage_end_id: string | null;
-  uncovered_rounds: number;
-  reason: SessionBeforeCompactEvent["reason"];
-}
-
-export { isEmptyReduced };
-
 export function buildLedgerCompaction(
   event: Pick<SessionBeforeCompactEvent, "preparation" | "branchEntries" | "customInstructions" | "reason">,
   sessionFile: string | undefined,
-  config: Pick<SpliceConfig, "compactTakeover" | "compactMaxUncoveredRounds" | "maxLineageDepth">,
-  /** Lineage already loaded for `event.branchEntries` (skips a second S1..Sn parse). */
-  preloaded?: LineageEntries,
+  config: Pick<SpliceConfig, "maxLineageDepth" | "compactMaxUncoveredRounds">,
 ): SessionBeforeCompactResult | undefined {
-  if (config.compactTakeover !== "ledger") return undefined;
-  const loaded =
-    preloaded ??
-    loadLineageEntries(sessionFile, event.branchEntries, {
-      maxLineageDepth: config.maxLineageDepth,
-    });
+  const loaded = loadLineageEntries(sessionFile, event.branchEntries, {
+    maxLineageDepth: config.maxLineageDepth,
+  });
   if (loaded.entries.length === 0) return undefined;
   const reduced = reduceGraftEntries(loaded.entries.map((e) => e.data));
   if (isEmptyReduced(reduced)) return undefined;
+  if (loaded.uncoveredRounds > config.compactMaxUncoveredRounds && event.reason !== "overflow") return undefined;
 
-  // Stale ledger: native summarizer sees more than we do. Overflow recovery
-  // still takes the ledger path (no LLM call that could itself overflow).
-  const stale = loaded.uncoveredRounds > config.compactMaxUncoveredRounds;
-  if (stale && event.reason !== "overflow") return undefined;
-
-  const { preparation } = event;
-  const summary = renderLedgerSummary(reduced, {
-    focus: event.customInstructions,
-    fileOps: preparation.fileOps,
-    uncoveredRounds: loaded.uncoveredRounds,
-  });
-  const details: LedgerCompactionDetails = {
-    producer: COMPACTION_PRODUCER,
-    coverage_end_id: loaded.lastCoverageEndId,
-    uncovered_rounds: loaded.uncoveredRounds,
-    reason: event.reason,
-  };
   return {
     compaction: {
-      summary,
-      firstKeptEntryId: preparation.firstKeptEntryId,
-      tokensBefore: preparation.tokensBefore,
-      details,
+      summary: renderCheckpoint(reduced, "compact", {
+        focus: event.customInstructions,
+        uncoveredRounds: loaded.uncoveredRounds,
+      }),
+      firstKeptEntryId: event.preparation.firstKeptEntryId,
+      tokensBefore: event.preparation.tokensBefore,
+      details: {
+        producer: COMPACTION_PRODUCER,
+        coverage_end_id: loaded.lastCoverageEndId,
+        uncovered_rounds: loaded.uncoveredRounds,
+        reason: event.reason,
+      },
     },
   };
 }
@@ -79,30 +53,15 @@ export async function handleBeforeCompact(
   event: SessionBeforeCompactEvent,
   ctx: ExtensionContext,
   loadConfig: () => Promise<SpliceConfig>,
-  /** Cache-warm ledger refresh (record step); resolves once any entry is appended. */
-  refresh?: (signal: AbortSignal | undefined) => Promise<unknown>,
 ): Promise<SessionBeforeCompactResult | undefined> {
   try {
     if (event.signal?.aborted) return undefined;
     const config = await loadConfig();
-    if (!config.enabled || config.compactTakeover !== "ledger" || event.signal?.aborted) return undefined;
-    const sessionFile = ctx.sessionManager.getSessionFile?.();
-    let current = event;
-    let preloaded: LineageEntries | undefined;
-    if (refresh && event.reason !== "overflow") {
-      const before = loadLineageEntries(sessionFile, event.branchEntries, { maxLineageDepth: config.maxLineageDepth });
-      if (before.uncoveredRounds > 0) {
-        await refresh(event.signal);
-        if (event.signal?.aborted) return undefined;
-        current = { ...event, branchEntries: ctx.sessionManager.getBranch() };
-      } else {
-        preloaded = before;
-      }
-    }
-    const result = buildLedgerCompaction(current, sessionFile, config, preloaded);
+    if (!config.enabled || event.signal?.aborted) return undefined;
+    const result = buildLedgerCompaction(event, ctx.sessionManager.getSessionFile?.(), config);
     if (result && !event.signal?.aborted) {
       try {
-        ctx.ui.notify(`pi-graft: ledger compaction (${event.reason})`, "info");
+        ctx.ui.notify(`pi-graft: checkpoint compaction (${event.reason})`, "info");
       } catch {
         // notify is best-effort
       }

@@ -66,7 +66,7 @@ describe("guards & fork-gate", () => {
       writeFileSync(fork, "{}\n");
       const out = await compileAndGateFork(
         {} as never,
-        { emptyLedger: false, hasSummarizer: false, currentTokens: 50_000, shrinkageRatio: 0.85, applyShrinkage: true },
+        { emptyLedger: false, currentTokens: 50_000, shrinkageRatio: 0.85, applyShrinkage: true },
         async () => ({
           fork,
           parentApproxTokens: 40_000,
@@ -121,7 +121,6 @@ describe("extension lifecycle, auto-splice & mid-session safety", () => {
       });
       const ext = createGraftExtension({
         now: () => clock,
-        createSummarizer: null,
         loadConfig: async () => ({ ...defaultConfig(), extract: { ...defaultConfig().extract, enabled: false } }),
         compile: async () => {
           writeFileSync(forkPath, "{}\n");
@@ -193,7 +192,6 @@ describe("extension lifecycle, auto-splice & mid-session safety", () => {
       host.setUsage({ tokens: 80_000, contextWindow: 100_000, percent: 80 });
 
       const ext = createGraftExtension({
-        createSummarizer: null,
         autoWaitIdleMs: 25,
         logSplice: (e) => logs.push(e),
         loadConfig: async () => ({ ...defaultConfig(), extract: { ...defaultConfig().extract, enabled: false } }),
@@ -245,7 +243,6 @@ describe("extension lifecycle, auto-splice & mid-session safety", () => {
         ],
       });
       const ext = createGraftExtension({
-        createSummarizer: null,
         logSplice: (e) => logs.push(e),
         loadConfig: async () => ({ ...defaultConfig(), extract: { ...defaultConfig().extract, enabled: false } }),
         compile: async () => {

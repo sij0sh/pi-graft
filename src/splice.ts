@@ -2,10 +2,10 @@ import { appendFileSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { compileAndGateFork } from "./assemble.ts";
-import type { AutoTrigger, RecordOutcome, RecordReason } from "./commands.ts";
-import type { BriefConfig, SpliceConfig } from "./config.ts";
+import type { AutoTrigger } from "./commands.ts";
+import type { SpliceConfig } from "./config.ts";
 import { checkPreconditions, nextSuppressionFloor, type TriggerKind } from "./guards.ts";
-import { safe } from "./normalize.ts";
+import { isContextStale, safe } from "./normalize.ts";
 import type { SpliceEnv, SpliceState } from "./splice-model.ts";
 import { resolveSpliceModel } from "./splice-model.ts";
 
@@ -14,13 +14,7 @@ export { defaultGetPiDefaults, type ResolvedSpliceModel, resolveSpliceModel } fr
 
 import { endsMidTask, hasUnresolvedToolCalls, lastMessageEntryId, loadLineageEntries, runTookOver } from "./lineage.ts";
 import { isEmptyReduced, reduceGraftEntries } from "./schema.ts";
-import {
-  AUTO_DISPATCH_FALLBACK_NOTICE,
-  canSwitchDirectly,
-  dispatchAutoSplice,
-  isContextStale,
-  settlesWithin,
-} from "./switch.ts";
+import { AUTO_DISPATCH_FALLBACK_NOTICE, canSwitchDirectly, dispatchAutoSplice, settlesWithin } from "./switch.ts";
 
 /**
  * Splice orchestration: record (awaited) → compile → shrinkage gate → switch.
@@ -107,15 +101,6 @@ export function createSpliceRunner(env: SpliceEnv) {
       );
     }
     return false;
-  };
-
-  const briefOf = async (ctx: ExtensionContext): Promise<BriefConfig> => {
-    const fallback: BriefConfig = { nativeSummary: "fallback", nativeSummaryMaxTokens: 2_000 };
-    try {
-      return (await env.getBriefConfig?.(ctx)) ?? fallback;
-    } catch {
-      return fallback;
-    }
   };
 
   /** Shared pre-compile gate: snapshot, config, preconditions. */
@@ -224,8 +209,6 @@ export function createSpliceRunner(env: SpliceEnv) {
 
       // 2. compile from the branch as it stands now (with the fresh entry).
       const freshBranch = ctx.sessionManager.getBranch();
-      const brief = await briefOf(ctx);
-      const summarize = brief.nativeSummary !== "off" ? safe(() => env.createSummarizer?.(ctx)) : undefined;
       const loaded = loadLineageEntries(paths.file, freshBranch, {
         maxLineageDepth: config.maxLineageDepth,
       });
@@ -252,16 +235,9 @@ export function createSpliceRunner(env: SpliceEnv) {
           maxTailTokens: config.maxTailTokens,
           maxLineageDepth: config.maxLineageDepth,
           sessionName: safe(() => ctx.sessionManager.getSessionName?.()),
-          nativeSummary: {
-            mode: brief.nativeSummary,
-            maxTokens: brief.nativeSummaryMaxTokens,
-            staleRounds: config.compactMaxUncoveredRounds,
-            ...(summarize ? { summarize } : {}),
-          },
         },
         {
           emptyLedger: trigger !== "manual" && ledgerEmpty,
-          hasSummarizer: Boolean(summarize),
           currentTokens,
           shrinkageRatio: config.shrinkageRatio,
           applyShrinkage: trigger !== "manual",
@@ -270,7 +246,6 @@ export function createSpliceRunner(env: SpliceEnv) {
       );
       if ("skip" in gated) {
         const skipped = gated.result;
-        const ns = skipped?.nativeSummary ? { nativeSummary: skipped.nativeSummary } : {};
         if (gated.skip === "no_shrinkage") {
           if (!state.shrinkageNotified) {
             state.shrinkageNotified = true;
@@ -279,20 +254,11 @@ export function createSpliceRunner(env: SpliceEnv) {
           return done(false, "no_shrinkage", {
             parentApproxTokens: skipped?.parentApproxTokens,
             approxTokens: skipped?.approxTokens,
-            ...ns,
           });
         }
-        return done(false, "empty_ledger", ns);
+        return done(false, "empty_ledger");
       }
       const result = gated.result;
-      const ns = result.nativeSummary ? { nativeSummary: result.nativeSummary } : {};
-      if (result.nativeSummary?.status === "failed" && trigger === "manual") {
-        notify(
-          ctx,
-          `pi-graft: native summary failed (${result.nativeSummary.error}); brief uses the ledger only`,
-          "warning",
-        );
-      }
 
       if (opts.dry) {
         rmSync(result.fork, { force: true });
@@ -310,7 +276,7 @@ export function createSpliceRunner(env: SpliceEnv) {
         notify(ctx, "pi-graft: tail overflow — forked without verbatim tail to preserve shrinkage", "warning");
       }
       // Shutdown: leave the fork on disk for the next `pi --continue`.
-      if (trigger === "shutdown") return done(true, "fork_left", ns);
+      if (trigger === "shutdown") return done(true, "fork_left");
       if (!switchCtx) return done(false, "no_switch_context");
 
       // 3. switch, unless the conversation moved while compiling.
@@ -328,7 +294,7 @@ export function createSpliceRunner(env: SpliceEnv) {
       }
       const before = currentTokens !== null ? `${currentTokens}` : "?";
       notify(ctx, `pi-splice: forked (${trigger}) ${before} -> ~${result.approxTokens} tok`, "info");
-      return done(true, "forked", { approxTokens: result.approxTokens, ...ns });
+      return done(true, "forked", { approxTokens: result.approxTokens });
     } catch (error) {
       // Fail-closed: leave the current session untouched for native compaction.
       state.failedAtLeafId = initialLeafId;

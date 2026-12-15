@@ -6,9 +6,8 @@ import type { SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent"
 import { compileSplicedFork, resolveOrientPath } from "../src/assemble.ts";
 import { buildLedgerCompaction, handleBeforeCompact } from "../src/compact.ts";
 import { defaultConfig } from "../src/config.ts";
-import { nativeSummaryInput, stripDecisionIds, survivingTailDropCount } from "../src/native-summary.ts";
 import { parsePiSession } from "../src/pi-session.ts";
-import { ENTRY_CUSTOM_TYPE, isSeedEntry, SEED_PRODUCER } from "../src/schema.ts";
+import { ENTRY_CUSTOM_TYPE, isSeedEntry } from "../src/schema.ts";
 import {
   makeAssistantEntry,
   makeGraftCustomEntry,
@@ -18,14 +17,15 @@ import {
   withTempDir,
 } from "./_helpers.ts";
 
-describe("compileSplicedFork, orient paths & signed-API dialect", () => {
-  it("compiles a seeded Pi fork via @retcon/core and preserves signed openai-responses dialect", async () => {
+describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay", () => {
+  it("places goal+human invariants in Turn 1, live reads in Turn 2a, replayed critical tools in Turn 2b, and checkpoint in Turn 3", async () => {
     await withTempDir(async (dir) => {
       const repoDir = join(dir, "my-repo");
       const sessDir = join(dir, "sessions");
       mkdirSync(join(repoDir, "src"), { recursive: true });
       writeFileSync(join(repoDir, "package.json"), JSON.stringify({ name: "@org/my-pkg" }));
       writeFileSync(join(repoDir, "src/app.ts"), "export const answer = 42;\n");
+      writeFileSync(join(repoDir, "src/promoted.ts"), "export const fresh = true;\n");
 
       // Orient path: strips matching repo alias, rejects traversal
       assert.equal(resolveOrientPath(repoDir, "my-pkg/src/app.ts"), "src/app.ts");
@@ -34,22 +34,86 @@ describe("compileSplicedFork, orient paths & signed-API dialect", () => {
 
       const branch = [
         makeUserEntry("u1", null, "inspect app.ts", 10),
-        makeAssistantEntry("a1", "u1", "checked app.ts", {
+        makeAssistantEntry("a1", "u1", "", {
           ts: 20,
           api: "openai-responses",
           provider: "meta",
           model: "muse-ember-1.1",
+          toolCalls: [
+            { type: "toolCall", id: "tc-read", name: "read", arguments: { path: "src/promoted.ts" } },
+            { type: "toolCall", id: "tc-bash", name: "bash", arguments: { command: "npm test" } },
+            { type: "toolCall", id: "tc-tail", name: "bash", arguments: { command: "git status" } },
+          ],
         }),
+        {
+          type: "message",
+          id: "tr-read",
+          parentId: "a1",
+          timestamp: new Date(21).toISOString(),
+          message: {
+            role: "toolResult",
+            toolCallId: "tc-read",
+            toolName: "read",
+            content: [{ type: "text", text: "stale disk text" }],
+            isError: false,
+            timestamp: 21,
+          },
+        },
+        {
+          type: "message",
+          id: "tr-bash",
+          parentId: "tr-read",
+          timestamp: new Date(22).toISOString(),
+          message: {
+            role: "toolResult",
+            toolCallId: "tc-bash",
+            toolName: "bash",
+            content: [{ type: "text", text: `FAIL in ${repoDir}/src/app.ts token=sk-1234567890abcdef123456` }],
+            isError: true,
+            timestamp: 22,
+          },
+        },
         makeGraftCustomEntry(
           "g1",
-          "a1",
+          "tr-bash",
           makeGraftData({
-            coverage_end_id: "a1",
+            coverage_end_id: "tr-bash",
             key_files: [{ path: "src/app.ts", role: "target" }],
+            invariants: [
+              { statement: "Never break API", paths: [], authority: "human" },
+              { statement: "Keep helper pure", paths: [], authority: "assistant" },
+            ],
+            pitfalls: [{ id: "P1", statement: "Skipping tests -> broken build", status: "active", paths: [] }],
+            summary: "Investigated failing test suite in app.ts.",
+            critical_tool_calls: [
+              { ref: "tr-read", why: "promoted to live read" },
+              { ref: "tr-bash", why: "failing test output" },
+              { ref: "tr-tail", why: "already in tail" },
+            ],
             continuation: { goal: "refactor app", approach: "keep simple", next_step: "ship" },
           }),
         ),
-      ];
+        makeUserEntry("u2", "g1", "check status", 30),
+        makeAssistantEntry("a2", "u2", "", {
+          ts: 31,
+          toolCalls: [{ type: "toolCall", id: "tc-tail", name: "bash", arguments: { command: "git status" } }],
+        }),
+        {
+          type: "message",
+          id: "tr-tail",
+          parentId: "a2",
+          timestamp: new Date(32).toISOString(),
+          message: {
+            role: "toolResult",
+            toolCallId: "tc-tail",
+            toolName: "bash",
+            content: [{ type: "text", text: "clean" }],
+            isError: false,
+            timestamp: 32,
+          },
+        },
+        makeAssistantEntry("a3", "tr-tail", "checked", { ts: 33 }),
+      ] as never;
 
       const res = await compileSplicedFork({
         cwd: repoDir,
@@ -59,46 +123,49 @@ describe("compileSplicedFork, orient paths & signed-API dialect", () => {
         provider: "meta",
         model: "muse-ember-1.1",
         thinking: "high",
-        tailRounds: 2,
+        tailRounds: 1,
       });
 
       assert.equal(existsSync(res.fork), true);
-      assert.equal(res.thinkingStripped, true); // inferred openai-responses never uses plaintext_inject
+      assert.equal(res.thinkingStripped, true);
       assert.ok(res.files.includes("src/app.ts"));
+      assert.ok(res.files.includes("src/promoted.ts"), "critical read call should promote to Turn 2a live read");
+
       const parsed = parsePiSession(readFileSync(res.fork, "utf8"));
       const seed = parsed.entries.find((e) => e.type === "custom" && e.customType === ENTRY_CUSTOM_TYPE);
       assert.ok(seed && isSeedEntry(seed.data));
+
+      const msgs = parsed.entries.filter((e) => e.type === "message").map((e) => e.message as Record<string, unknown>);
+      const turn1Text = (msgs[0]!.content as Array<{ text: string }>)[0]?.text ?? "";
+      assert.match(turn1Text, /refactor app/);
+      assert.match(turn1Text, /Never break API/);
+      assert.doesNotMatch(turn1Text, /Summary:/);
+
+      // Replayed Turn 2b tool output: sanitized & tail-deduplicated
+      const replayedBash = msgs.find(
+        (m) => m.role === "toolResult" && m.toolName === "bash" && JSON.stringify(m.content).includes("FAIL in"),
+      );
+      assert.ok(replayedBash, "Turn 2b should replay non-file critical_tool_calls");
+      const replayedText = JSON.stringify(replayedBash!.content);
+      assert.ok(!replayedText.includes(repoDir), "cwd must be sanitized");
+      assert.ok(!replayedText.includes("sk-1234567890abcdef123456"), "secret must be redacted");
+      assert.ok(replayedText.includes("[REDACTED]"));
+
+      // Turn 3 closing_anchor carries Summary after Pitfalls, and omits human invariants
+      const closing = msgs.find(
+        (m) => m.role === "assistant" && JSON.stringify(m.content).includes("Context refreshed from session lineage"),
+      );
+      assert.ok(closing);
+      const closingText = JSON.stringify(closing!.content);
+      assert.match(closingText, /Summary:/);
+      assert.ok(closingText.indexOf("Pitfalls:") < closingText.indexOf("Summary:"));
+      assert.doesNotMatch(closingText, /Never break API/);
+      assert.match(closingText, /Keep helper pure \(assistant-derived\)/);
     });
   });
 });
 
-describe("native-summary helpers", () => {
-  it("strips summarizer D# labels, computes surviving tail drop count, and promotes fork Turn 1 brief", () => {
-    assert.equal(stripDecisionIds("- **D4** (new): Use postgres\n- **D5: Keep v2**"), "- Use postgres\n- **Keep v2**");
-
-    const rawTail = [
-      { role: "user", content: "old", timestamp: 1 },
-      { role: "user", content: "recent", timestamp: 2 },
-      { role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 3 },
-    ];
-    assert.equal(survivingTailDropCount(rawTail, [rawTail[1]!, rawTail[2]!]), 2);
-
-    const seed = makeGraftData({ producer_model: SEED_PRODUCER, coverage_end_id: "syn2" });
-    const branch = [
-      makeUserEntry("syn1", null, "Opening brief from fork", 1),
-      makeAssistantEntry("syn2", "syn1", "orientation reads", { ts: 2 }),
-      makeGraftCustomEntry("seed1", "syn2", seed),
-      makeUserEntry("u2", "seed1", "new work 1", 3),
-      makeAssistantEntry("a2", "u2", "reply 1", { ts: 4 }),
-      makeUserEntry("u3", "a2", "tail turn", 5),
-    ];
-    const span = nativeSummaryInput(branch, 1);
-    assert.equal(span.previousSummary, "Opening brief from fork");
-    assert.equal(span.messages.length, 2); // u2 + a2; synthetic prefix skipped, tail u3 dropped
-  });
-});
-
-describe("compact takeover", () => {
+describe("compact overflow shim", () => {
   const makeEvent = (
     branchEntries: ReturnType<typeof makeMockHost>["branch"],
     reason: SessionBeforeCompactEvent["reason"],
@@ -109,12 +176,11 @@ describe("compact takeover", () => {
       preparation: {
         firstKeptEntryId: branchEntries.at(-1)?.id ?? "e1",
         tokensBefore: 60_000,
-        fileOps: { read: new Set<string>(), written: new Set<string>(), edited: new Set<string>() },
       },
       signal: new AbortController().signal,
     }) as unknown as SessionBeforeCompactEvent;
 
-  it("takes over when fresh, refreshes stale branch on threshold, runs zero-LLM on overflow, and defers when empty", async () => {
+  it("renders checkpoint zero-LLM on overflow/fresh threshold and returns undefined on empty ledger", async () => {
     const branch = [
       makeUserEntry("u1", null, "goal"),
       makeAssistantEntry("a1", "u1", "r1"),
@@ -128,35 +194,23 @@ describe("compact takeover", () => {
     ];
     const cfg = defaultConfig().splice;
 
-    // Empty branch defers to native
     assert.equal(
       buildLedgerCompaction(makeEvent([makeUserEntry("u1", null, "hi")], "overflow"), undefined, cfg),
       undefined,
     );
 
-    // Overflow never calls refresh even when stale
     const host = makeMockHost({ branch });
-    let refreshed = 0;
-    const overflowRes = await handleBeforeCompact(
-      makeEvent(branch, "overflow"),
-      host.ctx,
-      async () => ({ ...cfg, compactMaxUncoveredRounds: 0 }),
-      async () => {
-        refreshed += 1;
-      },
-    );
-    assert.equal(refreshed, 0);
+    const overflowRes = await handleBeforeCompact(makeEvent(branch, "overflow"), host.ctx, async () => ({
+      ...cfg,
+      compactMaxUncoveredRounds: 0,
+    }));
     assert.ok(overflowRes?.compaction?.summary.includes("g"));
 
-    // Threshold refreshes once when uncoveredRounds > 0
-    await handleBeforeCompact(
-      makeEvent(branch, "threshold"),
-      host.ctx,
-      async () => cfg,
-      async () => {
-        refreshed += 1;
-      },
-    );
-    assert.equal(refreshed, 1);
+    // Stale threshold compaction defers to Pi native compactor
+    const staleThreshold = await handleBeforeCompact(makeEvent(branch, "threshold"), host.ctx, async () => ({
+      ...cfg,
+      compactMaxUncoveredRounds: 0,
+    }));
+    assert.equal(staleThreshold, undefined);
   });
 });

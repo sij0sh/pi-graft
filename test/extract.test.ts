@@ -18,6 +18,8 @@ const VALID_DELTA = {
   critical_context: [],
   modified_files: [],
   verification: [],
+  summary: "Fixed parser and added unit tests.",
+  critical_tool_calls: [],
 };
 
 const noGit = async () => "";

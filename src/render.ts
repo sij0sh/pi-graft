@@ -1,29 +1,20 @@
 import type { ReducedGraft } from "./schema.ts";
 
 /**
- * One renderer, two consumers: the fork compiler's Turn 1 (`mode: "fork"`)
- * and the `session_before_compact` summary (`mode: "compact"`). Both draw
- * from the same reduced ledger checkpoint; they differ only in framing
- * (plain labels vs markdown headings) and in compact-only extras.
+ * One renderer, two consumers: the fork compiler's Turn 3 (`mode: "fork"`)
+ * and the `session_before_compact` overflow shim (`mode: "compact"`).
+ * Both draw from the same reduced ledger checkpoint; they differ only in
+ * framing (plain labels vs markdown headings) and in human-invariant /
+ * compact-only extras.
  */
 
 export type CheckpointMode = "fork" | "compact";
 
-export interface FileOpsView {
-  read?: Iterable<string>;
-  written?: Iterable<string>;
-  edited?: Iterable<string>;
-}
-
 export interface CheckpointRenderOptions {
   /** Goal override (fork: resolved goal with fallbacks). Default: `continuation.goal`. */
   goal?: string;
-  /** Native-summary text placed right after the goal block (`Earlier context`). */
-  earlierContext?: string;
   /** User focus / `/compact` custom instructions. */
   focus?: string;
-  /** compact: files touched in the compacted span. */
-  fileOps?: FileOpsView;
   /** compact: shown when the ledger trails the live branch (overflow path). */
   uncoveredRounds?: number;
   /** Extra pitfall lines (e.g. `remember` verified pitfalls). */
@@ -31,7 +22,6 @@ export interface CheckpointRenderOptions {
 }
 
 const MAX_COMPLETED = 5;
-const MAX_FILE_OPS = 40;
 
 const bullets = (items: readonly string[]): string => items.map((x) => `- ${x}`).join("\n");
 
@@ -66,16 +56,13 @@ export function renderCheckpoint(
   list("In progress on disk", rs.in_progress);
   line("Next step", c.next_step);
 
-  // 2. Earlier context (native summary)
-  if (opts.earlierContext?.trim()) block("Earlier context", opts.earlierContext.trim());
-
-  // 3. Critical context
+  // 2. Critical context
   list(
     "Critical context",
     reduced.critical_context.map((x) => x.text),
   );
 
-  // 4. Decisions (with why)
+  // 3. Decisions (with why)
   const successor = new Map(
     reduced.decisions.filter((d) => d.status === "active" && d.supersedes).map((d) => [d.supersedes!, d.id]),
   );
@@ -92,13 +79,13 @@ export function renderCheckpoint(
       }),
   ]);
 
-  // 5. Dead ends
+  // 4. Dead ends
   list(
     "Abandoned approaches (do not repeat)",
     reduced.dead_ends.map((x) => `${x.approach} (${x.reason})`),
   );
 
-  // 6. Verification
+  // 5. Verification
   list(
     "Verification",
     reduced.verification.map((v) => {
@@ -110,46 +97,36 @@ export function renderCheckpoint(
     }),
   );
 
-  // 7. Modified files
+  // 6. Modified files
   list(
     "Modified files",
     reduced.modified_files.map((m) => (m.change ? `${m.path} — ${m.change}` : m.path)),
   );
 
-  // 8. Open issues
+  // 7. Open issues
   list("Open issues (unresolved)", rs.open_issues);
 
-  // 9. Invariants
+  // 8. Invariants (fork places human invariants in Turn 1 user context; compact renders all)
+  const invariants = fork ? reduced.invariants.filter((v) => v.authority !== "human") : reduced.invariants;
   list(
     "Invariants",
-    reduced.invariants.map((v) => (v.authority === "human" ? v.statement : `${v.statement} (assistant-derived)`)),
+    invariants.map((v) => (v.authority === "human" ? v.statement : `${v.statement} (assistant-derived)`)),
   );
 
-  // 10. Pitfalls
+  // 9. Pitfalls
   list("Pitfalls", [
     ...reduced.pitfalls.filter((p) => p.status !== "superseded").map((p) => p.statement),
     ...(opts.extraPitfalls ?? []),
   ]);
+
+  // 10. Summary (placed after Pitfalls so narrative prose never dilutes causal pitfalls or decisions)
+  if (reduced.summary.trim()) block("Summary", reduced.summary.trim());
 
   if (!fork) {
     list(
       "Key files",
       reduced.key_files.map((k) => `${k.path} [${k.role}]`),
     );
-    if (opts.fileOps) {
-      const fmt = (label: string, paths: Iterable<string> | undefined): string | undefined => {
-        const files = paths ? [...paths].sort().slice(0, MAX_FILE_OPS) : [];
-        return files.length > 0 ? `${label}: ${files.join(", ")}` : undefined;
-      };
-      list(
-        "Files touched in compacted span",
-        [
-          fmt("Edited", opts.fileOps.edited),
-          fmt("Written", opts.fileOps.written),
-          fmt("Read", opts.fileOps.read),
-        ].filter((x): x is string => Boolean(x)),
-      );
-    }
     if (opts.uncoveredRounds && opts.uncoveredRounds > 0) {
       parts.push(
         `_Note: the last ${opts.uncoveredRounds} round(s) before this point were not yet annotated; re-check recent work on disk._`,
@@ -159,24 +136,4 @@ export function renderCheckpoint(
 
   line("Additional focus", opts.focus ?? "");
   return parts.join("\n\n");
-}
-
-/** Fork Turn 1 goal block: thin wrapper over `renderCheckpoint(…, "fork")`. */
-export function buildGoalBlock(
-  goal: string,
-  reduced: ReducedGraft,
-  opts: Omit<CheckpointRenderOptions, "goal"> = {},
-): string {
-  return renderCheckpoint(reduced, "fork", { ...opts, goal });
-}
-
-export interface LedgerSummaryOptions {
-  focus?: string;
-  fileOps?: FileOpsView;
-  uncoveredRounds?: number;
-}
-
-/** Deterministic `/compact` summary: thin wrapper over `renderCheckpoint(…, "compact")` (zero LLM). */
-export function renderLedgerSummary(reduced: ReducedGraft, opts: LedgerSummaryOptions = {}): string {
-  return renderCheckpoint(reduced, "compact", opts);
 }

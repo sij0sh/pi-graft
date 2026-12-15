@@ -1,8 +1,8 @@
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { compileSplicedFork } from "./assemble.ts";
-import type { AutoTrigger, RecordOutcome, RecordReason } from "./commands.ts";
-import type { BriefConfig, ModelPair, SpliceConfig } from "./config.ts";
-import type { NativeSummarizer } from "./native-summary.ts";
+import type { AutoTrigger } from "./commands.ts";
+import type { ModelPair, SpliceConfig } from "./config.ts";
+import type { RecordOutcome, RecordReason } from "./record.ts";
 import type { switchToFork } from "./switch.ts";
 
 export function defaultGetPiDefaults(pi: ExtensionAPI): ModelPair | undefined {
@@ -79,8 +79,4 @@ export interface SpliceEnv {
   log?(event: Record<string, unknown>): void;
   /** Bound on waiting for an aborted run to settle (default `AUTO_WAIT_IDLE_MS`). */
   waitIdleMs?: number;
-  /** Brief composition (native summary). Default: built-in defaults. */
-  getBriefConfig?(ctx: ExtensionContext): Promise<BriefConfig>;
-  /** Native summarizer (`models.summary` → session model); undefined = none available. */
-  createSummarizer?(ctx: ExtensionContext): NativeSummarizer | undefined;
 }

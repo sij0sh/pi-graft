@@ -327,6 +327,32 @@
         }
       }
     },
+    "summary": {
+      "type": "string",
+      "maxLength": 1500,
+      "description": "Concise rolling narrative of session context and progress"
+    },
+    "critical_tool_calls": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "Non-file toolResult/bashExecution entry ids whose raw outputs are needed for the remaining task",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ref", "why"],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "why": {
+            "type": "string",
+            "maxLength": 160
+          }
+        }
+      }
+    },
     "verification": {
       "type": "array",
       "maxItems": 16,

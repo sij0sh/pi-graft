@@ -265,3 +265,21 @@ export function extractTailMessages(branch: readonly SessionEntry[], rounds: num
   const tail = stripAbortedTail(tailRounds(msgs, rounds));
   return { messages: tail, touchedPaths: toolCallPaths(tail) };
 }
+
+/** Span after the latest compaction: start index, plus its summary as `previousSummary` when present. */
+export function activeCompactionSpan(branch: readonly SessionEntry[]): {
+  start: number;
+  previousSummary?: string;
+} {
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    const e = branch[i]!;
+    if (e.type !== "compaction") continue;
+    const c = e as { firstKeptEntryId?: string; summary?: string };
+    const kept = c.firstKeptEntryId ? branch.findIndex((x) => x.id === c.firstKeptEntryId) : -1;
+    return {
+      start: kept >= 0 ? kept : i + 1,
+      ...(typeof c.summary === "string" && c.summary.trim() ? { previousSummary: c.summary } : {}),
+    };
+  }
+  return { start: 0 };
+}

@@ -45,7 +45,7 @@ const LEAF_PIPELINE = [
   "src/commands.ts",
   "src/remember-plugin.ts",
   "src/record.ts",
-  "src/native-summary.ts",
+  "src/replay.ts",
 ];
 
 const BOUNDARY_RULES = [
@@ -60,7 +60,7 @@ const BOUNDARY_RULES = [
     id: "INV-GRAFT-006",
     fromPrefix: "src/extract.ts",
     forbidPkg: RETCON_PKGS,
-    forbidPrefixes: ["src/assemble.ts", "src/compact.ts", "src/fork-gate.ts", "src/orient.ts"],
+    forbidPrefixes: ["src/assemble.ts", "src/compact.ts", "src/fork-gate.ts", "src/orient.ts", "src/replay.ts"],
     message: "src/extract.ts must stay retcon-free: extraction runs on the unmodified live prefix, before compile",
   },
   {

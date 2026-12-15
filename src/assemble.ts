@@ -3,40 +3,30 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
-  apiFor,
   approxTokens,
   type CuratedCheckpoint,
   compileSession,
   gitState,
   inferApiFor,
   type Msg,
-  prepareTail,
   type ThinkingLevel as RetconThinking,
-  resolveDialect,
 } from "@retcon/core";
 import { seedFork } from "./fork-gate.ts";
 import { listDirtyFiles, repoAliases } from "./git.ts";
-import { extractTailMessages, loadLineageEntries } from "./lineage.ts";
-import {
-  activeCompactionSpan,
-  type NativeSummaryInput,
-  type NativeSummaryOutcome,
-  nativeSummaryInput,
-  nativeSummaryReason,
-  survivingTailDropCount,
-} from "./native-summary.ts";
+import { activeCompactionSpan, extractTailMessages, loadLineageEntries } from "./lineage.ts";
 import { sanitizeForContext } from "./normalize.ts";
 import { resolveOrientPath } from "./orient.ts";
 import { queryRememberContext } from "./remember.ts";
-import { buildGoalBlock } from "./render.ts";
-import { isEmptyReduced, reduceGraftEntries, selectForFork } from "./schema.ts";
+import { renderCheckpoint } from "./render.ts";
+import { createReplayPlugin, resolveCriticalTools } from "./replay.ts";
+import { reduceGraftEntries, selectForFork } from "./schema.ts";
 
 export { compileAndGateFork } from "./fork-gate.ts";
 export { resolveOrientPath } from "./orient.ts";
 
 /**
  * Compiler assembly: whole-lineage ledger + `remember` enrichment + live
- * tail -> a single `retcon.compileSession({ tail, refreshTailReads, ... })`
+ * tail + replayed critical tool pairs -> a single `retcon.compileSession`
  * call, moved atomically into `sessionDir`.
  */
 
@@ -59,8 +49,6 @@ export interface SpliceBuildInput {
   maxLineageDepth?: number;
   /** Parent Pi session name; re-applied to the fork via `session_info`. */
   sessionName?: string;
-  /** Pi native summary under `Earlier context:` (brief step 1). */
-  nativeSummary?: NativeSummaryInput;
 }
 
 export interface SpliceBuildResult {
@@ -75,8 +63,6 @@ export interface SpliceBuildResult {
   tailAppended: number;
   thinkingStripped: boolean;
   tailGuard: { engaged: boolean; droppedToEmpty: boolean };
-  /** Set when a native summary was wanted for this fork. */
-  nativeSummary?: NativeSummaryOutcome;
 }
 
 /**
@@ -176,75 +162,10 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
   const keyPaths = reduced.key_files.map((k) => resolveOrientPath(input.cwd, k.path, aliases) ?? k.path);
   const workingPaths = new Set<string>([...dirtyPaths, ...extractedTail.touchedPaths, ...keyPaths]);
   const forked = selectForFork(lineage, [...workingPaths]);
-  // Explicit api wins; else infer from the tail so the local dialect decision
-  // (native-summary prep, thinkingStripped) and retcon's cannot drift apart.
   const effectiveApi =
     typeof input.api === "string" && input.api.trim()
       ? input.api.trim()
       : inferApiFor(tailMessages, input.provider, input.model);
-  const dialect = resolveDialect({
-    ...(effectiveApi ? { api: effectiveApi } : {}),
-    provider: input.provider,
-    model: input.model,
-    thinking,
-  });
-
-  // Step 1: Pi native summary (fallback when empty/stale).
-  let earlierContext: string | undefined;
-  let nativeOutcome: NativeSummaryOutcome | undefined;
-  const ns = input.nativeSummary;
-  const nsReason = ns
-    ? nativeSummaryReason(
-        ns.mode,
-        {
-          entries: loaded.entries.length,
-          empty: isEmptyReduced(reduced),
-          uncoveredRounds: loaded.uncoveredRounds,
-        },
-        ns.staleRounds,
-      )
-    : undefined;
-  if (ns && nsReason) {
-    if (!ns.summarize) {
-      nativeOutcome = { reason: nsReason, status: "unavailable" };
-    } else {
-      try {
-        const prepared =
-          tailMessages.length > 0
-            ? prepareTail(tailMessages, {
-                dialect: thinking === "off" ? "none" : dialect.kind,
-                prune: true,
-                maxTailTokens,
-                // Same identity compileSession stamps, so signed-api stripping here matches the fork.
-                closingIdentity: {
-                  api: effectiveApi ?? apiFor(input.provider, input.model),
-                  provider: input.provider,
-                  model: input.model,
-                },
-              })
-            : { messages: [] as Msg[] };
-        const dropTail = survivingTailDropCount(tailMessages, prepared.messages);
-        const span = nativeSummaryInput(input.branch, dropTail);
-        if (span.messages.length === 0 && !span.previousSummary) throw new Error("nothing to summarize");
-        const out = await ns.summarize({ ...span, maxTokens: ns.maxTokens, signal: ns.signal });
-        earlierContext = out.text;
-        nativeOutcome = {
-          reason: nsReason,
-          status: "ok",
-          chars: out.text.length,
-          rawChars: out.rawChars,
-          clipped: out.clipped,
-        };
-      } catch (error) {
-        // Fail closed: the brief goes out without it.
-        nativeOutcome = {
-          reason: nsReason,
-          status: "failed",
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    }
-  }
 
   const rawGoal =
     (reduced.continuation.goal.trim() ? reduced.continuation.goal : "") ||
@@ -262,10 +183,20 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
       })
     : undefined;
 
+  const { recordedCalls, promotedReadPaths } = resolveCriticalTools(
+    forked.critical_tool_calls,
+    loaded.branches.slice(0, -1),
+    input.branch,
+    tailMessages,
+    input.cwd,
+  );
+  const replayPlugin = createReplayPlugin(recordedCalls);
+
   const files = Array.from(
     new Set(
       [
         ...dirtyPaths,
+        ...promotedReadPaths,
         ...[...reduced.key_files]
           .sort((a, b) => roleRank(a.role) - roleRank(b.role) || a.path.localeCompare(b.path))
           .map((k) => k.path),
@@ -276,29 +207,28 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     ),
   ).slice(0, 16);
 
-  // Ledger invariants/pitfalls render in the brief (one renderer); only
-  // `remember`'s graph-verified pitfalls ride as retcon verified_pitfalls.
+  const humanInvariants = forked.invariants.filter((v) => v.authority === "human").map((v) => v.statement);
   const verifiedPitfalls = (rem?.verifiedPitfalls ?? []).slice(0, 6);
+  const turn1Goal = input.userHint?.trim() ? `${rawGoal}\n\nAdditional focus: ${input.userHint.trim()}` : rawGoal;
+  const branchLine = repo.repo
+    ? `${repo.branch} @ ${repo.head.slice(0, 10)}${repo.dirty ? " (dirty)" : ""}`
+    : "non-git";
+  const brief = renderCheckpoint(forked, "fork", {
+    goal: rawGoal,
+    ...(input.userHint?.trim() ? { focus: input.userHint } : {}),
+  });
 
   const checkpoint: CuratedCheckpoint = {
     schema_version: 2,
     ...(repo.repo ? { repo: { root: input.cwd, head: repo.head, branch: repo.branch, dirty: repo.dirty } } : {}),
-    task: {
-      goal: buildGoalBlock(rawGoal, forked, {
-        ...(earlierContext ? { earlierContext } : {}),
-        ...(input.userHint?.trim() ? { focus: input.userHint } : {}),
-      }),
-    },
+    task: { goal: turn1Goal },
     recommended_thinking: thinking,
     files,
+    ...(humanInvariants.length > 0 ? { verified_invariants: humanInvariants } : {}),
     ...(verifiedPitfalls.length > 0 ? { verified_pitfalls: verifiedPitfalls } : {}),
-    // No tail-derived `think`: Turn 4 precedes the replayed tail, so the
-    // tail's final thought would appear before the rounds that produced it.
+    // Turn 3 carries the background checkpoint summary right after live reads + replayed tool outputs.
     closing_anchor: {
-      say:
-        `Context refreshed from session lineage.\n` +
-        `- Branch: ${repo.repo ? `${repo.branch} @ ${repo.head.slice(0, 10)}${repo.dirty ? " (dirty)" : ""}` : "non-git"}\n` +
-        `- Next: ${reduced.continuation.next_step.trim() || "continue current task"}`,
+      say: `Context refreshed from session lineage (${branchLine}).\n\n${brief}`,
     },
     options: { maxReadBytes: 48_000, prompt_style: "plain" },
   };
@@ -313,6 +243,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     refreshTailReads: true,
     includeGitDiff: repo.dirty,
     parentSession: input.sessionFile,
+    ...(replayPlugin ? { plugins: [replayPlugin] } : {}),
     target: {
       harness: "pi",
       // No forced dialect: @retcon/core resolves from { api, provider, model, thinking }
@@ -352,7 +283,6 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     files: compiled.files,
     gitRepo: compiled.gitRepo,
     tailAppended: compiled.tailMessages,
-    ...(nativeOutcome ? { nativeSummary: nativeOutcome } : {}),
     thinkingStripped: compiled.dialect !== "plaintext_inject",
     tailGuard: {
       engaged: (compiled.tailReport?.trimmed ?? 0) > 0,

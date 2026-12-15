@@ -1,25 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-/**
- * Isolated Pi session-switch adapter. `switchSession` exists only on
- * command context (user-invoked commands); event-handler context
- * (`turn_end`, `agent_settled`) dispatches via `pi.sendUserMessage` with
- * `expandPromptTemplates: true` to obtain a real `ExtensionCommandContext`.
- */
-
-/** Pi invalidates a captured context after session replacement or reload. */
-export function isContextStale(ctx: ExtensionContext): boolean {
-  try {
-    ctx.isIdle();
-  } catch (error) {
-    if (error instanceof Error && error.message.includes("is stale after session replacement")) {
-      return true;
-    }
-    throw error;
-  }
-  return false;
-}
-
 /** Capability check: only command context can switch sessions directly. */
 export function canSwitchDirectly(ctx: ExtensionContext): ctx is ExtensionCommandContext {
   return "switchSession" in ctx && typeof (ctx as ExtensionCommandContext).switchSession === "function";

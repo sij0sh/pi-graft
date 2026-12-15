@@ -1,4 +1,4 @@
-import { type GraftDeltaFields, isRecord, type VerificationItem } from "./schema-types.ts";
+import { type CriticalToolCall, type GraftDeltaFields, isRecord, type VerificationItem } from "./schema-types.ts";
 
 // ---------------------------------------------------------------- evidence refs
 
@@ -90,6 +90,19 @@ export function applyRefRules(
     verification.push({ ...item, status, refs: r.refs });
   }
 
+  const critical_tool_calls: CriticalToolCall[] = [];
+  const seenToolRefs = new Set<string>();
+  for (const item of delta.critical_tool_calls) {
+    const r = resolve([item.ref]);
+    if (!r.ok || (index && !r.evidence) || !r.refs[0]) {
+      report.rejected += 1;
+      continue;
+    }
+    if (seenToolRefs.has(r.refs[0])) continue;
+    seenToolRefs.add(r.refs[0]);
+    critical_tool_calls.push({ ref: r.refs[0], why: item.why });
+  }
+
   return {
     report,
     delta: {
@@ -109,6 +122,7 @@ export function applyRefRules(
         (m, refs) => ({ ...m, refs }),
       ),
       verification,
+      critical_tool_calls,
     },
   };
 }

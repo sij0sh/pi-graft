@@ -2,25 +2,23 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { compileSplicedFork } from "./assemble.ts";
 import { AUTO_DISPATCH_ARG, registerCommands } from "./commands.ts";
 import { handleBeforeCompact } from "./compact.ts";
-import { loadConfig as defaultLoadConfig, type GraftConfig, type ModelPair, type ModelsConfig } from "./config.ts";
+import { loadConfig as defaultLoadConfig, type GraftConfig, type ModelPair } from "./config.ts";
 import { type CompletionInterface, createRegistryCompletion } from "./extract.ts";
 import type { GitRunner } from "./git.ts";
 import { findLatestParentEntry, hasUnresolvedToolCalls, type LineageFileReader, uncoveredWindow } from "./lineage.ts";
-import { createNativeSummarizer, type NativeSummarizer } from "./native-summary.ts";
-import { safe } from "./normalize.ts";
+import { isContextStale, safe } from "./normalize.ts";
 import {
   createRecordRunner,
   createRecordState,
   debugDump,
   differsFromSession,
-  findConfiguredModel,
   midBand,
   type RecordState,
   resetRecordState,
 } from "./record.ts";
 import { findLatestEntry, type StoredGraftEntry } from "./schema.ts";
 import { createSpliceRunner, defaultGetPiDefaults, type SpliceState } from "./splice.ts";
-import { isContextStale, switchToFork } from "./switch.ts";
+import { switchToFork } from "./switch.ts";
 
 /**
  * pi-graft: one in-process pipeline — extract → record → compile → switch.
@@ -49,33 +47,6 @@ export interface GraftDependencies {
   logSplice?: (event: Record<string, unknown>) => void;
   /** Bound on waiting for an aborted run before a mid-session splice gives up. */
   autoWaitIdleMs?: number;
-  /**
-   * Native summarizer for the fork brief. `null` disables it. Default: Pi's
-   * summarizer on `models.summary` → the session model, unless
-   * `createCompletion` is injected.
-   */
-  createSummarizer?: ((ctx: ExtensionContext) => NativeSummarizer | undefined) | null;
-}
-
-function defaultCreateSummarizer(pi: ExtensionAPI, getModels: () => ModelsConfig | undefined) {
-  return (ctx: ExtensionContext): NativeSummarizer | undefined => {
-    const role = getModels()?.summary;
-    const streamSimple: Parameters<typeof createNativeSummarizer>[0]["streamSimple"] = (m, c, o) =>
-      ctx.modelRegistry.streamSimple(m, c, o);
-    const sessionThinking = ctx.thinkingLevel ?? pi.getThinkingLevel();
-    if (role) {
-      const model = findConfiguredModel(ctx, role);
-      if (!model) {
-        return async () => {
-          throw new Error(`model_not_found (${role.provider}/${role.id}, configured)`);
-        };
-      }
-      return createNativeSummarizer({ model, streamSimple, thinkingLevel: role.thinkingLevel ?? sessionThinking });
-    }
-    const model = ctx.model;
-    if (!model || model.api === "pi-virtual") return undefined;
-    return createNativeSummarizer({ model, streamSimple, thinkingLevel: sessionThinking });
-  };
 }
 
 export function createGraftExtension(deps: GraftDependencies = {}) {
@@ -85,13 +56,10 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
   const switchFork = deps.switchToFork ?? switchToFork;
   const getPiDefaults = deps.getPiDefaults ?? defaultGetPiDefaults;
   const now = deps.now ?? Date.now;
-  const summarizerDep =
-    deps.createSummarizer !== undefined ? deps.createSummarizer : deps.createCompletion ? null : undefined;
 
   return function piGraft(pi: ExtensionAPI): void {
     // ---- per-session state ----
     let configPromise: Promise<GraftConfig> | undefined;
-    let loadedConfig: GraftConfig | undefined;
     let configErrorReported = false;
     let generation = 0;
     let wireSnapshot: unknown[] | undefined;
@@ -139,10 +107,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
           configPromise = undefined;
         });
       }
-      return configPromise.then((cfg) => {
-        loadedConfig = cfg;
-        return cfg;
-      });
+      return configPromise;
     };
 
     const notify = (ctx: ExtensionContext, text: string, level: "info" | "warning" | "error"): void => {
@@ -164,7 +129,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     const cacheCold = (): boolean => lastProviderCallAt === undefined || now() - lastProviderCallAt > CACHE_WARM_MS;
 
     const inProcessIsolated = (ctx: ExtensionContext, config: GraftConfig): boolean => {
-      const role = config.models.extract;
+      const role = config.extract.model;
       return Boolean(role && differsFromSession(ctx, role));
     };
 
@@ -184,9 +149,6 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       },
     });
 
-    const createSummarizer =
-      summarizerDep === null ? undefined : (summarizerDep ?? defaultCreateSummarizer(pi, () => loadedConfig?.models));
-
     const { runSplice, runAutoSplice } = createSpliceRunner({
       pi,
       state: splice,
@@ -199,8 +161,6 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       now,
       ...(deps.logSplice ? { log: deps.logSplice } : {}),
       ...(deps.autoWaitIdleMs !== undefined ? { waitIdleMs: deps.autoWaitIdleMs } : {}),
-      getBriefConfig: async (ctx) => (await getConfig(ctx)).brief,
-      ...(createSummarizer ? { createSummarizer } : {}),
     });
 
     /** Shutdown: bounded in-process splice, leaving the fork for `pi --continue`. */
@@ -253,7 +213,6 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     pi.on("session_start", () => {
       resetSession();
       configPromise = undefined;
-      loadedConfig = undefined;
       configErrorReported = false;
       inherited = undefined;
     });
@@ -303,12 +262,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     });
     pi.on("session_before_compact", async (event, ctx) => {
       if (splice.spliceInFlight) return undefined;
-      return handleBeforeCompact(
-        event,
-        ctx,
-        async () => (await getConfig(ctx)).splice,
-        (signal) => runRecord(ctx, "compact", { signal }),
-      );
+      return handleBeforeCompact(event, ctx, async () => (await getConfig(ctx)).splice);
     });
 
     registerCommands(pi, {
@@ -329,11 +283,12 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
 
 export default createGraftExtension();
 
-export { AUTO_PENDING_TTL_MS, type RecordOutcome, type RecordReason } from "./commands.ts";
+export { AUTO_PENDING_TTL_MS } from "./commands.ts";
 export type { ModelConfig } from "./config.ts";
 export { defaultConfig, type GraftConfig, loadConfig } from "./config.ts";
 export { type ExtractResult, extractState } from "./extract.ts";
 export { extractTailMessages, lastMessageEntryId, loadLineageEntries } from "./lineage.ts";
+export type { RecordOutcome, RecordReason } from "./record.ts";
 export { type CheckpointMode, renderCheckpoint } from "./render.ts";
 export {
   ENTRY_CUSTOM_TYPE,

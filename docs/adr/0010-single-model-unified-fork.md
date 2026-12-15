@@ -1,0 +1,31 @@
+# ADR 0010: Single Background Model & Unified Retcon Fork Compactor
+
+Date: 2026-12-14
+
+## Context
+
+After ADR 0009 moved state extraction in-process (`src/extract.ts`), `src/native-summary.ts` remained as a second LLM role (`models.summary` / `brief.nativeSummary: "fallback"`), and `src/compact.ts` ran a separate `refresh` + `fileOps` compaction path on `session_before_compact`. Meanwhile, `assemble.ts` dumped the full checkpoint brief into Turn 1 (`user`) while leaving Turn 3 (`closing_anchor`) as a 3-line stub, and non-file tool outputs trimmed from the tail had no verbatim replay mechanism.
+
+`retcon-bench` (`r15-041-bulk`, `ember-max-t3-cont-early`, `ember-max-t3-hist`) showed:
+
+- `G2` without `native-summary` (`nativeSummary: null`) achieved `9.00/9` early recall (`cont-pigraft-livefork-safety-early`) and `7.25/8` resume recall (`0` invented).
+- Adding a prose summary before `Settled decisions` / `Pitfalls` (`G2N`) dropped early recall (`7.50/9` vs `G2` `8.67/9`) by diluting `close_unsafe` / `close_stale`.
+- `@retcon/core`'s `Turn 1 (goal) -> Turn 2 (tool reads/outputs) -> Turn 3 (closing_anchor)` layout (`HS`) achieved `88%` recall (`0` invented).
+
+## Decision
+
+1. **One background model (`extract.model`):** Delete `src/native-summary.ts`, `BriefConfig` (`brief`), `ModelsConfig` (`models`), `PI_GRAFT_SUMMARY_*`, and `PI_GRAFT_NATIVE_SUMMARY`. Extend `pi-graft.v2` with optional `summary` (capped at `1_500` chars) and `critical_tool_calls` (up to `8` ref-validated `toolResult`/`bashExecution` ids). Default `extract.model` to the live session model so periodic checkpoints remain cache-warm.
+2. **Unified fork layout (`src/assemble.ts` + `src/replay.ts` + `src/render.ts`):**
+   - **Turn 1 (`user`):** Goal + optional focus + human-authority `verified_invariants`.
+   - **Turn 2a (`assistant -> toolResult`):** Live `git` + live `read` calls (dirty files, `read` calls promoted from `critical_tool_calls`, `key_files`).
+   - **Turn 2b (`assistant -> toolResult`, when present):** Replayed non-file `critical_tool_calls` via `@retcon/core`'s generic `RecordedCall` + `RetconPlugin.steps()` (tail-deduped, sanitized via `sanitizeForContext`, capped at 4 KB/call and 12 KB total).
+   - **Turn 3 (`assistant`, `closing_anchor`):** `renderCheckpoint(forked, "fork")` with `Summary` placed **after `Pitfalls`** (and human invariants omitted since they live in Turn 1).
+   - **Tail:** Verbatim recent rounds via `prepareTail`.
+3. **Zero-LLM overflow shim (`src/compact.ts`):** Strip `refresh`, `fileOps`, and `compactTakeover` branching. `session_before_compact` renders `renderCheckpoint(reduced, "compact")` from the latest saved checkpoint with zero LLM calls, returning `undefined` on an empty ledger (or stale non-overflow ledger) so Pi's native compactor handles cold-start edge cases.
+4. **Module hygiene:** Move `activeCompactionSpan` into `src/lineage.ts` and break the `record.ts` / `commands.ts` / `switch.ts` circular import via `src/normalize.ts` and `src/record.ts`.
+
+## Consequences
+
+- Removes ~400+ LoC of dual-model and dual-compactor machinery (`src/native-summary.ts`, `brief`/`models` config, `compact.ts` refresh path).
+- Preserves verbatim non-file tool outputs across forks without re-running commands.
+- Prevents `G2N`-style prose dilution by capping `summary` at `1_500` chars and placing it after `Pitfalls`.

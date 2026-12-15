@@ -54,6 +54,8 @@ const CHECKPOINT_SHAPE = `{
   "dead_ends": [ { "approach": "failed approach", "reason": "why it failed or was abandoned", "paths": ["repo-relative/file.ts"], "evidence_refs": ["ref"] } ],
   "verification": [ { "text": "what was checked", "status": "verified | unverified", "command": "e.g. npm test", "result": "e.g. 62/62 pass", "refs": ["ref of the tool result showing it"] } ],
   "modified_files": [ { "path": "repo-relative/file.ts", "change": "what changed", "refs": ["ref"] } ],
+  "summary": "concise rolling narrative (<=1500 chars) of session context and progress",
+  "critical_tool_calls": [ { "ref": "tool call id", "why": "why this non-file output is needed" } ],
   "pitfalls": [ { "id": "P1", "trigger": "action or condition (e.g. 'closing session while context > 20%')", "consequence": "what fails or happens (e.g. 'triggers another splice')", "status": "active | superseded", "supersedes": "optional prior pitfall id", "paths": ["repo-relative/file.ts"], "evidence_refs": ["ref"] } ],
   "invariants": [ { "statement": "explicit human must/never rule still active", "paths": ["repo-relative/file.ts"], "authority": "human | assistant" } ],
   "key_files": [ { "path": "repo-relative/file.ts", "role": "target | dependency | test | reference" } ],
@@ -69,7 +71,7 @@ function checkpointRules(refNoun: string): string {
   return `Rules:
 1. Items in PREVIOUS STATE are preserved verbatim by code: emit ONLY NEW items from the turns after the previous checkpoint (do NOT re-emit unchanged prior items). Decision (D#) and pitfall (P#) ids are stable: never reuse an existing or retired id for a different item.
 2. If those turns reverse or replace an earlier decision (e.g. D1) or refine/replace an earlier pitfall (e.g. P1), emit the replacement with a fresh id and "supersedes": "D1" / "P1". If an earlier item's condition was satisfied or its phase is finished, re-emit its id with "status": "superseded".
-3. Always emit the full current continuation, rolling_state and topics.
+3. Always emit the full current continuation, rolling_state, summary (concise <=1500-char narrative updating PREVIOUS STATE.summary with high-level context/progress; do not paraphrase decision rationales or pitfall chains), critical_tool_calls (up to 8 non-file tool call ids—e.g. failing tests, stack traces, diagnostic output—still needed for the remaining task; omit plain file reads since key_files are re-read live), and topics.
 4. Record WHY: causes of bugs/incidents, rationale and thresholds behind decisions, exact ids and numbers go in "why" / "critical_context". Record every file changed in "modified_files" and every test/build/lint run with its result in "verification".
 5. Refs are ${refNoun}. Cite them only when you are sure: an unknown ref drops the whole item. "verified" requires a ref to the tool result that shows it; otherwise use "unverified".
 6. Do NOT record transient typos or generic tool errors as pitfalls; only non-obvious root causes or constraints.

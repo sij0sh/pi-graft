@@ -89,15 +89,8 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "idleThresholdPercent": 10,
     "midSessionThresholdPercent": 45,
     "minNewRounds": 2,
-    "notifyOnExtract": false
-  },
-  "brief": {
-    "nativeSummary": "fallback",
-    "nativeSummaryMaxTokens": 2000
-  },
-  "models": {
-    "summary": { "provider": "", "id": "" },
-    "extract": { "provider": "", "id": "" }
+    "notifyOnExtract": false,
+    "model": { "provider": "", "id": "" }
   },
   "splice": {
     "enabled": true,
@@ -113,7 +106,6 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "maxTailTokens": 16000,
     "maxLineageDepth": 16,
     "rememberTimeoutMs": 8000,
-    "compactTakeover": "ledger",
     "compactMaxUncoveredRounds": 8
   }
 }
@@ -121,43 +113,28 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
 
 - `extract` thresholds sit below `splice` ones: record-only checkpoints land
   before a fork or overflow needs them.
-- `models` (all optional; unset/`null`/blank `{ "provider": "", "id": "" }` =
-  inherit session model; blank resets a global value from the project file;
-  half-set pair throws; `thinkingLevel` ∈ off|minimal|low|medium|high|xhigh,
-  default session thinking):
-
-  | Call site                                                | Resolution          | Cache           |
-  | -------------------------------------------------------- | ------------------- | --------------- |
-  | Native summary (fallback brief)                          | `summary` → session | always cold     |
-  | State extraction (`/annotate`, `/splice`, auto, compact) | `extract` → session | warm on session |
-
-  Configured model not in the registry → `model_not_found` (notified /
-  logged); never silently billed to the session model. Target ≠ session model → headroom gated on the smaller window,
-  `coldRisk`, no session id / `thinkingBudgets` sent, and the 4.5 min
-  cache-TTL gate is skipped (session cache irrelevant).
-- Env (split vars; ids may contain `/` `:`): `PI_GRAFT_SUMMARY_*` and
-  `PI_GRAFT_EXTRACT_*`. Both blank = reset to session model; one alone
-  throws naming both.
+- `extract.model` (optional; unset/`null`/blank `{ "provider": "", "id": "" }` =
+  inherit live session model for warm KV cache; blank resets a global value
+  from the project file; half-set pair throws; `thinkingLevel` ∈
+  off|minimal|low|medium|high|xhigh, default session thinking). Configured model
+  not in the registry → `model_not_found` (notified / logged); never silently
+  billed to the session model. Target ≠ session model → headroom gated on the
+  smaller window, `coldRisk`, no session id / `thinkingBudgets` sent, and the
+  4.5 min cache-TTL gate is skipped (session cache irrelevant).
+- Env (split vars; ids may contain `/` `:`): `PI_GRAFT_EXTRACT_PROVIDER`,
+  `PI_GRAFT_EXTRACT_MODEL`, `PI_GRAFT_EXTRACT_THINKING`. Both blank = reset to
+  session model; one alone throws naming both.
 - `splice.onIdle` / `onShutdown` / `onMidSession`: per-trigger `enabled`,
   `thresholdPercent` (required; no flat fallback), `minimumTokens` (absolute
   floor, ANDed with percent; 0 = none), `minRoundsSinceFork` (unset =
   `splice.minRoundsSinceFork`; shutdown default 1 so a resumed session still
-  exits onto a fork). Manual `/splice` and `compactTakeover` ignore these. Env:
+  exits onto a fork). Manual `/splice` ignores these. Env:
   `PI_GRAFT_SPLICE_ON_IDLE`, `_ON_SHUTDOWN`, `_ON_MID_SESSION` (true/false/1/0),
   `PI_GRAFT_SPLICE_IDLE_MIN_TOKENS`, `PI_GRAFT_SPLICE_SHUTDOWN_MIN_TOKENS`.
-- `brief.nativeSummary`: Pi's native compaction summary of the parent span
-  (minus only the post-trim surviving spliced tail) goes into fork Turn 1 under
-  `Earlier context:`. `"fallback"` (default) = only when the ledger is empty,
-  or stale (`> compactMaxUncoveredRounds` uncovered
-  rounds); `"off"` = disabled. Summary failure:
-  brief goes out without it; empty ledger + no summary: no fork. Env
-  `PI_GRAFT_NATIVE_SUMMARY` overrides (bench arms). Prompt asks for 80% of
-  `nativeSummaryMaxTokens` (headroom); clip at 100%.
-  Summary decision labels (`- **D4** (new): `, `### D4: `, `D4.`, en dash) stripped: ledger alone owns D# ids. Fork brief "Settled decisions" also lists retired ids as one-liners (`D1 (superseded by D4): …`).
-- `compactTakeover: "ledger"`: `session_before_compact` returns a ledger
-  summary with Pi's `firstKeptEntryId`. Ledger behind → one cache-warm
-  extraction first (not on overflow). Overflow uses the latest entry; none →
-  native. `"native"` leaves Pi's summarizer alone.
+- `session_before_compact`: zero-LLM overflow shim (`src/compact.ts`). Returns
+  `renderCheckpoint(reduced, "compact")` using Pi's `firstKeptEntryId` when a
+  fresh (or overflow) checkpoint exists; empty or stale non-overflow ledgers
+  return `undefined` so Pi's native compactor handles cold-start edge cases.
 - Splice (fork target) model: `splice.model` > session model (`/model`) >
   Pi's default model. None resolvable → fail closed to native Pi (no fork). The fork target's Pi `api` id
   travels with whichever branch wins (session model: `ctx.model.api`;
@@ -171,13 +148,13 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
 ### Removed compatibility
 
 Pre-v2 config/entry forms are no longer accepted: unknown top-level or
-per-section config keys throw (only `extract|splice|brief|models`), the
-`ledger` block, `pi-reel.json`, flat splice thresholds,
+per-section config keys throw (only `extract|splice`), the `brief`, `models`,
+and `ledger` blocks, `pi-reel.json`, flat splice thresholds,
 `splice.defaultProvider/defaultModel`, and `PI_REEL_*`/`PI_LEDGER_*` env
 vars are not bridged. `pi-graft.v1` session entries are ignored. `/reel`,
 the detached worker/builder/sidecar pipeline, `slices.ts`/`recover_hints`,
-`models.background`/`builder`, and `brief.nativeSummary: "always"` were
-removed. See ADRs 0008 and 0009.
+`models.background`/`builder`/`summary`, and `brief.nativeSummary` were
+removed. See ADRs 0008, 0009, and 0010.
 
 ## Commands
 
