@@ -100,7 +100,26 @@ export function mapThinkingLevel(level: string | undefined): RetconThinking {
 }
 
 const MAX_PRELOAD_FILES = 8;
-const MAX_PRELOAD_BYTES = 20_000;
+const MAX_PRELOAD_BYTES = 12_000;
+const MAX_PRELOAD_SINGLE_FILE_BYTES = 8_000;
+
+const LOCKFILE_NAMES = new Set([
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "Cargo.lock",
+  "uv.lock",
+  "mise.lock",
+  "poetry.lock",
+  "Gemfile.lock",
+  "composer.lock",
+]);
+
+function isLockfile(path: string): boolean {
+  const base = basename(path);
+  return LOCKFILE_NAMES.has(base) || /^bun\.lock/.test(base);
+}
 
 function mentionedInText(path: string, text: string): boolean {
   if (!text) return false;
@@ -141,7 +160,8 @@ function forkFileName(): string {
 
 export async function compileSplicedFork(input: SpliceBuildInput): Promise<SpliceBuildResult> {
   const thinking = mapThinkingLevel(input.thinking);
-  const maxTailTokens = input.maxTailTokens ?? 16_000;
+  // Tail thinking blocks are stripped before prepareTail, so 5_000 budgets real non-thinking transcript.
+  const maxTailTokens = input.maxTailTokens ?? 5_000;
   const loaded = loadLineageEntries(input.sessionFile, input.branch, {
     maxLineageDepth: input.maxLineageDepth ?? 16,
   });
@@ -207,7 +227,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
         ...(rem?.files ?? []),
       ]
         .map((p) => resolveOrientPath(input.cwd, p, aliases))
-        .filter((p): p is string => Boolean(p)),
+        .filter((p): p is string => typeof p === "string" && !isLockfile(p)),
     ),
   ).slice(0, MAX_PRELOAD_FILES);
 
@@ -242,7 +262,11 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     closing_anchor: {
       say: closingLines.join("\n"),
     },
-    options: { maxReadBytes: MAX_PRELOAD_BYTES, prompt_style: "plain" },
+    options: {
+      maxReadBytes: MAX_PRELOAD_BYTES,
+      maxSingleFileBytes: MAX_PRELOAD_SINGLE_FILE_BYTES,
+      prompt_style: "plain",
+    },
   };
 
   const compiled = await compileSession({

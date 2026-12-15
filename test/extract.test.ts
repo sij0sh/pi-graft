@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { AssistantMessage, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
+import { carryFirstCheckpointAnchors, extractBriefCandidates } from "../src/anchors.ts";
 import { buildExtractionPrompt, extractState, reconcileWireMessages } from "../src/extract.ts";
 import { uncoveredWindow } from "../src/lineage.ts";
 import { buildRefIndex } from "../src/schema.ts";
@@ -201,7 +202,107 @@ describe("reconcileWireMessages & extractState", () => {
     const freshPrompt = buildExtractionPrompt(undefined, { rounds: 2 });
     assert.match(freshPrompt, /first checkpoint on this branch/i);
     assert.match(freshPrompt, /authoritative prior state/i);
+    assert.match(freshPrompt, /Emit pitfalls as "active"/i);
+    assert.match(freshPrompt, /combined trigger and concrete failure consequence/i);
     const deltaPrompt = buildExtractionPrompt(makeGraftData(), { rounds: 2 });
     assert.match(deltaPrompt, /emit ONLY NEW items/i);
+    assert.match(deltaPrompt, /Only mark a prior item "status": "superseded"/i);
+  });
+
+  it("carries uncovered opening-brief anchors and unreplaced first-checkpoint superseded pitfalls without leaking mutable status", async () => {
+    const openingBrief = [
+      "Investigate worker crash and finalize rollout.",
+      "",
+      "Open issues (unresolved):",
+      "- Temporary lock file still exists because rollout is pending.",
+      "",
+      "Verified notes:",
+      "- Three shard jobs produced duplicate writes from parent a1b2c3d4 because concurrent workers bypassed the file lock.",
+      "- Parser crashes when header length exceeds 4096 bytes -> truncates payload.",
+      "- Already documented helper keeps src/a.ts tidy.",
+    ].join("\n");
+
+    const candidates = extractBriefCandidates(openingBrief);
+    assert.equal(candidates.length, 2, "mutable Open issues and non-causal notes must be ignored");
+    assert.equal(extractBriefCandidates("Fix the parser in src/a.ts and run tests.").length, 0);
+
+    const branch = [
+      makeUserEntry("u1", null, openingBrief, 10),
+      makeAssistantEntry("a1", "u1", "finished rollout", { ts: 20 }),
+    ];
+    const deltaWithDroppedCauseAndSupersededPitfall = {
+      ...VALID_DELTA,
+      critical_context: [{ text: "Parent a1b2c3d4 had three shard outputs; parser header limit is 4096.", refs: [] }],
+      pitfalls: [
+        {
+          id: "P1",
+          statement: "Closing node while queue > 20% -> previously triggered duplicate flush on stale binary",
+          status: "superseded" as const,
+          paths: [],
+        },
+        {
+          id: "P2",
+          statement: "Old typo pitfall -> caused lint failure",
+          status: "superseded" as const,
+          paths: [],
+        },
+        {
+          id: "P3",
+          statement: "Running without schema check -> breaks CI",
+          supersedes: "P2",
+          status: "active" as const,
+          paths: [],
+        },
+      ],
+    };
+
+    const res = await extractState({
+      cwd: "/tmp/repo",
+      model: makeModel(),
+      thinkingLevel: "off",
+      projection: branch.map((e) => (e as { message: unknown }).message) as never,
+      window: uncoveredWindow(branch),
+      config: { maxTokens: 4_096 },
+      completion: {
+        complete: async () => makeAssistantReply(JSON.stringify(deltaWithDroppedCauseAndSupersededPitfall)),
+      },
+      gitRunner: noGit,
+    });
+
+    assert.equal(res.status, "appended");
+    const ccTexts = res.entry!.critical_context.map((c) => c.text);
+    assert.ok(
+      ccTexts.some((t) => t.includes("concurrent workers bypassed the file lock")),
+      "uncovered causal clause from Verified notes must carry forward",
+    );
+    assert.ok(
+      ccTexts.some((t) => t.includes("queue > 20%") && t.includes("duplicate flush")),
+      "unreplaced causal superseded pitfall on first checkpoint must be preserved in critical_context",
+    );
+    assert.ok(!ccTexts.some((t) => t.includes("Old typo pitfall")), "replaced superseded pitfall must not carry");
+    assert.ok(!ccTexts.some((t) => t.includes("rollout is pending")), "mutable Open issues must never carry");
+
+    // Subsequent checkpoints (previous set) never re-run opening-brief carry-forward.
+    const nextRes = await extractState({
+      cwd: "/tmp/repo",
+      model: makeModel(),
+      thinkingLevel: "off",
+      projection: branch.map((e) => (e as { message: unknown }).message) as never,
+      previous: { entryId: "g0", timestamp: "2026-12-15T00:00:00.000Z", data: makeGraftData() },
+      window: uncoveredWindow(branch),
+      config: { maxTokens: 4_096 },
+      completion: { complete: async () => makeAssistantReply(JSON.stringify(VALID_DELTA)) },
+      gitRunner: noGit,
+    });
+    assert.equal(nextRes.status, "appended");
+    assert.equal(nextRes.entry!.critical_context.length, 0);
+
+    // Direct helper check: respects MAX_CRITICAL_CONTEXT without evicting extracted items.
+    const fullSemantic = makeGraftData({
+      critical_context: Array.from({ length: 16 }, (_, i) => ({ text: `Existing fact ${i}`, refs: [] })),
+    });
+    const capped = carryFirstCheckpointAnchors(fullSemantic, openingBrief, "/tmp/repo");
+    assert.equal(capped.carried, 0);
+    assert.equal(capped.semantic.critical_context.length, 16);
   });
 });

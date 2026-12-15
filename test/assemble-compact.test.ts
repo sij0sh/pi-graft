@@ -180,6 +180,68 @@ describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay",
       assert.doesNotMatch(closingText, /Summary:|Pitfalls:|Never break API|Keep helper pure/);
     });
   });
+
+  it("skips lockfiles from Turn 2a preload and downgrades oversized single-file reads to a header preview", async () => {
+    await withTempDir(async (dir) => {
+      const repoDir = join(dir, "repo");
+      const sessDir = join(dir, "sessions");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      writeFileSync(join(repoDir, "package.json"), JSON.stringify({ name: "repo" }));
+      writeFileSync(join(repoDir, "package-lock.json"), JSON.stringify({ lockfileVersion: 3 }));
+      writeFileSync(join(repoDir, "src/app.ts"), "export const app = 1;\n");
+      writeFileSync(join(repoDir, "src/big.ts"), "export const big = 1;\n".repeat(500));
+
+      const branch = [
+        makeUserEntry("u1", null, "inspect app.ts", 10),
+        makeAssistantEntry("a1", "u1", "ok", { ts: 20 }),
+        makeGraftCustomEntry(
+          "g1",
+          "a1",
+          makeGraftData({
+            coverage_end_id: "a1",
+            key_files: [
+              { path: "src/app.ts", role: "target" },
+              { path: "package-lock.json", role: "target" },
+              { path: "src/big.ts", role: "target" },
+            ],
+            continuation: { goal: "keep app healthy", approach: "", next_step: "inspect src/app.ts" },
+          }),
+        ),
+        makeUserEntry("u2", "g1", "go", 30),
+        makeAssistantEntry("a2", "u2", "done", { ts: 31 }),
+      ] as never;
+
+      const res = await compileSplicedFork({
+        cwd: repoDir,
+        sessionFile: undefined,
+        sessionDir: sessDir,
+        branch,
+        provider: "meta",
+        model: "muse-ember-1.1",
+        thinking: "high",
+        tailRounds: 1,
+      });
+
+      assert.ok(res.files.includes("src/app.ts"));
+      assert.ok(res.files.includes("src/big.ts"));
+      assert.ok(!res.files.includes("package-lock.json"), "lockfiles must stay out of Turn 2a live reads");
+
+      const parsed = parsePiSession(readFileSync(res.fork, "utf8"));
+      const seed = parsed.entries.find((e) => e.type === "custom" && e.customType === ENTRY_CUSTOM_TYPE);
+      assert.ok(seed && isSeedEntry(seed.data));
+      const msgs = parsed.entries.filter((e) => e.type === "message").map((e) => e.message as Record<string, unknown>);
+      const turn1Text = (msgs[0]!.content as Array<{ text: string }>)[0]?.text ?? "";
+      assert.match(turn1Text, /Key files on disk:\n- package-lock\.json \[target\]/);
+
+      const readTexts = msgs
+        .filter((m) => m.role === "toolResult" && m.toolName === "read")
+        .map((m) => JSON.stringify(m.content));
+      assert.ok(readTexts.some((t) => t.includes("export const app = 1;")));
+      const bigRead = readTexts.find((t) => t.includes("export const big = 1;"));
+      assert.ok(bigRead, "oversized target file should still preload a header preview");
+      assert.ok(bigRead.length < 6_000, "oversized single file must downgrade to a header preview, not whole file");
+    });
+  });
 });
 
 describe("compact overflow shim", () => {

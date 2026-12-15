@@ -109,7 +109,7 @@ export function defaultConfig(): GraftConfig {
       suppressedBypassTokens: 8_000,
       idleTailRounds: 4,
       midSessionTailRounds: 4,
-      maxTailTokens: 16_000,
+      maxTailTokens: 5_000,
       maxLineageDepth: 16,
       rememberScript: undefined,
       rememberTimeoutMs: 8_000,

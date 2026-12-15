@@ -14,6 +14,8 @@ const SKIP_DIRS = new Set(["node_modules", ".git", "results"]);
 const RETCON_PKGS = ["retcon", "@retcon/core"];
 
 const LEAF_MODULES = [
+  "src/anchors.ts",
+  "src/extract-prompt.ts",
   "src/schema.ts",
   "src/schema-types.ts",
   "src/schema-parse.ts",

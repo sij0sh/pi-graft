@@ -7,8 +7,9 @@ import { applyEnvOverrides } from "../src/config-env.ts";
 import { withTempDir } from "./_helpers.ts";
 
 describe("config precedence, validation & model roles", () => {
-  it("uses the widened default extraction budget", () => {
+  it("uses the widened default extraction budget and thinking-stripped tail budget", () => {
     assert.equal(defaultConfig().extract.maxTokens, 16_384);
+    assert.equal(defaultConfig().splice.maxTailTokens, 5_000);
   });
 
   it("layers defaults < global < trusted project < env and ignores untrusted project files", async () => {

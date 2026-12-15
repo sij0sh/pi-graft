@@ -103,7 +103,7 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "suppressedBypassTokens": 8000,
     "idleTailRounds": 4,
     "midSessionTailRounds": 4,
-    "maxTailTokens": 16000,
+    "maxTailTokens": 5000,
     "maxLineageDepth": 16,
     "rememberTimeoutMs": 8000,
     "compactMaxUncoveredRounds": 8
