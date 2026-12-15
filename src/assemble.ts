@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
   approxTokens,
@@ -99,19 +99,16 @@ export function mapThinkingLevel(level: string | undefined): RetconThinking {
   }
 }
 
-function roleRank(role: string): number {
-  switch (role) {
-    case "target":
-      return 0;
-    case "dependency":
-      return 1;
-    case "test":
-      return 2;
-    case "reference":
-      return 3;
-    default:
-      return 4;
-  }
+const MAX_PRELOAD_FILES = 8;
+const MAX_PRELOAD_BYTES = 20_000;
+
+function mentionedInText(path: string, text: string): boolean {
+  if (!text) return false;
+  const normalized = path.trim().replace(/^\.\//, "");
+  if (!normalized) return false;
+  if (text.includes(normalized)) return true;
+  const base = basename(normalized);
+  return base.length >= 4 && text.includes(base);
 }
 
 function firstUserGoal(branch: readonly SessionEntry[], cwd: string): string {
@@ -192,20 +189,33 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
   );
   const replayPlugin = createReplayPlugin(recordedCalls);
 
+  const nextStep = forked.continuation.next_step;
   const files = Array.from(
     new Set(
       [
         ...dirtyPaths,
         ...promotedReadPaths,
-        ...[...reduced.key_files]
-          .sort((a, b) => roleRank(a.role) - roleRank(b.role) || a.path.localeCompare(b.path))
-          .map((k) => k.path),
+        ...reduced.modified_files.map((m) => m.path),
+        ...reduced.key_files
+          .filter((k) => k.role === "target")
+          .map((k) => k.path)
+          .sort((a, b) => a.localeCompare(b)),
+        ...reduced.key_files
+          .filter((k) => k.role !== "target" && mentionedInText(k.path, nextStep))
+          .map((k) => k.path)
+          .sort((a, b) => a.localeCompare(b)),
         ...(rem?.files ?? []),
       ]
         .map((p) => resolveOrientPath(input.cwd, p, aliases))
         .filter((p): p is string => Boolean(p)),
     ),
-  ).slice(0, 16);
+  ).slice(0, MAX_PRELOAD_FILES);
+
+  const preloadedSet = new Set(files);
+  const unloadedKeyFiles = forked.key_files.filter((k) => {
+    const resolved = resolveOrientPath(input.cwd, k.path, aliases);
+    return !resolved || !preloadedSet.has(resolved);
+  });
 
   const verifiedPitfalls = (rem?.verifiedPitfalls ?? []).slice(0, 6);
   const branchLine = repo.repo
@@ -214,6 +224,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
   const brief = renderCheckpoint(forked, "fork", {
     goal: rawGoal,
     ...(input.userHint?.trim() ? { focus: input.userHint } : {}),
+    ...(unloadedKeyFiles.length > 0 ? { unloadedKeyFiles } : {}),
   });
   const closingLines = [
     "Context refreshed from session lineage.",
@@ -231,7 +242,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     closing_anchor: {
       say: closingLines.join("\n"),
     },
-    options: { maxReadBytes: 48_000, prompt_style: "plain" },
+    options: { maxReadBytes: MAX_PRELOAD_BYTES, prompt_style: "plain" },
   };
 
   const compiled = await compileSession({

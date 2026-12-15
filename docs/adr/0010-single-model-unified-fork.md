@@ -32,6 +32,15 @@ After ADR 0009 moved state extraction in-process (`src/extract.ts`), `src/native
 - **Extraction budget & truncation retry (updated after r17-045):** `DEFAULT_MAX_TOKENS` rises from `6_144` → `10_240` → `16_384` (clamped to `model.maxTokens`, retry ceiling `24_576`) so high/max-thinking extraction replies do not truncate on attempt 0. The truncation retry prompt is now `previous`-aware and no longer instructs `"only concise NEW delta items"` (which caused `r17-045`'s first-checkpoint retry to drop `D1–D3` from the opening context).
 - Single background model, zero-LLM `compact.ts` shim, and `critical_tool_calls` replay remain as decided above.
 
+## Amendment (benchmark r19 vs native compaction)
+
+`retcon-bench` on `0.2.48` (`deepseek/deepseek-v4.1-flash` high) showed `pi-graft` costing ~1.6× more input tokens than native compaction (`14.8k` vs `9.2k`) and trailing on early recall (`7.00` vs `8.50`) while beating native on late recall (`7.75` vs `7.00`). Seed inspection identified four structural causes, resolved without adding LLM roles or config knobs:
+
+- **Tail thinking-block stripping (`src/lineage.ts`):** `extractTailMessages` strips `thinking` and `redacted_thinking` blocks (and thinking-only assistant turns) from the spliced tail so `plaintext_inject` dialects do not waste `maxTailTokens` on historical scratchpads.
+- **Goal-aware active-file preloading (`src/assemble.ts`, `src/render.ts`):** Turn 2a preloads only active working files (`dirty`, promoted `critical_tool_calls` reads, repo-local `modified_files`, `target` `key_files`, `next_step`-referenced `key_files`, and `remember` impact files) capped at `8` files / `20 KB` (`maxReadBytes: 20_000`), while non-preloaded `key_files` render as a concise `Key files on disk` index in Turn 1. `MAX_COMPLETED` rises from `5` to `12`.
+- **Non-destructive ref hygiene & monotonic merge (`src/schema-refs.ts`, `src/schema-merge.ts`):** `applyRefRules` strips unknown refs from semantic items without deleting the items (preserving `verified → unverified` downgrade and strict `critical_tool_calls` filtering); `rolling_state.completed` merges monotonically (deduped union capped at `MAX_ROLLING_ITEMS`).
+- **First-checkpoint & provenance guidance (`src/extract.ts`):** `checkpointRules` adapts Rule 1 when `previous` is absent (full-session capture treating any opening brief as authoritative prior state), keeps `summary` narrative-only, and explicitly requires provenance ID chains, root-cause mechanisms/counts, and direct imperatives for safe-state / leave-alone decisions.
+
 ## Consequences
 
 - Removes ~400+ LoC of dual-model and dual-compactor machinery (`src/native-summary.ts`, `brief`/`models` config, `compact.ts` refresh path).

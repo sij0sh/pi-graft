@@ -248,10 +248,27 @@ export interface TailMessages {
   touchedPaths: string[];
 }
 
+export function stripTailThinking(messages: readonly Msg[]): Msg[] {
+  const out: Msg[] = [];
+  for (const m of messages) {
+    if (m.role !== "assistant" || !Array.isArray(m.content)) {
+      out.push(m);
+      continue;
+    }
+    const content = m.content.filter((b) => {
+      const t = (b as { type?: unknown })?.type;
+      return t !== "thinking" && t !== "redacted_thinking";
+    });
+    if (content.length === 0) continue;
+    out.push({ ...m, content } as Msg);
+  }
+  return out;
+}
+
 /**
  * Last `rounds` complete rounds (each starts at a user message) after the
- * latest splice-seed watermark, as raw messages, minus a stopped run's aborted/errored partial reply. Orphaned
- * results and dangling calls are left to retcon `prepareTail`.
+ * latest splice-seed watermark, as raw messages, minus a stopped run's aborted/errored partial reply
+ * and historical thinking blocks. Orphaned results and dangling calls are left to retcon `prepareTail`.
  */
 export function extractTailMessages(branch: readonly SessionEntry[], rounds: number): TailMessages {
   if (rounds <= 0) return { messages: [], touchedPaths: [] };
@@ -262,7 +279,7 @@ export function extractTailMessages(branch: readonly SessionEntry[], rounds: num
     .slice(start)
     .filter((e) => e.type === "message")
     .map((e) => (e as { message: unknown }).message as Msg);
-  const tail = stripAbortedTail(tailRounds(msgs, rounds));
+  const tail = stripTailThinking(stripAbortedTail(tailRounds(msgs, rounds)));
   return { messages: tail, touchedPaths: toolCallPaths(tail) };
 }
 

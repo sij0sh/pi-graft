@@ -18,9 +18,11 @@ export interface CheckpointRenderOptions {
   uncoveredRounds?: number;
   /** Extra pitfall lines (e.g. `remember` verified pitfalls). */
   extraPitfalls?: readonly string[];
+  /** fork: key_files not preloaded in Turn 2a, rendered as a lightweight path index. */
+  unloadedKeyFiles?: readonly ReducedGraft["key_files"][number][];
 }
 
-const MAX_COMPLETED = 5;
+const MAX_COMPLETED = 12;
 
 const bullets = (items: readonly string[]): string => items.map((x) => `- ${x}`).join("\n");
 
@@ -120,7 +122,14 @@ export function renderCheckpoint(
   // 10. Summary (placed after Pitfalls so narrative prose never dilutes causal pitfalls or decisions)
   if (reduced.summary.trim()) block("Summary", reduced.summary.trim());
 
-  if (!fork) {
+  if (fork) {
+    if (opts.unloadedKeyFiles && opts.unloadedKeyFiles.length > 0) {
+      list(
+        "Key files on disk",
+        opts.unloadedKeyFiles.map((k) => `${k.path} [${k.role}]`),
+      );
+    }
+  } else {
     list(
       "Key files",
       reduced.key_files.map((k) => `${k.path} [${k.role}]`),

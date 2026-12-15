@@ -28,6 +28,8 @@ describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay",
       writeFileSync(join(repoDir, "package.json"), JSON.stringify({ name: "@org/my-pkg" }));
       writeFileSync(join(repoDir, "src/app.ts"), "export const answer = 42;\n");
       writeFileSync(join(repoDir, "src/promoted.ts"), "export const fresh = true;\n");
+      writeFileSync(join(repoDir, "src/dep.ts"), "export const dep = 1;\n");
+      writeFileSync(join(repoDir, "src/next.ts"), "export const next = 2;\n");
 
       // Orient path: strips matching repo alias, rejects traversal
       assert.equal(resolveOrientPath(repoDir, "my-pkg/src/app.ts"), "src/app.ts");
@@ -80,7 +82,11 @@ describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay",
           "tr-bash",
           makeGraftData({
             coverage_end_id: "tr-bash",
-            key_files: [{ path: "src/app.ts", role: "target" }],
+            key_files: [
+              { path: "src/app.ts", role: "target" },
+              { path: "src/dep.ts", role: "dependency" },
+              { path: "src/next.ts", role: "reference" },
+            ],
             invariants: [
               { statement: "Never break API", paths: [], authority: "human" },
               { statement: "Keep helper pure", paths: [], authority: "assistant" },
@@ -92,7 +98,7 @@ describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay",
               { ref: "tr-bash", why: "failing test output" },
               { ref: "tr-tail", why: "already in tail" },
             ],
-            continuation: { goal: "refactor app", approach: "keep simple", next_step: "ship" },
+            continuation: { goal: "refactor app", approach: "keep simple", next_step: "update src/next.ts and ship" },
           }),
         ),
         makeUserEntry("u2", "g1", "check status", 30),
@@ -132,6 +138,8 @@ describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay",
       assert.equal(res.thinkingStripped, true);
       assert.ok(res.files.includes("src/app.ts"));
       assert.ok(res.files.includes("src/promoted.ts"), "critical read call should promote to Turn 2a live read");
+      assert.ok(res.files.includes("src/next.ts"), "key_file named in next_step should preload");
+      assert.ok(!res.files.includes("src/dep.ts"), "unrelated dependency key_file should stay out of Turn 2a");
 
       const parsed = parsePiSession(readFileSync(res.fork, "utf8"));
       const seed = parsed.entries.find((e) => e.type === "custom" && e.customType === ENTRY_CUSTOM_TYPE);
@@ -144,6 +152,7 @@ describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay",
       assert.match(turn1Text, /Keep helper pure \(assistant-derived\)/);
       assert.match(turn1Text, /Pitfalls:/);
       assert.match(turn1Text, /Summary:\nInvestigated failing test suite in app\./);
+      assert.match(turn1Text, /Key files on disk:\n- src\/dep\.ts \[dependency\]/);
       assert.ok(
         turn1Text.indexOf("Pitfalls:") < turn1Text.indexOf("Summary:"),
         "Summary must follow Pitfalls in Turn 1",
@@ -167,7 +176,7 @@ describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay",
       const closingText = JSON.stringify(closing!.content);
       assert.match(closingText, /Context refreshed from session lineage\./);
       assert.match(closingText, /- Branch:/);
-      assert.match(closingText, /- Next: ship/);
+      assert.match(closingText, /- Next: update src\/next\.ts and ship/);
       assert.doesNotMatch(closingText, /Summary:|Pitfalls:|Never break API|Keep helper pure/);
     });
   });

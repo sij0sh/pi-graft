@@ -43,6 +43,42 @@ describe("pi-session & lineage walking", () => {
     ];
     const tail = extractTailMessages(branch, 4);
     assert.equal(tail.messages.length, 2); // u1 + a1 only (syn1/syn2 skipped, a2 stripped)
+
+    const branchWithThinking = [
+      makeUserEntry("u1", null, "ask", 1),
+      {
+        type: "message",
+        id: "a-think-only",
+        parentId: "u1",
+        timestamp: new Date(2).toISOString(),
+        message: {
+          role: "assistant",
+          content: [{ type: "thinking", thinking: "pure scratchpad" }],
+          stopReason: "stop",
+          timestamp: 2,
+        },
+      },
+      {
+        type: "message",
+        id: "a-mixed",
+        parentId: "a-think-only",
+        timestamp: new Date(3).toISOString(),
+        message: {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "secret reasoning" },
+            { type: "redacted_thinking", data: "xyz" },
+            { type: "text", text: "visible answer" },
+          ],
+          stopReason: "stop",
+          timestamp: 3,
+        },
+      },
+    ] as never;
+    const strippedTail = extractTailMessages(branchWithThinking, 4);
+    assert.equal(strippedTail.messages.length, 2);
+    const mixed = strippedTail.messages[1] as { content: Array<{ type: string; text?: string }> };
+    assert.deepEqual(mixed.content, [{ type: "text", text: "visible answer" }]);
   });
 
   it("folds parentSession ancestry and counts uncovered rounds on the live branch", async () => {

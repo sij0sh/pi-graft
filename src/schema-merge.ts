@@ -18,6 +18,7 @@ import {
   MAX_INVARIANTS,
   MAX_KEY_FILES,
   MAX_MODIFIED_FILES,
+  MAX_ROLLING_ITEMS,
   MAX_TOPICS,
   MAX_VERIFICATION,
   type ModifiedFile,
@@ -200,9 +201,19 @@ export function mergeGraftFields(
   for (const item of delta.key_files) keyFilesByPath.set(item.path, item);
   const key_files = Array.from(keyFilesByPath.values()).slice(-MAX_KEY_FILES);
 
+  const mergeCompleted = (prev: readonly string[], next: readonly string[]): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of [...prev, ...next]) {
+      if (!item || seen.has(item)) continue;
+      seen.add(item);
+      out.push(item);
+    }
+    return out.slice(-MAX_ROLLING_ITEMS);
+  };
+
   const rolling_state = {
-    completed:
-      delta.rolling_state.completed.length > 0 ? delta.rolling_state.completed : previous.rolling_state.completed,
+    completed: mergeCompleted(previous.rolling_state.completed, delta.rolling_state.completed),
     in_progress: delta.rolling_state.in_progress,
     open_issues: delta.rolling_state.open_issues,
   };

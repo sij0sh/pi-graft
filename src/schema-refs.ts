@@ -38,7 +38,9 @@ export interface RefRuleReport {
 
 /**
  * Code-side evidence rules (no LLM):
- *  - any ref unknown to `index` rejects its item; known refs canonicalize to entry ids;
+ *  - any ref unknown to `index` is stripped from semantic items (counting toward `rejected`)
+ *    and known refs canonicalize to entry ids;
+ *  - `critical_tool_calls` still drops any item whose ref cannot resolve to a toolResult/bashExecution;
  *  - `verified` needs ≥1 ref onto a toolResult entry, else `unverified`.
  * Without an index refs cannot be checked: they are kept as given and every
  * `verified` claim is downgraded.
@@ -48,27 +50,30 @@ export function applyRefRules(
   index: RefIndex | undefined,
 ): { delta: GraftDeltaFields; report: RefRuleReport } {
   const report: RefRuleReport = { rejected: 0, downgraded: 0 };
-  const resolve = (refs: readonly string[] | undefined): { ok: boolean; refs: string[]; evidence: boolean } => {
+  const resolve = (
+    refs: readonly string[] | undefined,
+  ): { refs: string[]; rejectedCount: number; evidence: boolean } => {
     const list = refs ?? [];
-    if (!index) return { ok: true, refs: [...list], evidence: false };
+    if (!index) return { refs: [...list], rejectedCount: 0, evidence: false };
     const out: string[] = [];
+    let rejectedCount = 0;
     let evidence = false;
     for (const ref of list) {
       const target = index.get(ref);
-      if (!target) return { ok: false, refs: [], evidence: false };
+      if (!target) {
+        rejectedCount += 1;
+        continue;
+      }
       if (!out.includes(target.entryId)) out.push(target.entryId);
       if (EVIDENCE_ROLES.has(target.role)) evidence = true;
     }
-    return { ok: true, refs: out, evidence };
+    return { refs: out, rejectedCount, evidence };
   };
   const keep = <T>(items: readonly T[], get: (t: T) => string[] | undefined, set: (t: T, refs: string[]) => T): T[] => {
     const out: T[] = [];
     for (const item of items) {
       const r = resolve(get(item));
-      if (!r.ok) {
-        report.rejected += 1;
-        continue;
-      }
+      report.rejected += r.rejectedCount;
       out.push(get(item) === undefined ? item : set(item, r.refs));
     }
     return out;
@@ -78,10 +83,7 @@ export function applyRefRules(
   const verification: VerificationItem[] = [];
   for (const item of delta.verification) {
     const r = resolve(item.refs);
-    if (!r.ok) {
-      report.rejected += 1;
-      continue;
-    }
+    report.rejected += r.rejectedCount;
     let status = item.status;
     if (status === "verified" && !r.evidence) {
       status = "unverified";
@@ -94,7 +96,7 @@ export function applyRefRules(
   const seenToolRefs = new Set<string>();
   for (const item of delta.critical_tool_calls) {
     const r = resolve([item.ref]);
-    if (!r.ok || (index && !r.evidence) || !r.refs[0]) {
+    if (r.rejectedCount > 0 || (index && !r.evidence) || !r.refs[0]) {
       report.rejected += 1;
       continue;
     }

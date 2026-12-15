@@ -57,20 +57,25 @@ describe("evidence refs & causal pitfalls", () => {
     const delta = makeDelta({
       decisions: [
         { id: "D1", statement: "kept", status: "active", paths: [], evidence_refs: ["call-1"] },
-        { id: "D2", statement: "hallucinated", status: "active", paths: [], evidence_refs: ["nope"] },
+        { id: "D2", statement: "unknown-ref-kept", status: "active", paths: [], evidence_refs: ["nope"] },
       ],
       verification: [
         { text: "unit suite", status: "verified", command: "npm test", result: "10/10", refs: ["call-1"] },
         { text: "claimed only", status: "verified", refs: ["u1"] },
       ],
+      critical_tool_calls: [{ ref: "nope", why: "unresolvable" }],
     });
     const { delta: checked, report } = applyRefRules(delta, index);
-    assert.equal(report.rejected, 1);
+    assert.equal(report.rejected, 2); // 1 stripped ref on D2 + 1 dropped critical_tool_call
     assert.equal(report.downgraded, 1);
     assert.deepEqual(
       checked.decisions.map((d) => [d.id, d.evidence_refs]),
-      [["D1", ["tr1"]]],
+      [
+        ["D1", ["tr1"]],
+        ["D2", []],
+      ],
     );
+    assert.equal(checked.critical_tool_calls.length, 0);
     assert.deepEqual(
       checked.verification.map((v) => [v.text, v.status, v.refs]),
       [
@@ -115,9 +120,19 @@ describe("merge, human-authority lock, seed reset & fork selection", () => {
         ],
         pitfalls: [{ id: "P1", statement: "", status: "superseded", paths: [] }],
         invariants: [{ statement: "Assistant rule without human", paths: ["src/db.ts"], authority: "assistant" }],
+        rolling_state: { completed: ["step 2"], in_progress: [], open_issues: [] },
       }),
       false,
     );
+
+    const step3 = mergeGraftFields(
+      step2,
+      makeDelta({
+        rolling_state: { completed: ["step 2", "step 3"], in_progress: [], open_issues: [] },
+      }),
+      false,
+    );
+    assert.deepEqual(step3.rolling_state.completed, ["step 2", "step 3"]);
 
     assert.equal(step2.decisions.find((d) => d.id === "D1")?.status, "superseded");
     assert.equal(step2.decisions.find((d) => d.statement === "Conflicting reuse")?.id, "D2");

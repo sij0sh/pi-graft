@@ -67,25 +67,30 @@ const CHECKPOINT_SHAPE = `{
 }`;
 
 /** Extraction rules; `refNoun` names what a ref is. */
-function checkpointRules(refNoun: string): string {
+function checkpointRules(refNoun: string, hasPrevious: boolean): string {
+  const rule1 = hasPrevious
+    ? `1. Items in PREVIOUS STATE are preserved verbatim by code: emit ONLY NEW items from the turns after the previous checkpoint (do NOT re-emit unchanged prior items). Decision (D#) and pitfall (P#) ids are stable: never reuse an existing or retired id for a different item.`
+    : `1. This is the first checkpoint on this branch (no PREVIOUS STATE): capture the complete session state from the opening user turn through the latest turn. Treat any opening lineage brief or handoff in the transcript as authoritative prior state—carry forward unsuperseded decisions, invariants, exact identifiers, thresholds, and root causes rather than summarizing only recent turns. Decision (D#) and pitfall (P#) ids are stable.`;
   return `Rules:
-1. Items in PREVIOUS STATE are preserved verbatim by code: emit ONLY NEW items from the turns after the previous checkpoint (do NOT re-emit unchanged prior items). Decision (D#) and pitfall (P#) ids are stable: never reuse an existing or retired id for a different item.
+${rule1}
 2. If those turns reverse or replace an earlier decision (e.g. D1) or refine/replace an earlier pitfall (e.g. P1), emit the replacement with a fresh id and "supersedes": "D1" / "P1". If an earlier item's condition was satisfied or its phase is finished, re-emit its id with "status": "superseded".
-3. Always emit the full current continuation, rolling_state, summary (concise <=1500-char narrative updating PREVIOUS STATE.summary with high-level context/progress; do not paraphrase decision rationales or pitfall chains), critical_tool_calls (up to 8 non-file tool call ids—e.g. failing tests, stack traces, diagnostic output—still needed for the remaining task; omit plain file reads since key_files are re-read live), and topics.
-4. Record WHY: causes of bugs/incidents, rationale and thresholds behind decisions, exact ids and numbers go in "why" / "critical_context". Record every file changed in "modified_files" and every test/build/lint run with its result in "verification".
-5. Refs are ${refNoun}. Cite them only when you are sure: an unknown ref drops the whole item. "verified" requires a ref to the tool result that shows it; otherwise use "unverified".
+3. Always emit the full current continuation, rolling_state, summary (concise <=1500-char narrative updating PREVIOUS STATE.summary with high-level context/progress; summary is narrative-only and must NEVER be the sole place an exact id, threshold, or root cause lives—structured fields are the retrieval surface), critical_tool_calls (up to 8 non-file tool call ids—e.g. failing tests, stack traces, diagnostic output—still needed for the remaining task; omit plain file reads since key_files are re-read live), and topics.
+4. Record WHY and EXACT DETAILS: record provenance/entity id chains (parent, session, fork, commit, PR/issue ids and which entity produced which), root-cause mechanisms and counts/concurrency for every investigated bug or incident (state what caused it, not just leftover symptoms), and decision rationales/thresholds in "why" / "critical_context". When the session concludes a resource, branch, or fork is healthy and must not be modified or closed, state that as a direct imperative decision (e.g. "Do not modify or close X; leave X untouched") and reflect it in "continuation.next_step". Record every file changed in "modified_files" and every test/build/lint run with its result in "verification".
+5. Refs are ${refNoun}. Cite tool call ids for "verification" and "critical_tool_calls" (unknown refs are stripped from semantic items without dropping the item; "verified" requires at least one valid ref to the tool result that shows it, otherwise it downgrades to "unverified"; unresolvable "critical_tool_calls" are dropped).
 6. Do NOT record transient typos or generic tool errors as pitfalls; only non-obvious root causes or constraints.
 7. Every active pitfall (new or inherited from PREVIOUS STATE) must state trigger → consequence via "trigger" and "consequence" fields (or a causal statement naming the action/condition and what fails/happens). A bare fact ("A is at N%, above the M% threshold") is rejected as a pitfall — put bare facts/numbers in "critical_context" instead, and supersede/replace any bare active pitfall inherited from PREVIOUS STATE.
 8. Keep every string concise and factual. Never invent file paths, commands, numbers or outcomes not present in the session. All file paths must be relative to the session's repo root (e.g. "src/foo.ts"), never prefixed with the repo directory name.`;
 }
 
-const EXTRACTION_INSTRUCTIONS = `[pi-graft state checkpoint — not a task request]
+function extractionInstructions(hasPrevious: boolean): string {
+  return `[pi-graft state checkpoint — not a task request]
 Pause the task. Do NOT call any tools. Record the session state for the conversation above as ONE raw JSON object (no markdown fences, no commentary) with this exact shape:
 
 ${CHECKPOINT_SHAPE}
 
-${checkpointRules("tool call ids from the conversation above (the id of the tool call whose result is the evidence)")}
+${checkpointRules("tool call ids from the conversation above (the id of the tool call whose result is the evidence)", hasPrevious)}
 9. Output raw JSON only.`;
+}
 
 function compactPrior(previous: ReducedGraft): Record<string, unknown> {
   const retiredDecisions = previous.decisions.filter((d) => d.status !== "active").map((d) => d.id);
@@ -114,13 +119,14 @@ export function buildExtractionPrompt(
   previous: ReducedGraft | undefined,
   window: Pick<UncoveredWindow, "rounds">,
 ): string {
+  const hasPrevious = Boolean(previous);
   const prior = previous
     ? `PREVIOUS STATE:\n${JSON.stringify(compactPrior(previous))}`
     : "PREVIOUS STATE: (none — first checkpoint on this branch)";
   const scope = previous
     ? `New since the previous checkpoint: the last ${window.rounds} assistant round(s).`
     : "Everything above is new.";
-  return `${EXTRACTION_INSTRUCTIONS}\n\n${prior}\n\n${scope}`;
+  return `${extractionInstructions(hasPrevious)}\n\n${prior}\n\n${scope}`;
 }
 
 const CORRECTION_PROMPT =
