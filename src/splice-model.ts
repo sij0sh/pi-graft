@@ -1,9 +1,10 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { compileSplicedFork } from "./assemble.ts";
-import type { AutoTrigger } from "./commands.ts";
 import type { ModelPair, SpliceConfig } from "./config.ts";
 import type { RecordOutcome, RecordReason } from "./record.ts";
 import type { switchToFork } from "./switch.ts";
+
+export type AutoTrigger = "idle" | "mid_session";
 
 export function defaultGetPiDefaults(pi: ExtensionAPI): ModelPair | undefined {
   const settings = pi.getSettings();
@@ -52,7 +53,7 @@ export function resolveSpliceModel(
 
 export interface SpliceState {
   spliceInFlight: boolean;
-  /** Set for the whole `/splice --auto` run, incl. abort + waitForIdle, before spliceInFlight. */
+  /** Set for the whole auto-splice run, incl. abort + waitForIdle, before spliceInFlight. */
   autoSpliceActive: boolean;
   newRoundsSinceFork: number;
   suppressedUntilTokens: number | undefined;

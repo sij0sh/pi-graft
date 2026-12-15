@@ -3,7 +3,7 @@
  * this module decides only, so the anti-loop state machine is unit-covered.
  */
 
-export type TriggerKind = "manual" | "idle" | "shutdown" | "mid_session";
+export type TriggerKind = "idle" | "shutdown" | "mid_session";
 
 /** Per-trigger gate; `thresholdPercent` is required (no flat fallback). */
 export interface TriggerGate {
@@ -23,11 +23,10 @@ export interface TriggerThresholds {
   onMidSession: TriggerGate;
 }
 
-function gateFor(kind: TriggerKind, t: TriggerThresholds): TriggerGate | undefined {
+function gateFor(kind: TriggerKind, t: TriggerThresholds): TriggerGate {
   if (kind === "idle") return t.onIdle;
   if (kind === "shutdown") return t.onShutdown;
-  if (kind === "mid_session") return t.onMidSession;
-  return undefined;
+  return t.onMidSession;
 }
 
 export interface TriggerSnapshot {
@@ -51,27 +50,20 @@ export function checkPreconditions(
   thresholds: TriggerThresholds,
 ): TriggerDecision {
   const gate = gateFor(kind, thresholds);
-  if (gate?.enabled === false) return { fire: false, reason: "trigger_disabled" };
-  if (kind !== "manual" && snap.failedAtLeafId === snap.leafId) {
+  if (gate.enabled === false) return { fire: false, reason: "trigger_disabled" };
+  if (snap.failedAtLeafId === snap.leafId) {
     return { fire: false, reason: "backoff_same_leaf" };
   }
-  if (kind !== "manual" && snap.newRoundsSinceFork < (gate?.minRoundsSinceFork ?? thresholds.minRoundsSinceFork)) {
+  if (snap.newRoundsSinceFork < (gate.minRoundsSinceFork ?? thresholds.minRoundsSinceFork)) {
     return { fire: false, reason: "fresh_fork_immunity" };
   }
-  if (
-    kind !== "manual" &&
-    snap.suppressedUntilTokens !== undefined &&
-    snap.tokens !== null &&
-    snap.tokens < snap.suppressedUntilTokens
-  ) {
+  if (snap.suppressedUntilTokens !== undefined && snap.tokens !== null && snap.tokens < snap.suppressedUntilTokens) {
     return { fire: false, reason: "suppressed_no_shrinkage" };
   }
-  if (kind === "manual") return { fire: true, reason: "gates_passed" };
-  const percent = gate!.thresholdPercent;
-  if (snap.percent === null || snap.percent < percent) {
+  if (snap.percent === null || snap.percent < gate.thresholdPercent) {
     return { fire: false, reason: `below_${kind}_threshold` };
   }
-  const floor = gate?.minimumTokens ?? 0;
+  const floor = gate.minimumTokens ?? 0;
   if (floor > 0 && (snap.tokens === null || snap.tokens < floor)) {
     return { fire: false, reason: "below_minimum_tokens" };
   }

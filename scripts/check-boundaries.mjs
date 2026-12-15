@@ -44,7 +44,6 @@ const LEAF_PIPELINE = [
   "src/splice-model.ts",
   "src/fork-gate.ts",
   "src/orient.ts",
-  "src/commands.ts",
   "src/remember-plugin.ts",
   "src/record.ts",
   "src/replay.ts",

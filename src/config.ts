@@ -52,7 +52,7 @@ export interface SpliceTriggerConfig {
 
 export interface SpliceConfig {
   enabled: boolean;
-  /** `agent_settled` → `/splice --auto` → live `switchSession` onto the fork. */
+  /** `agent_settled` → internal auto-splice → live `switchSession` onto the fork. */
   onIdle: SpliceTriggerConfig;
   /** `session_shutdown` → leaves the fork on disk for `pi --continue`. */
   onShutdown: SpliceTriggerConfig;

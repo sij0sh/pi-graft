@@ -11,7 +11,6 @@
 flowchart TD
     PI["Pi Host (ExtensionAPI + SessionManager + auth.json)"]
     IDX["src/index.ts (hooks, record step, triggers)"]
-    CMD["src/commands.ts (/splice, /annotate, /graft)"]
     SPL["src/splice.ts (splice orchestration)"]
     EXT["src/extract.ts (cache-warm extraction)"]
     ASM["src/assemble.ts (lineage fold + retcon.compileSession + seed)"]
@@ -35,7 +34,6 @@ flowchart TD
     RETCON["retcon (session compiler)"]
 
     PI --> IDX
-    IDX --> CMD
     IDX --> SPL
     SPL --> GRD
     SPL --> SWT
@@ -72,6 +70,6 @@ These are enforced by `npm run arch` ([scripts/check-boundaries.mjs](../scripts/
 - **Extract:** the input is `convertToLlm(snapshot ⊕ projection tail)` plus one user prompt. The snapshot comes from the `context_with_system` hook, so other extensions' transforms are included; the projection fills in what arrived after it. Options: the session's model, `reasoning`, `sessionId` and `thinkingBudgets`, with `disableContinuation: true`.
 - **Record:** shared `finalizeCheckpoint` (`applyRefRules` → `mergeGraftFields`, human-authority lock) + `stampGraftEntry`, then `pi.appendEntry("pi-graft.v2")`. In-process `extractState` is the sole producer.
 - **Compile:** reads the branch again so it includes the new entry, then `compileSplicedFork`: lineage fold → `CuratedCheckpoint` → `retcon.compileSession({tail, refreshTailReads})` → `seedFork` watermark.
-- **Switch:** mid-session it uses `abort` → `waitForIdle` → `switchSession` → resume. Automatic triggers dispatch `/splice --auto` to get a command context.
-- **Compaction takeover:** refresh (unless overflow) → `renderLedgerSummary` with Pi's `firstKeptEntryId`. An empty or stale ledger defers to native compaction. `session_compact` resets usage-derived thresholds (mid-session bands, suppression floor).
+- **Switch:** mid-session it uses `abort` → `waitForIdle` → `switchSession` → resume. Automatic triggers dispatch internal `/pi-graft-auto --auto` to get a command context.
+- **Compaction takeover:** zero-LLM `renderCheckpoint` summary from the latest ledger with Pi's `firstKeptEntryId`. An empty or stale ledger defers to native compaction. `session_compact` resets usage-derived thresholds (mid-session bands, suppression floor).
 - **Lineage:** `pi-session.ts` walks `parentId` chains across `parentSession` files, so abandoned `/tree` branches never leak in.

@@ -42,7 +42,6 @@ export interface SpliceBuildInput {
   /** Pi thinking level; mapped onto retcon's narrower scale. */
   thinking: string;
   tailRounds: number;
-  userHint?: string;
   rememberScript?: string;
   rememberTimeoutMs?: number;
   maxTailTokens?: number;
@@ -187,7 +186,6 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
   const rawGoal =
     (reduced.continuation.goal.trim() ? reduced.continuation.goal : "") ||
     firstUserGoal(input.branch, input.cwd) ||
-    (input.userHint?.trim() ? input.userHint.trim() : "") ||
     "Continue current session work.";
 
   const rem = input.rememberScript
@@ -243,7 +241,6 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     : "non-git";
   const brief = renderCheckpoint(forked, "fork", {
     goal: rawGoal,
-    ...(input.userHint?.trim() ? { focus: input.userHint } : {}),
     ...(unloadedKeyFiles.length > 0 ? { unloadedKeyFiles } : {}),
   });
   const closingLines = [

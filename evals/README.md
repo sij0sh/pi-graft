@@ -52,11 +52,14 @@ One JSON file per scenario: `evals/scenario-<name>.json`.
 
 ```json
 {
-  "name": "extract-annotation",
+  "name": "extract-idle",
   "description": "what this proves",
   "requiresModel": true,
-  "config": { "extract": { "enabled": true }, "splice": { "enabled": false } },
-  "prompts": ["first turn", "second turn", "/annotate --force"],
+  "config": {
+    "extract": { "enabled": true, "idleThresholdPercent": 1, "minNewRounds": 1 },
+    "splice": { "enabled": false }
+  },
+  "prompts": ["first turn", "second turn"],
   "expect": [
     { "kind": "exitCode", "value": 0 },
     { "kind": "sessionFileExists" },
@@ -93,17 +96,13 @@ pi version, model, git sha), `transcript.md`, and copies of the session
 `evals/results/results.jsonl` and regenerates `evals/results/SUMMARY.md`
 (latest table). The console prints one line per scenario plus a totals line.
 
-## Starter scenarios
+## Scenarios
 
-| scenario             | proves (live)                                                                                          |
-| -------------------- | ------------------------------------------------------------------------------------------------------ |
-| `graft-status-empty` | `/graft` on a fresh session reports pi-graft state and writes no `pi-graft.v2` entry                   |
-| `extract-annotation` | two turns + `/annotate --force` records (cache-warm) a `pi-graft.v2` custom entry to the session file  |
-| `splice-manual`      | `/splice` after a seeded turn exits cleanly with the session intact (fork mention is a soft assertion) |
-
-All assert on **session-file artifacts** (`customType: "pi-graft.v2"` lines in
-the recorded JSONL), never on mocks — the FakeHost unit tests in `test/`
-already cover logic; these cover the real wiring.
+`pi-graft` is trigger-driven with no user-facing slash commands, so scenarios
+assert on **session-file artifacts** (`customType: "pi-graft.v2"` lines in
+the recorded JSONL) after ordinary prompts with lowered thresholds, never on
+mocks — the FakeHost unit tests in `test/` already cover logic; scenarios
+cover the real wiring. Add files named `scenario-<name>.json` in `evals/`.
 
 ## Design decisions
 
@@ -132,9 +131,3 @@ already cover logic; these cover the real wiring.
   every result so drift is visible.
 - **Flaky by nature:** model wording varies; keep wording-sensitive assertions
   `soft` and assert on structural artifacts (entry presence, exit codes).
-- Observed while probing (pi 1.8.0, no credentials): a credential-less
-  `pi -p "/graft"` run surfaced an unhandled extension error
-  (`This extension ctx is stale after session replacement...` from the ledger
-  `session_start` path) and wrote no session file. Untouched here (`src/` is
-  out of scope), but a live `/graft` eval will confirm or deny it under real
-  conditions — check the recorded `stderrTail` in `result.json`.

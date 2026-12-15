@@ -326,7 +326,7 @@ export function makeMockHost(
   } as unknown as ExtensionCommandContext;
 
   // Event handlers get a context without switchSession (Pi only exposes it
-  // on command context); auto-splice must dispatch /splice --auto to get one.
+  // on command context); auto-splice must dispatch /pi-graft-auto --auto to get one.
   const eventCtx = { ...(ctx as unknown as Record<string, unknown>) } as unknown as Record<string, unknown>;
   delete eventCtx.switchSession;
 

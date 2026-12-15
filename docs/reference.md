@@ -128,7 +128,7 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
   `thresholdPercent` (required; no flat fallback), `minimumTokens` (absolute
   floor, ANDed with percent; 0 = none), `minRoundsSinceFork` (unset =
   `splice.minRoundsSinceFork`; shutdown default 1 so a resumed session still
-  exits onto a fork). Manual `/splice` ignores these. Env:
+  exits onto a fork). Env:
   `PI_GRAFT_SPLICE_ON_IDLE`, `_ON_SHUTDOWN`, `_ON_MID_SESSION` (true/false/1/0),
   `PI_GRAFT_SPLICE_IDLE_MIN_TOKENS`, `PI_GRAFT_SPLICE_SHUTDOWN_MIN_TOKENS`.
 - `session_before_compact`: zero-LLM overflow shim (`src/compact.ts`). Returns
@@ -156,23 +156,16 @@ the detached worker/builder/sidecar pipeline, `slices.ts`/`recover_hints`,
 `models.background`/`builder`/`summary`, and `brief.nativeSummary` were
 removed. See ADRs 0008, 0009, and 0010.
 
-## Commands
-
-- `/graft` — latest ledger entry: goal, next step, counts,
-  uncovered rounds.
-- `/annotate [--force]` — record a checkpoint now; reports cache-hit %.
-- `/splice [focus]` (alias `/fork-compact`) — record → compile → switch now.
-- `/splice --dry [focus]` — compile + report, delete fork, no switch.
-- `/splice --auto` — internal dispatch target (<60s TTL); stray text swallowed.
-
 ## Triggers
+
+Trigger-driven; the only registered command is the internal `pi-graft-auto --auto` dispatch target (<60s TTL, stray text swallowed).
 
 | Event                    | Action                                                                                                                                                |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `agent_settled`          | `splice.onIdle` gates pass → splice (live `switchSession`); else ≥ `extract.idleThresholdPercent` + `minNewRounds` → record-only (in-process)         |
 | `turn_end`               | `splice.onMidSession` gates pass → stop run, splice, resume; else ≥ `extract.midSessionThresholdPercent` → record-only once per 10% band (in-process) |
 | `session_shutdown`       | `splice.onShutdown` gates pass → bounded in-process extract (3s cap, skipped if cache cold) + write-only fork for `pi --continue`                     |
-| `session_before_compact` | refresh (non-overflow) + ledger summary                                                                                                               |
+| `session_before_compact` | zero-LLM ledger summary                                                                                                                               |
 | `context_with_system`    | observe only: snapshot of the transcript as sent (prefix anchor) + cache-TTL stamp                                                                    |
 
 Guards: no extraction while a tool call is unresolved, no headroom
@@ -254,10 +247,8 @@ via unit/contract tests.
 
 ## Live-Pi runbook
 
-1. `/annotate` after a few turns: notice shows `cache ≥90%`.
-2. `/splice --dry` at ~50% usage: tokens + model reported; no switch.
-3. `/compact`: `pi-graft: ledger compaction` notice.
-4. Mid-session (`splice.onMidSession.thresholdPercent: 1`): run stops, forks,
-   resumes; no literal `/splice --auto` reaches the model.
-5. Signed-boundary model (Claude/Gemini): no signature/alternation errors.
-6. Overflow with no entry → native compaction; with entry → ledger summary.
+1. `/compact`: `pi-graft: checkpoint compaction` notice.
+2. Mid-session (`splice.onMidSession.thresholdPercent: 1`): run stops, forks,
+   resumes; no literal `/pi-graft-auto --auto` reaches the model.
+3. Signed-boundary model (Claude/Gemini): no signature/alternation errors.
+4. Overflow with no entry → native compaction; with entry → ledger summary.

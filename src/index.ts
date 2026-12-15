@@ -1,6 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { compileSplicedFork } from "./assemble.ts";
-import { AUTO_DISPATCH_ARG, registerCommands } from "./commands.ts";
 import { handleBeforeCompact } from "./compact.ts";
 import { loadConfig as defaultLoadConfig, type GraftConfig, type ModelPair } from "./config.ts";
 import { type CompletionInterface, createRegistryCompletion } from "./extract.ts";
@@ -18,7 +17,13 @@ import {
 } from "./record.ts";
 import { findLatestEntry, type StoredGraftEntry } from "./schema.ts";
 import { createSpliceRunner, defaultGetPiDefaults, type SpliceState } from "./splice.ts";
-import { switchToFork } from "./switch.ts";
+import {
+  AUTO_DISPATCH_ARG,
+  AUTO_DISPATCH_COMMAND,
+  AUTO_DISPATCH_TEXT,
+  AUTO_PENDING_TTL_MS,
+  switchToFork,
+} from "./switch.ts";
 
 /**
  * pi-graft: one in-process pipeline — extract → record → compile → switch.
@@ -243,7 +248,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
 
     pi.on("input", (event) => {
       const text = typeof event?.text === "string" ? event.text.trim() : "";
-      if (text === `/splice ${AUTO_DISPATCH_ARG}`) return { action: "handled" };
+      if (text === AUTO_DISPATCH_TEXT) return { action: "handled" };
       return { action: "continue" };
     });
 
@@ -265,25 +270,23 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       return handleBeforeCompact(event, ctx, async () => (await getConfig(ctx)).splice);
     });
 
-    registerCommands(pi, {
-      runRecord: (ctx, reason, opts) => runRecord(ctx, reason, opts),
-      runManualSplice: (cmdCtx, opts) => runSplice(cmdCtx, "manual", { ...opts, cmdCtx }),
-      runAutoSplice,
-      takePendingAutoSplice: () => {
+    // Internal trampoline: Pi event hooks only pass ExtensionContext (no switchSession),
+    // so onIdle/onMidSession dispatch this hidden command to obtain an ExtensionCommandContext.
+    pi.registerCommand(AUTO_DISPATCH_COMMAND, {
+      description: "Internal auto-splice trampoline (not a user command)",
+      handler: async (args, cmdCtx) => {
         const pending = splice.pendingAutoSplice;
         splice.pendingAutoSplice = undefined;
-        return pending;
+        if (args.trim() !== AUTO_DISPATCH_ARG) return;
+        if (!pending || now() - pending.at > AUTO_PENDING_TTL_MS) return;
+        await runAutoSplice(cmdCtx, pending.trigger);
       },
-      inheritedEntry,
-      notify,
-      now,
     });
   };
 }
 
 export default createGraftExtension();
 
-export { AUTO_PENDING_TTL_MS } from "./commands.ts";
 export type { ModelConfig } from "./config.ts";
 export { defaultConfig, type GraftConfig, loadConfig } from "./config.ts";
 export { type ExtractResult, extractState } from "./extract.ts";
@@ -302,3 +305,4 @@ export {
   selectForFork,
 } from "./schema.ts";
 export { type ResolvedSpliceModel, resolveSpliceModel, SHUTDOWN_EXTRACT_CAP_MS } from "./splice.ts";
+export { AUTO_DISPATCH_COMMAND, AUTO_DISPATCH_TEXT, AUTO_PENDING_TTL_MS } from "./switch.ts";

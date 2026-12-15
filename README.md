@@ -41,16 +41,7 @@ pi install ./
 
 ### First run
 
-Start Pi and run `/graft`. Automatic checkpoints start after 10% context usage and 2 new rounds.
-
-```bash
-pi
-```
-
-```text
-/graft
-pi-graft: no records on this branch yet (uncovered: 0 rounds)
-```
+Start Pi and work normally. Automatic checkpoints start after 10% context usage and 2 new rounds; set `PI_GRAFT_DEBUG=1` to inspect extraction telemetry on stderr.
 
 <details>
 <summary>Uninstall</summary>
@@ -75,14 +66,10 @@ pi remove ./
 
 No auto-fork within 2 rounds of the last (1 on shutdown), during a tool call, or twice on one leaf.
 
-### Commands and settings
+### Settings
 
 | Control | Effect |
 |---|---|
-| `/splice [focus]` | Record, compile, and switch now. Skips the shrink gate. |
-| `/splice --dry` | Compile and report size, then delete the fork. |
-| `/annotate [--force]` | Record a checkpoint now and report cache hit share. |
-| `/graft` | Print goal, next step, counts, and uncovered rounds. |
 | `~/.pi/agent/pi-graft.json` | Global `extract` and `splice` settings (including `extract.model`). Missing file means defaults. |
 | `.pi/pi-graft.json` | Project override, read only after the project is trusted. |
 | `PI_GRAFT_DEBUG=1` | One extraction telemetry line per call on stderr. |

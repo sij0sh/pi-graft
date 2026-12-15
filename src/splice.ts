@@ -2,12 +2,10 @@ import { appendFileSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { compileAndGateFork } from "./assemble.ts";
-import type { AutoTrigger } from "./commands.ts";
 import type { SpliceConfig } from "./config.ts";
 import { checkPreconditions, nextSuppressionFloor, type TriggerKind } from "./guards.ts";
 import { isContextStale, safe } from "./normalize.ts";
-import type { SpliceEnv, SpliceState } from "./splice-model.ts";
-import { resolveSpliceModel } from "./splice-model.ts";
+import { type AutoTrigger, resolveSpliceModel, type SpliceEnv } from "./splice-model.ts";
 
 export type { SpliceEnv, SpliceState } from "./splice-model.ts";
 export { defaultGetPiDefaults, type ResolvedSpliceModel, resolveSpliceModel } from "./splice-model.ts";
@@ -24,7 +22,6 @@ import { AUTO_DISPATCH_FALLBACK_NOTICE, canSwitchDirectly, dispatchAutoSplice, s
 
 const NO_SHRINKAGE_NOTICE = "pi-graft: fork skipped (net shrinkage < 15%); continuing on current session";
 const RESUME_PROMPT = "Continue with the task.";
-const DISABLED_NOTICE = "pi-graft splice is disabled in pi-graft.json";
 /** Consecutive failed automatic splices before one warning. */
 export const AUTO_FAILURE_NOTIFY_AFTER = 2;
 /** Max wait for an aborted run to settle before the auto splice gives up. */
@@ -119,10 +116,7 @@ export function createSpliceRunner(env: SpliceEnv) {
     } catch {
       return undefined;
     }
-    if (!config.enabled) {
-      if (trigger === "manual") notify(ctx, DISABLED_NOTICE, "warning");
-      return undefined;
-    }
+    if (!config.enabled) return undefined;
     if (safe(() => isContextStale(ctx)) !== false) return undefined;
     const usage = safe(() => ctx.getContextUsage());
     const decision = checkPreconditions(
@@ -152,9 +146,7 @@ export function createSpliceRunner(env: SpliceEnv) {
     ctx: ExtensionContext,
     trigger: TriggerKind,
     opts: {
-      userHint?: string;
       cmdCtx?: ExtensionCommandContext;
-      dry?: boolean;
       resumeAfter?: boolean;
       fromAutoSplice?: boolean;
       skipExtract?: boolean;
@@ -167,7 +159,7 @@ export function createSpliceRunner(env: SpliceEnv) {
     const switchCtx = opts.cmdCtx ?? (canSwitchDirectly(ctx) ? ctx : undefined);
     if (!switchCtx && trigger !== "shutdown") {
       // Automatic triggers run on ExtensionContext (no switchSession):
-      // dispatch `/splice --auto` to get a real command context.
+      // dispatch the internal auto-splice command to get a real command context.
       if (trigger === "idle" || trigger === "mid_session") {
         if (state.pendingAutoSplice?.messageId === initialMessageId) return false;
         state.pendingAutoSplice = { trigger, messageId: initialMessageId, at: now() };
@@ -188,9 +180,8 @@ export function createSpliceRunner(env: SpliceEnv) {
     }
 
     const currentTokens = usage?.tokens ?? null;
-    // Outcome of an attempt past the gate: manual runs report via notify instead.
     const done = (ok: boolean, reason: string, extra?: Record<string, unknown>): boolean =>
-      trigger === "manual" ? ok : settleAuto(ctx, trigger, ok, reason, currentTokens, config, extra);
+      settleAuto(ctx, trigger, ok, reason, currentTokens, config, extra);
     const paths = safe(() => {
       const file = ctx.sessionManager.getSessionFile?.();
       return { file, dir: file ? dirname(file) : (config.fallbackSessionDir ?? ctx.sessionManager.getSessionDir()) };
@@ -229,7 +220,6 @@ export function createSpliceRunner(env: SpliceEnv) {
           model: spliceModel.model,
           thinking: ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "low",
           tailRounds: trigger === "mid_session" ? config.midSessionTailRounds : config.idleTailRounds,
-          userHint: opts.userHint,
           rememberScript: config.rememberScript,
           rememberTimeoutMs: config.rememberTimeoutMs,
           maxTailTokens: config.maxTailTokens,
@@ -237,10 +227,9 @@ export function createSpliceRunner(env: SpliceEnv) {
           sessionName: safe(() => ctx.sessionManager.getSessionName?.()),
         },
         {
-          emptyLedger: trigger !== "manual" && ledgerEmpty,
+          emptyLedger: ledgerEmpty,
           currentTokens,
           shrinkageRatio: config.shrinkageRatio,
-          applyShrinkage: trigger !== "manual",
         },
         compile,
       );
@@ -259,19 +248,6 @@ export function createSpliceRunner(env: SpliceEnv) {
         return done(false, "empty_ledger");
       }
       const result = gated.result;
-
-      if (opts.dry) {
-        rmSync(result.fork, { force: true });
-        const before = currentTokens !== null ? `${currentTokens}` : "?";
-        const tg = result.tailGuard.engaged ? ", tail trimmed" : "";
-        notify(
-          ctx,
-          `pi-splice --dry: ${before} -> ~${result.approxTokens} tok, ${result.messageCount} msgs, ` +
-            `${result.files.length} files, tail ${result.tailAppended} msgs${tg} (${spliceModel.provider}/${spliceModel.model})`,
-          "info",
-        );
-        return true;
-      }
       if (result.tailGuard?.droppedToEmpty) {
         notify(ctx, "pi-graft: tail overflow — forked without verbatim tail to preserve shrinkage", "warning");
       }
@@ -299,9 +275,6 @@ export function createSpliceRunner(env: SpliceEnv) {
       // Fail-closed: leave the current session untouched for native compaction.
       state.failedAtLeafId = initialLeafId;
       const message = error instanceof Error ? error.message : String(error);
-      if (trigger === "manual") {
-        notify(ctx, `pi-splice failed: ${message}`, "error");
-      }
       return done(false, "error", { error: message.slice(0, 500) });
     } finally {
       state.spliceInFlight = false;

@@ -14,13 +14,13 @@ import { hasUnresolvedToolCalls, uncoveredWindow } from "./lineage.ts";
 import { isContextStale, safe } from "./normalize.ts";
 import { buildRefIndex, ENTRY_CUSTOM_TYPE, findLatestEntry, type GraftEntry, type StoredGraftEntry } from "./schema.ts";
 
-export type RecordReason = "manual" | "splice" | "compact" | "idle" | "mid_session" | "shutdown";
+export type RecordReason = "splice" | "idle" | "mid_session" | "shutdown";
 
 export type RecordOutcome =
   | { status: "appended"; entry: GraftEntry; usage?: ExtractUsage; coldRisk?: boolean }
   | { status: "skipped"; reason: string; error?: string };
 
-export function cacheRatio(usage: ExtractUsage | undefined): string {
+function cacheRatio(usage: ExtractUsage | undefined): string {
   if (!usage) return "cache n/a";
   const total = usage.input + usage.cacheRead + usage.cacheWrite;
   return total > 0 ? `cache ${Math.round((usage.cacheRead / total) * 100)}%` : "cache n/a";
@@ -115,14 +115,14 @@ export function createRecordRunner(env: RecordEnv) {
   const runRecord = async (
     ctx: ExtensionContext,
     reason: RecordReason,
-    opts: { force?: boolean; signal?: AbortSignal; budgetMs?: number } = {},
+    opts: { signal?: AbortSignal; budgetMs?: number } = {},
   ): Promise<RecordOutcome> => {
-    const manual = reason !== "idle" && reason !== "mid_session";
+    const foreground = reason === "splice" || reason === "shutdown";
     let config: GraftConfig;
     try {
       config = await getConfig(ctx);
     } catch (error) {
-      if (manual || !env.configErrorReported()) {
+      if (foreground || !env.configErrorReported()) {
         env.markConfigErrorReported();
         notify(ctx, `pi-graft: invalid config (${error instanceof Error ? error.message : String(error)})`, "warning");
       }
@@ -133,7 +133,7 @@ export function createRecordRunner(env: RecordEnv) {
     // The budget covers waiting on an in-flight extraction plus this one.
     const budget = opts.budgetMs ? AbortSignal.timeout(opts.budgetMs) : undefined;
     while (state.extractInFlight) {
-      if (!manual) return { status: "skipped", reason: "in_flight" };
+      if (!foreground) return { status: "skipped", reason: "in_flight" };
       const pending = state.extractInFlight;
       // Budgeted (shutdown): this record supersedes the background one.
       if (budget) state.extractAbort?.abort();
@@ -148,13 +148,9 @@ export function createRecordRunner(env: RecordEnv) {
     if (hasUnresolvedToolCalls(branch)) return { status: "skipped", reason: "tool_in_flight" };
     const latestOnBranch = findLatestEntry(branch);
     const previous = latestOnBranch ?? (await inheritedEntry(ctx));
-    let window = uncoveredWindow(branch, latestOnBranch);
-    if (!window.coverageEndId) {
-      if (!opts.force) return { status: "skipped", reason: "up_to_date" };
-      window = uncoveredWindow(branch, undefined);
-      if (!window.coverageEndId) return { status: "skipped", reason: "empty_session" };
-    }
-    if (!manual && state.lastFailedLeafId === window.coverageEndId) {
+    const window = uncoveredWindow(branch, latestOnBranch);
+    if (!window.coverageEndId) return { status: "skipped", reason: "up_to_date" };
+    if (!foreground && state.lastFailedLeafId === window.coverageEndId) {
       return { status: "skipped", reason: "backoff_same_leaf" };
     }
     if (safe(() => isContextStale(ctx)) !== false) return { status: "skipped", reason: "stale_context" };
@@ -196,7 +192,6 @@ export function createRecordRunner(env: RecordEnv) {
             thinkingBudgets: settings?.thinkingBudgets as never,
             gitRunner: env.gitRunner,
             signal: AbortSignal.any(signals),
-            force: opts.force,
             refIndex: buildRefIndex(branch),
             ...(process.env.PI_GRAFT_DEBUG_DIR ? { onPayload: (p: unknown) => debugDump("extract", p) } : {}),
           });
@@ -210,7 +205,7 @@ export function createRecordRunner(env: RecordEnv) {
       }
       if (result.status !== "appended" || !result.entry) {
         if (result.status === "failed") state.lastFailedLeafId = window.coverageEndId;
-        if (result.status === "failed" && manual)
+        if (result.status === "failed" && foreground)
           notify(ctx, `pi-graft: extraction failed (${result.error})`, "warning");
         return { status: "skipped", reason: result.status, error: result.error };
       }
@@ -226,7 +221,7 @@ export function createRecordRunner(env: RecordEnv) {
       state.lastFailedLeafId = null;
       const percent = safe(() => ctx.getContextUsage())?.percent;
       if (typeof percent === "number") state.recordedMidBand = Math.max(state.recordedMidBand, midBand(percent));
-      if (config.extract.notifyOnExtract && !manual) {
+      if (config.extract.notifyOnExtract && !foreground) {
         notify(ctx, `pi-graft: recorded (${reason}; ${cacheRatio(result.usage)})`, "info");
       }
       if (result.coldRisk && !crossModel)

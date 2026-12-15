@@ -45,8 +45,6 @@ export interface ForkGate {
   emptyLedger: boolean;
   currentTokens: number | null;
   shrinkageRatio: number;
-  /** Apply the aligned-shrinkage gate (automatic triggers only; manual always forks). */
-  applyShrinkage: boolean;
 }
 
 export type ForkGateOutcome =
@@ -65,7 +63,6 @@ export async function compileAndGateFork(
   if (gate.emptyLedger) return { skip: "empty_ledger" };
   const result = await compile(input);
   if (
-    gate.applyShrinkage &&
     !passesAlignedShrinkage(gate.currentTokens, result.parentApproxTokens, result.approxTokens, gate.shrinkageRatio)
   ) {
     rmSync(result.fork, { force: true });
