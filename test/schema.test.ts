@@ -170,7 +170,7 @@ describe("merge, human-authority lock, seed reset & fork selection", () => {
     );
   });
 
-  it("renders fork and compact modes with summary after pitfalls, retired decisions, and human invariant split", () => {
+  it("renders fork and compact modes with summary after pitfalls, retired decisions, and all invariants", () => {
     const { semantic } = finalizeCheckpoint(
       undefined,
       makeDelta({
@@ -201,7 +201,7 @@ describe("merge, human-authority lock, seed reset & fork selection", () => {
     assert.match(fork, /D1 \(superseded by D2\): Old plan/);
     assert.doesNotMatch(fork, /Retired pitfall/);
     assert.match(fork, /Active pitfall/);
-    assert.doesNotMatch(fork, /Never skip tests/); // human invariants move to Turn 1 user context
+    assert.match(fork, /Never skip tests/);
     assert.match(fork, /Prefer small diffs \(assistant-derived\)/);
 
     const compact = renderCheckpoint(semantic, "compact", { uncoveredRounds: 2 });

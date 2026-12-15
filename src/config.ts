@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { CONFIG_DIR_NAME, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { applyEnvOverrides } from "./config-env.ts";
 
-/** Must cover reasoning_content + the JSON delta (DeepSeek truncated mid-object at 2_048). */
-export const DEFAULT_MAX_TOKENS = 6_144;
+/** Covers reasoning_content + the v2 checkpoint delta (summary/critical_tool_calls pushed replies past 6_144). */
+export const DEFAULT_MAX_TOKENS = 10_240;
 
 export interface ModelPair {
   provider: string;

@@ -1,11 +1,10 @@
 import type { ReducedGraft } from "./schema.ts";
 
 /**
- * One renderer, two consumers: the fork compiler's Turn 3 (`mode: "fork"`)
+ * One renderer, two consumers: the fork compiler's Turn 1 (`mode: "fork"`)
  * and the `session_before_compact` overflow shim (`mode: "compact"`).
  * Both draw from the same reduced ledger checkpoint; they differ only in
- * framing (plain labels vs markdown headings) and in human-invariant /
- * compact-only extras.
+ * framing (plain labels vs markdown headings) and compact-only extras.
  */
 
 export type CheckpointMode = "fork" | "compact";
@@ -106,11 +105,10 @@ export function renderCheckpoint(
   // 7. Open issues
   list("Open issues (unresolved)", rs.open_issues);
 
-  // 8. Invariants (fork places human invariants in Turn 1 user context; compact renders all)
-  const invariants = fork ? reduced.invariants.filter((v) => v.authority !== "human") : reduced.invariants;
+  // 8. Invariants
   list(
     "Invariants",
-    invariants.map((v) => (v.authority === "human" ? v.statement : `${v.statement} (assistant-derived)`)),
+    reduced.invariants.map((v) => (v.authority === "human" ? v.statement : `${v.statement} (assistant-derived)`)),
   );
 
   // 9. Pitfalls

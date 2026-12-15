@@ -18,7 +18,7 @@ import {
 } from "./_helpers.ts";
 
 describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay", () => {
-  it("places goal+human invariants in Turn 1, live reads in Turn 2a, replayed critical tools in Turn 2b, and checkpoint in Turn 3", async () => {
+  it("places the checkpoint brief in Turn 1, live reads in Turn 2a, replayed critical tools in Turn 2b, and a concise anchor in Turn 3", async () => {
     await withTempDir(async (dir) => {
       // Built dynamically so the fake credential never appears as a literal (gitleaks).
       const fakeSecret = ["sk", "1234567890abcdef123456"].join("-");
@@ -141,7 +141,13 @@ describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay",
       const turn1Text = (msgs[0]!.content as Array<{ text: string }>)[0]?.text ?? "";
       assert.match(turn1Text, /refactor app/);
       assert.match(turn1Text, /Never break API/);
-      assert.doesNotMatch(turn1Text, /Summary:/);
+      assert.match(turn1Text, /Keep helper pure \(assistant-derived\)/);
+      assert.match(turn1Text, /Pitfalls:/);
+      assert.match(turn1Text, /Summary:\nInvestigated failing test suite in app\./);
+      assert.ok(
+        turn1Text.indexOf("Pitfalls:") < turn1Text.indexOf("Summary:"),
+        "Summary must follow Pitfalls in Turn 1",
+      );
 
       // Replayed Turn 2b tool output: sanitized & tail-deduplicated
       const replayedBash = msgs.find(
@@ -153,16 +159,16 @@ describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay",
       assert.ok(!replayedText.includes(fakeSecret), "secret must be redacted");
       assert.ok(replayedText.includes("[REDACTED]"));
 
-      // Turn 3 closing_anchor carries Summary after Pitfalls, and omits human invariants
+      // Turn 3 closing_anchor is a concise branch/next-step anchor without the checkpoint brief.
       const closing = msgs.find(
         (m) => m.role === "assistant" && JSON.stringify(m.content).includes("Context refreshed from session lineage"),
       );
       assert.ok(closing);
       const closingText = JSON.stringify(closing!.content);
-      assert.match(closingText, /Summary:/);
-      assert.ok(closingText.indexOf("Pitfalls:") < closingText.indexOf("Summary:"));
-      assert.doesNotMatch(closingText, /Never break API/);
-      assert.match(closingText, /Keep helper pure \(assistant-derived\)/);
+      assert.match(closingText, /Context refreshed from session lineage\./);
+      assert.match(closingText, /- Branch:/);
+      assert.match(closingText, /- Next: ship/);
+      assert.doesNotMatch(closingText, /Summary:|Pitfalls:|Never break API|Keep helper pure/);
     });
   });
 });

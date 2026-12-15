@@ -7,6 +7,10 @@ import { applyEnvOverrides } from "../src/config-env.ts";
 import { withTempDir } from "./_helpers.ts";
 
 describe("config precedence, validation & model roles", () => {
+  it("uses the widened default extraction budget", () => {
+    assert.equal(defaultConfig().extract.maxTokens, 10_240);
+  });
+
   it("layers defaults < global < trusted project < env and ignores untrusted project files", async () => {
     await withTempDir(async (dir) => {
       const agentDir = join(dir, "agent");

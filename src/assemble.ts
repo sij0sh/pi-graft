@@ -207,9 +207,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     ),
   ).slice(0, 16);
 
-  const humanInvariants = forked.invariants.filter((v) => v.authority === "human").map((v) => v.statement);
   const verifiedPitfalls = (rem?.verifiedPitfalls ?? []).slice(0, 6);
-  const turn1Goal = input.userHint?.trim() ? `${rawGoal}\n\nAdditional focus: ${input.userHint.trim()}` : rawGoal;
   const branchLine = repo.repo
     ? `${repo.branch} @ ${repo.head.slice(0, 10)}${repo.dirty ? " (dirty)" : ""}`
     : "non-git";
@@ -217,18 +215,21 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     goal: rawGoal,
     ...(input.userHint?.trim() ? { focus: input.userHint } : {}),
   });
+  const closingLines = [
+    "Context refreshed from session lineage.",
+    `- Branch: ${branchLine}`,
+    ...(forked.continuation.next_step.trim() ? [`- Next: ${forked.continuation.next_step.trim()}`] : []),
+  ];
 
   const checkpoint: CuratedCheckpoint = {
     schema_version: 2,
     ...(repo.repo ? { repo: { root: input.cwd, head: repo.head, branch: repo.branch, dirty: repo.dirty } } : {}),
-    task: { goal: turn1Goal },
+    task: { goal: brief },
     recommended_thinking: thinking,
     files,
-    ...(humanInvariants.length > 0 ? { verified_invariants: humanInvariants } : {}),
     ...(verifiedPitfalls.length > 0 ? { verified_pitfalls: verifiedPitfalls } : {}),
-    // Turn 3 carries the background checkpoint summary right after live reads + replayed tool outputs.
     closing_anchor: {
-      say: `Context refreshed from session lineage (${branchLine}).\n\n${brief}`,
+      say: closingLines.join("\n"),
     },
     options: { maxReadBytes: 48_000, prompt_style: "plain" },
   };

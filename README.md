@@ -85,7 +85,7 @@ Touches: `turn_end`, `agent_settled`, `session_shutdown`, `session_before_compac
 ### 2. Cache-warm extraction
 
 Source: `src/extract.ts`
-Touches: `context_with_system snapshot`, `disableContinuation: true`, `6,144-token reply budget`, `PI_GRAFT_DEBUG=1`
+Touches: `context_with_system snapshot`, `disableContinuation: true`, `10,240-token reply budget`, `PI_GRAFT_DEBUG=1`
 
 **What it does.** This is the note-taking call: a second, small request to the live model asking what the goal is, what was decided, what failed, and which files matter. It returns a JSON delta, not prose, because a merge needs fields.
 

@@ -85,7 +85,7 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
 {
   "extract": {
     "enabled": true,
-    "maxTokens": 6144,
+    "maxTokens": 10240,
     "idleThresholdPercent": 10,
     "midSessionThresholdPercent": 45,
     "minNewRounds": 2,

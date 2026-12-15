@@ -24,6 +24,14 @@ After ADR 0009 moved state extraction in-process (`src/extract.ts`), `src/native
 3. **Zero-LLM overflow shim (`src/compact.ts`):** Strip `refresh`, `fileOps`, and `compactTakeover` branching. `session_before_compact` renders `renderCheckpoint(reduced, "compact")` from the latest saved checkpoint with zero LLM calls, returning `undefined` on an empty ledger (or stale non-overflow ledger) so Pi's native compactor handles cold-start edge cases.
 4. **Module hygiene:** Move `activeCompactionSpan` into `src/lineage.ts` and break the `record.ts` / `commands.ts` / `switch.ts` circular import via `src/normalize.ts` and `src/record.ts`.
 
+## Amendment (benchmark r16-044)
+
+`retcon-bench` on `0.2.44` showed that moving the checkpoint brief to Turn 3 lost opening-turn primacy (early recall fell from `9.00/9` to `6.50/9`, with unchanged facts still missed and early reasoning tokens rising ~4.5x). It also showed that the expanded v2 checkpoint reply can exceed the `6_144` extraction budget, triggering the truncation retry and over-compressing `critical_context` (dropping exact ids).
+
+- **Fork layout:** `renderCheckpoint(forked, "fork")` returns to Turn 1 (`checkpoint.task.goal`, user context, including human + assistant invariants); Turn 3 (`closing_anchor`) is again a concise branch/next-step anchor. `Summary` stays after `Pitfalls`, and Turn 2a/2b reads/replay are unchanged.
+- **Extraction budget:** `DEFAULT_MAX_TOKENS` rises from `6_144` to `10_240` so a single extraction reply covers reasoning plus the v2 checkpoint delta without a truncation retry.
+- Single background model, zero-LLM `compact.ts` shim, and `critical_tool_calls` replay remain as decided above.
+
 ## Consequences
 
 - Removes ~400+ LoC of dual-model and dual-compactor machinery (`src/native-summary.ts`, `brief`/`models` config, `compact.ts` refresh path).
