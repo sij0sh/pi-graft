@@ -20,6 +20,8 @@ import {
 describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay", () => {
   it("places goal+human invariants in Turn 1, live reads in Turn 2a, replayed critical tools in Turn 2b, and checkpoint in Turn 3", async () => {
     await withTempDir(async (dir) => {
+      // Built dynamically so the fake credential never appears as a literal (gitleaks).
+      const fakeSecret = ["sk", "1234567890abcdef123456"].join("-");
       const repoDir = join(dir, "my-repo");
       const sessDir = join(dir, "sessions");
       mkdirSync(join(repoDir, "src"), { recursive: true });
@@ -68,7 +70,7 @@ describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay",
             role: "toolResult",
             toolCallId: "tc-bash",
             toolName: "bash",
-            content: [{ type: "text", text: `FAIL in ${repoDir}/src/app.ts token=sk-1234567890abcdef123456` }],
+            content: [{ type: "text", text: `FAIL in ${repoDir}/src/app.ts token=${fakeSecret}` }],
             isError: true,
             timestamp: 22,
           },
@@ -148,7 +150,7 @@ describe("compileSplicedFork, unified Turn 1/2/3 layout & critical tool replay",
       assert.ok(replayedBash, "Turn 2b should replay non-file critical_tool_calls");
       const replayedText = JSON.stringify(replayedBash!.content);
       assert.ok(!replayedText.includes(repoDir), "cwd must be sanitized");
-      assert.ok(!replayedText.includes("sk-1234567890abcdef123456"), "secret must be redacted");
+      assert.ok(!replayedText.includes(fakeSecret), "secret must be redacted");
       assert.ok(replayedText.includes("[REDACTED]"));
 
       // Turn 3 closing_anchor carries Summary after Pitfalls, and omits human invariants

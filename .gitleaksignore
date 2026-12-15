@@ -1,2 +1,4 @@
 # False positive: test fixture example string in historical exported source snapshot.
 c310d0971991261836f16a4cd03f158dd6b44afb:.agents/artifacts/pi-ledger-source.md:generic-api-key:3226
+# False positive: fake sequentially-numbered token in sanitization test fixture; sanitizeForContext redacts it and the test asserts absence from replayed output. Fixture now builds the token dynamically.
+4ecbccd80b0f9a9e17eebb42b17b5434862b657e:test/assemble-compact.test.ts:generic-api-key:71
