@@ -41,7 +41,15 @@ pi install ./
 
 ### First run
 
-Start Pi and work normally. Automatic checkpoints start after 10% context usage and 2 new rounds; set `PI_GRAFT_DEBUG=1` to inspect extraction telemetry on stderr.
+Start Pi and work normally. No slash commands; automatic checkpoints begin after 10% context usage and 2 new rounds.
+
+```bash
+PI_GRAFT_DEBUG=1 pi
+```
+
+```text
+[pi-graft] extract {"reason":"idle","status":"appended",...}
+```
 
 <details>
 <summary>Uninstall</summary>
