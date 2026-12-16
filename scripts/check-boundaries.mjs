@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Enforces pi-graft module boundaries across src/, test/, and evals/.
+ * Enforces pi-graft module boundaries across src/ and test/.
  * Zero external dependencies so it runs directly under Node >=22.19.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -8,7 +8,7 @@ import { dirname, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const SOURCE_DIRS = ["src", "test", "evals"];
+const SOURCE_DIRS = ["src", "test"];
 const CODE_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]);
 const SKIP_DIRS = new Set(["node_modules", ".git", "results"]);
 const RETCON_PKGS = ["retcon", "@retcon/core"];
@@ -24,7 +24,6 @@ const LEAF_MODULES = [
   "src/schema-refs.ts",
   "src/pitfalls.ts",
   "src/config.ts",
-  "src/config-env.ts",
   "src/normalize.ts",
   "src/git.ts",
 ];
@@ -37,14 +36,12 @@ const LEAF_PIPELINE = [
   "src/switch.ts",
   "src/guards.ts",
   "src/render.ts",
-  "src/remember.ts",
   "src/lineage.ts",
   "src/pi-session.ts",
   "src/splice.ts",
   "src/splice-model.ts",
   "src/fork-gate.ts",
   "src/orient.ts",
-  "src/remember-plugin.ts",
   "src/record.ts",
   "src/replay.ts",
 ];
@@ -72,38 +69,11 @@ const BOUNDARY_RULES = [
     message: "src/pi-session.ts is a pure Pi JSONL reader: node: + retcon types only, no pi-graft modules",
   },
   {
-    id: "INV-GRAFT-005",
-    fromPrefix: "src/remember-plugin.ts",
-    forbidPkg: [...RETCON_PKGS, "@earendil-works/pi-coding-agent", "@earendil-works/pi-ai"],
-    forbidPrefixes: [
-      ...LEAF_PIPELINE.filter((p) => p !== "src/remember-plugin.ts"),
-      "src/config.ts",
-      "src/config-env.ts",
-      "src/normalize.ts",
-      "src/git.ts",
-    ],
-    message: "src/remember-plugin.ts is a standalone subprocess: node: + src/schema.ts only",
-  },
-  {
-    id: "INV-GRAFT-002",
-    fromPrefix: "evals/",
-    forbidPkg: [],
-    forbidPrefixes: ["src/", "test/"],
-    message: "evals/ must stay disconnected from src/ and test/",
-  },
-  {
     id: "INV-GRAFT-002",
     fromPrefix: "src/",
     forbidPkg: [],
-    forbidPrefixes: ["evals/", "test/"],
-    message: "src/ must never import evals/ or test/",
-  },
-  {
-    id: "INV-GRAFT-002",
-    fromPrefix: "test/",
-    forbidPkg: [],
-    forbidPrefixes: ["evals/"],
-    message: "test/ must never import evals/",
+    forbidPrefixes: ["test/"],
+    message: "src/ must never import test/",
   },
 ];
 

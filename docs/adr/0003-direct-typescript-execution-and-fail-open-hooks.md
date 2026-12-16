@@ -35,3 +35,10 @@ launched by plain Node.
   run `worker.js` with no strip-types flags.
 - Local checkout loads require one `npm run build` first (or use a built
   `dist/` left by `npm run check`).
+
+## Amendment (2026-12-16): `dist/` build reverted
+
+The 2026-12-11 `dist/` amendment is reverted: both plain-Node subprocesses
+(`src/worker.ts` and `src/remember-plugin.ts`) have been removed, so
+`pi-graft` no longer spawns plain-Node subprocesses and Pi loads
+`./src/index.ts` directly again as originally decided.

@@ -31,11 +31,11 @@
 
 ### Install
 
-Clone with `gh`, build `dist/`, and register the local package with Pi. `@retcon/core` (`^0.1.39`) installs automatically from npm during `npm ci`.
+Clone with `gh` and register the local package with Pi. `@retcon/core` (`^0.1.39`) installs automatically from npm during `npm ci`.
 
 ```bash
 gh repo clone sij0sh/pi-graft && cd pi-graft
-npm ci && npm run build
+npm ci
 pi install ./
 ```
 
@@ -79,7 +79,6 @@ No auto-fork within 2 rounds of the last (1 on shutdown), during a tool call, or
 | Control | Effect |
 |---|---|
 | `~/.pi/agent/pi-graft.json` | Global `extract` and `splice` settings (including `extract.model`). Missing file means defaults. |
-| `.pi/pi-graft.json` | Project override, read only after the project is trusted. |
 | `PI_GRAFT_DEBUG=1` | One extraction telemetry line per call on stderr. |
 
 <details>
@@ -97,10 +96,10 @@ A `pi-graft.v2` seed entry marks the fork so the next checkpoint skips the synth
 
 ## Troubleshooting
 
-- **`pi install npm:pi-graft` gives an old version:** npm serves 0.1.2. Install from a built `gh` clone as shown above.
+- **`pi install npm:pi-graft` gives an old version:** npm serves 0.1.2. Install from a `gh` clone as shown above.
 - **Old session keeps using native compaction:** Only `pi-graft.v2` entries are read. Pre-v2 `pi-graft.v1` and `pi-reel.v1` ledgers are ignored.
 - **Config ignored after upgrade:** Only `extract` and `splice` sections exist. `compactTakeover`, `brief`, and `models` were removed.
-- **Need to see why a checkpoint failed:** Set `PI_GRAFT_DEBUG=1`; `PI_GRAFT_DEBUG_DIR` also dumps provider payloads.
+- **Need to see why a checkpoint failed:** Set `PI_GRAFT_DEBUG=1`.
 
 ## Status & docs
 

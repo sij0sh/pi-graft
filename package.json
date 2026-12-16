@@ -1,6 +1,6 @@
 {
   "name": "pi-graft",
-  "version": "0.2.54",
+  "version": "0.2.55",
   "type": "module",
   "description": "Layer-3 session continuity for Pi: cache-warm state extraction plus retcon fork-compaction",
   "keywords": [
@@ -10,35 +10,26 @@
     "node": ">=22.19"
   },
   "files": [
-    "dist",
+    "src",
     "schemas",
     "README.md"
   ],
-  "bin": {
-    "pi-graft-remember-plugin": "./dist/remember-plugin.js"
-  },
   "pi": {
     "extensions": [
-      "./dist/index.js"
+      "./src/index.ts"
     ]
   },
   "exports": {
-    ".": "./dist/index.js",
-    "./schema": "./schemas/pi-graft-entry.v2.json",
-    "./remember-plugin": "./dist/remember-plugin.js"
+    ".": "./src/index.ts",
+    "./schema": "./schemas/pi-graft-entry.v2.json"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json",
-    "prepack": "npm run build",
-    "test:dist": "npm run build && node scripts/test-dist.mjs",
     "typecheck": "tsc --noEmit",
     "arch": "node scripts/check-boundaries.mjs",
     "lint": "biome check . && npm run arch",
     "knip": "knip",
     "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
-    "check": "npm run typecheck && npm run lint && npm run knip && npm test && npm run test:dist",
-    "eval": "node evals/run.mjs",
-    "eval:live": "node evals/run.mjs --live"
+    "check": "npm run typecheck && npm run lint && npm run knip && npm test"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

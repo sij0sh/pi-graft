@@ -122,7 +122,7 @@ export function parseGraftDeltaOutput(rawText: string): GraftDeltaFields {
   return parseGraftDelta(extractJsonObject(rawText));
 }
 
-/** Same as `parseGraftDeltaOutput`, over an already-parsed object (builder tool args). Strict v2 shape. */
+/** Same as `parseGraftDeltaOutput`, over an already-parsed object. Strict v2 shape. */
 export function parseGraftDelta(raw: Record<string, unknown>): GraftDeltaFields {
   if (!isRecord(raw.continuation) || !isRecord(raw.rolling_state)) {
     throw new Error("Checkpoint JSON is missing required 'continuation' / 'rolling_state' object");

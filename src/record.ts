@@ -1,5 +1,3 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { GraftConfig, ModelConfig } from "./config.ts";
 import {
@@ -19,12 +17,6 @@ export type RecordReason = "splice" | "idle" | "mid_session" | "shutdown";
 export type RecordOutcome =
   | { status: "appended"; entry: GraftEntry; usage?: ExtractUsage; coldRisk?: boolean }
   | { status: "skipped"; reason: string; error?: string };
-
-function cacheRatio(usage: ExtractUsage | undefined): string {
-  if (!usage) return "cache n/a";
-  const total = usage.input + usage.cacheRead + usage.cacheWrite;
-  return total > 0 ? `cache ${Math.round((usage.cacheRead / total) * 100)}%` : "cache n/a";
-}
 
 /**
  * Record step (extract → append).
@@ -79,18 +71,6 @@ export function differsFromSession(
 /** Configured role model in the live registry; `undefined` = not found (fail loud, never bill the session model). */
 export function findConfiguredModel(ctx: ExtensionContext, role: ModelConfig) {
   return safe(() => ctx.modelRegistry.find(role.provider, role.id));
-}
-
-/** Opt-in payload dumps for cache-parity debugging (`PI_GRAFT_DEBUG_DIR`). */
-export function debugDump(kind: string, payload: unknown): void {
-  const dir = process.env.PI_GRAFT_DEBUG_DIR;
-  if (!dir) return;
-  try {
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, `${Date.now()}-${process.pid}-${kind}.json`), JSON.stringify(payload, null, 1));
-  } catch {
-    // debug only
-  }
 }
 
 export interface RecordEnv {
@@ -193,7 +173,6 @@ export function createRecordRunner(env: RecordEnv) {
             gitRunner: env.gitRunner,
             signal: AbortSignal.any(signals),
             refIndex: buildRefIndex(branch),
-            ...(process.env.PI_GRAFT_DEBUG_DIR ? { onPayload: (p: unknown) => debugDump("extract", p) } : {}),
           });
         } catch (error) {
           result = { status: "failed", error: error instanceof Error ? error.message : String(error) };
@@ -221,9 +200,6 @@ export function createRecordRunner(env: RecordEnv) {
       state.lastFailedLeafId = null;
       const percent = safe(() => ctx.getContextUsage())?.percent;
       if (typeof percent === "number") state.recordedMidBand = Math.max(state.recordedMidBand, midBand(percent));
-      if (config.extract.notifyOnExtract && !foreground) {
-        notify(ctx, `pi-graft: recorded (${reason}; ${cacheRatio(result.usage)})`, "info");
-      }
       if (result.coldRisk && !crossModel)
         notify(ctx, "pi-graft: extraction prefix could not be anchored (cache:cold-risk)", "warning");
       return { status: "appended", entry: result.entry, usage: result.usage, coldRisk: result.coldRisk };

@@ -16,8 +16,6 @@ export interface CheckpointRenderOptions {
   focus?: string;
   /** compact: shown when the ledger trails the live branch (overflow path). */
   uncoveredRounds?: number;
-  /** Extra pitfall lines (e.g. `remember` verified pitfalls). */
-  extraPitfalls?: readonly string[];
   /** fork: key_files not preloaded in Turn 2a, rendered as a lightweight path index. */
   unloadedKeyFiles?: readonly ReducedGraft["key_files"][number][];
 }
@@ -114,10 +112,10 @@ export function renderCheckpoint(
   );
 
   // 9. Pitfalls
-  list("Pitfalls", [
-    ...reduced.pitfalls.filter((p) => p.status !== "superseded").map((p) => p.statement),
-    ...(opts.extraPitfalls ?? []),
-  ]);
+  list(
+    "Pitfalls",
+    reduced.pitfalls.filter((p) => p.status !== "superseded").map((p) => p.statement),
+  );
 
   // 10. Summary (placed after Pitfalls so narrative prose never dilutes causal pitfalls or decisions)
   if (reduced.summary.trim()) block("Summary", reduced.summary.trim());

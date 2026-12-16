@@ -22,8 +22,8 @@ Requires Node `>=22.19` and Pi coding agent `^1.7.0`.
 
 ```bash
 pi install npm:pi-graft
-# installs pi-graft (prebuilt dist/) plus @retcon/core from npm; no build step.
-# Local checkout: run `npm run build` once, then point Pi at the checkout.
+# installs pi-graft plus @retcon/core from npm; Pi loads ./src/index.ts directly.
+# Local checkout: npm ci, then point Pi at the checkout.
 ```
 
 ```json
@@ -35,51 +35,9 @@ pi install npm:pi-graft
 `pi-graft/ledger` and `pi-graft/splice` subpaths were removed in 0.2.0; use
 `extract.enabled` / `splice.enabled` instead.
 
-### `remember` Fact-Plugin
-
-`src/remember-plugin.ts` (Node, no deps) mirrors `pi-graft.v2` entries into
-`graft_deltas` / `graft_items` tables plus `leads` and `signals`
-(`paths`, `topics`). It folds with `src/schema.ts` `mergeGraftFields`, so
-supersession and the human-authority lock match the extension exactly.
-
-Register via any one of:
-
-```bash
-export REMEMBER_PLUGINS='[{"name":"pi-graft","custom_types":["pi-graft.v2"],"command":["pi-graft-remember-plugin"],"tables":["graft_deltas","graft_items"]}]'
-# (or ["node", "/abs/path/to/node_modules/pi-graft/dist/remember-plugin.js"] when the bin shim is not on PATH;
-#  from a checkout without a build: ["node", "--experimental-strip-types", "--no-warnings", "/abs/path/to/pi-graft/src/remember-plugin.ts"])
-```
-
-```bash
-remember --plugin '{"name":"pi-graft","custom_types":["pi-graft.v2"],"command":["pi-graft-remember-plugin"]}' query "SELECT * FROM graft_items LIMIT 5"
-```
-
-```json
-{
-  "plugins": [
-    {
-      "name": "pi-graft",
-      "custom_types": ["pi-graft.v2"],
-      "command": ["pi-graft-remember-plugin"]
-    }
-  ]
-}
-```
-
-`schemas/pi-graft-entry.v1.json` was deleted; `pi-graft.v2` is the only schema. Extension and plugin share `src/schema.ts` (barrel over `schema-types/parse/clean/refs/merge.ts`).
-Node refuses type-stripping under `node_modules/`, so npm installs run the compiled `dist/remember-plugin.js` (via the `pi-graft-remember-plugin` bin shim, plain Node, no strip-types flags); `--experimental-strip-types .../src/remember-plugin.ts` works only from a checkout.
-
-> **XDG note:** `remember` today reads plugins from `$REMEMBER_PLUGINS`,
-> `--plugin`, and `settings.json` inside the skill repo. Until the 8-line
-> `configured_plugins()` XDG lookup lands (`$XDG_CONFIG_HOME/remember/plugins.json`,
-> default `~/.config/remember/plugins.json`), registering here edits tracked
-> skill files. Prefer `$REMEMBER_PLUGINS` so enabling/removing `pi-graft` never
-> dirties `~/.agents/skills/remember`.
-
 ## Config: `pi-graft.json`
 
-`~/.pi/agent/pi-graft.json` (global), then `.pi/pi-graft.json` (trusted
-project), then env. Missing file: defaults. Invalid value: throws (notified).
+`~/.pi/agent/pi-graft.json`. Missing file: defaults. Invalid value: throws (notified).
 
 ```json
 {
@@ -89,7 +47,6 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "idleThresholdPercent": 10,
     "midSessionThresholdPercent": 45,
     "minNewRounds": 2,
-    "notifyOnExtract": false,
     "model": { "provider": "", "id": "" }
   },
   "splice": {
@@ -105,7 +62,6 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
     "midSessionTailRounds": 4,
     "maxTailTokens": 5000,
     "maxLineageDepth": 16,
-    "rememberTimeoutMs": 8000,
     "compactMaxUncoveredRounds": 8
   }
 }
@@ -114,23 +70,18 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
 - `extract` thresholds sit below `splice` ones: record-only checkpoints land
   before a fork or overflow needs them.
 - `extract.model` (optional; unset/`null`/blank `{ "provider": "", "id": "" }` =
-  inherit live session model for warm KV cache; blank resets a global value
-  from the project file; half-set pair throws; `thinkingLevel` ∈
-  off|minimal|low|medium|high|xhigh, default session thinking). Configured model
-  not in the registry → `model_not_found` (notified / logged); never silently
-  billed to the session model. Target ≠ session model → headroom gated on the
-  smaller window, `coldRisk`, no session id / `thinkingBudgets` sent, and the
-  4.5 min cache-TTL gate is skipped (session cache irrelevant).
-- Env (split vars; ids may contain `/` `:`): `PI_GRAFT_EXTRACT_PROVIDER`,
-  `PI_GRAFT_EXTRACT_MODEL`, `PI_GRAFT_EXTRACT_THINKING`. Both blank = reset to
-  session model; one alone throws naming both.
+  inherit live session model for warm KV cache; half-set pair throws;
+  `thinkingLevel` ∈ off|minimal|low|medium|high|xhigh, default session
+  thinking). Configured model not in the registry → `model_not_found`
+  (notified / logged); never silently billed to the session model. Target ≠
+  session model → headroom gated on the smaller window, `coldRisk`, no session
+  id / `thinkingBudgets` sent, and the 4.5 min cache-TTL gate is skipped
+  (session cache irrelevant).
 - `splice.onIdle` / `onShutdown` / `onMidSession`: per-trigger `enabled`,
   `thresholdPercent` (required; no flat fallback), `minimumTokens` (absolute
   floor, ANDed with percent; 0 = none), `minRoundsSinceFork` (unset =
   `splice.minRoundsSinceFork`; shutdown default 1 so a resumed session still
-  exits onto a fork). Env:
-  `PI_GRAFT_SPLICE_ON_IDLE`, `_ON_SHUTDOWN`, `_ON_MID_SESSION` (true/false/1/0),
-  `PI_GRAFT_SPLICE_IDLE_MIN_TOKENS`, `PI_GRAFT_SPLICE_SHUTDOWN_MIN_TOKENS`.
+  exits onto a fork).
 - `session_before_compact`: zero-LLM overflow shim (`src/compact.ts`). Returns
   `renderCheckpoint(reduced, "compact")` using Pi's `firstKeptEntryId` when a
   fresh (or overflow) checkpoint exists; empty or stale non-overflow ledgers
@@ -142,7 +93,6 @@ project), then env. Missing file: defaults. Invalid value: throws (notified).
   branch names one, retcon infers it from the spliced tail. This matters for
   signed APIs (e.g. `meta/muse-ember-1.1` on `openai-responses`), where a
   guessed plaintext dialect would poison replayed thinking signatures.
-- Env: `PI_GRAFT_EXTRACT_ENABLED`, `PI_GRAFT_SPLICE_ENABLED`.
 - Auth: Pi's own (`auth.json` / `/login`).
 
 ### Removed compatibility
@@ -182,9 +132,9 @@ One reduced checkpoint, two consumers: fork Turn 1 and the
   `critical_context[]`, `modified_files[]`, `verification[]`,
   `continuation {goal, approach, next_step}` (replaces
   `rolling_state.goal/next_step`).
-- Section order: goal/approach/next → earlier context (native summary) →
-  critical context → decisions (why) → dead ends → verification → modified
-  files → open issues → invariants → pitfalls.
+- Section order: goal/approach/next → critical context → decisions (why) →
+  dead ends → verification → modified files → open issues → invariants →
+  pitfalls.
 - Pitfalls carry stable lineage ids (`P1`, `P2`, …), optional `trigger` /
   `consequence` fields, and `status` (`active` | `superseded`) + `supersedes`.
   Pre-submit code validation rejects active pitfalls that lack a causal
@@ -192,8 +142,9 @@ One reduced checkpoint, two consumers: fork Turn 1 and the
   omitted from rendered briefs and carried as `retired_pitfall_ids` in
   `PREVIOUS STATE`.
 - Code rules: refs must name a known entry (entry id, or tool call id mapped
-  to its toolResult entry), else the item is dropped; `verified` needs a
-  toolResult ref, else `unverified`. Decision (`D#`) and pitfall (`P#`) ids
+  to its toolResult entry); unknown refs are stripped from semantic items
+  without dropping the item; `verified` needs a toolResult ref, else
+  `unverified`. Decision (`D#`) and pitfall (`P#`) ids
   are stable across the lineage (a reused id for a new statement gets a fresh
   id).
 - Fork selection path-filters nothing: all items kept (count caps). Pitfalls
@@ -203,9 +154,8 @@ One reduced checkpoint, two consumers: fork Turn 1 and the
 
 ## Automatic splice outcomes
 
-- Every automatic splice past the gate logs one line to
-  `<agentDir>/graft-jobs/splice.log`: `{trigger, outcome, reason, tokens}`
-  (+ `nativeSummary {reason, status, chars, clipped}` when one was wanted).
+- Every automatic splice past the gate logs one JSON line to stderr when
+  `PI_GRAFT_DEBUG=1`: `{trigger, outcome, reason, tokens}`.
   Reasons: `forked`, `fork_left` (shutdown), `empty_ledger`, `no_anchor`,
   `no_shrinkage`, `conversation_moved`, `switch_failed`, `error`,
   `stale_context`; mid-session skips: `run_took_over`, `wait_idle_timeout`.
@@ -229,9 +179,9 @@ npm run check   # typecheck + arch boundaries + context + tests
 
 `src/extract.ts` stays retcon-free (INV-GRAFT-006, `npm run arch`).
 
-`npm run arch` enforces INV-GRAFT-002 (evals isolation), INV-GRAFT-005
-(leaf purity), and INV-GRAFT-006 (extract retcon-free), exiting 1 on
-violation; it runs on demand (no CI) via `npm run arch` → `lint` → `check`.
+`npm run arch` enforces INV-GRAFT-005 (leaf purity) and INV-GRAFT-006
+(extract retcon-free), exiting 1 on violation; it runs on demand (no CI) via
+`npm run arch` → `lint` → `check`.
 INV-GRAFT-003 (fail-open) and INV-GRAFT-004 (wire alignment) stay advisory
 via unit/contract tests.
 
@@ -239,8 +189,6 @@ via unit/contract tests.
 
 - `PI_GRAFT_DEBUG=1`: one `[pi-graft] extract {usage, coldRisk}` line per
   extraction on stderr (`pi -p` drops UI notices).
-- `PI_GRAFT_DEBUG_DIR=<dir>`: dump main + extraction provider payloads to
-  diff. The extraction body must start with the main body's `messages`.
 - DeepSeek (commandcode): caches in 512-token blocks. The first request past
   a new assistant reply misses, for Pi's own turns too. See
   `.agents/artifacts/cache-check.md`.

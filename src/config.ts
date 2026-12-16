@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { CONFIG_DIR_NAME, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { applyEnvOverrides } from "./config-env.ts";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
 /** Covers reasoning_content + the v2 checkpoint JSON (high/max thinking replies exceeded 10_240). */
 export const DEFAULT_MAX_TOKENS = 16_384;
@@ -34,7 +33,6 @@ export interface ExtractConfig {
   midSessionThresholdPercent: number;
   /** Completed rounds since the last record before an automatic record-only run. */
   minNewRounds: number;
-  notifyOnExtract: boolean;
   /** Optional background extraction model override (unset = inherit live session model for warm cache). */
   model?: ModelConfig;
 }
@@ -72,14 +70,8 @@ export interface SpliceConfig {
   maxTailTokens: number;
   /** Cap on parentSession ancestry walk (S1..Sn). */
   maxLineageDepth: number;
-  /** Optional path to a `remember` script for static graph impact + verified pitfalls. */
-  rememberScript?: string;
-  /** Bounded `remember context` budget in ms; failures fall open. */
-  rememberTimeoutMs: number;
   /** Optional explicit fork-compaction model pair; unset = session/Pi-default model, else fail closed. */
   model?: ModelPair;
-  /** Fallback session dir when the manager exposes no session file (tests). */
-  fallbackSessionDir?: string;
   /** Uncovered completed rounds past the last ledger entry before threshold/manual compaction defers to native. */
   compactMaxUncoveredRounds: number;
 }
@@ -97,7 +89,6 @@ export function defaultConfig(): GraftConfig {
       idleThresholdPercent: 10,
       midSessionThresholdPercent: 45,
       minNewRounds: 2,
-      notifyOnExtract: false,
     },
     splice: {
       enabled: true,
@@ -111,9 +102,6 @@ export function defaultConfig(): GraftConfig {
       midSessionTailRounds: 4,
       maxTailTokens: 5_000,
       maxLineageDepth: 16,
-      rememberScript: undefined,
-      rememberTimeoutMs: 8_000,
-      fallbackSessionDir: undefined,
       compactMaxUncoveredRounds: 8,
     },
   };
@@ -159,14 +147,7 @@ const percentField =
       throw new Error(`${label} must be a number in (0, 100]`);
     target[key] = value as T[keyof T];
   };
-const strField =
-  <T extends object>(key: keyof T) =>
-  (target: T, value: unknown, label: string): void => {
-    if (typeof value !== "string") throw new Error(`${label} must be a string`);
-    target[key] = (value.trim() || undefined) as T[keyof T];
-  };
-
-export function parseThinkingLevel(value: unknown, label: string): string {
+function parseThinkingLevel(value: unknown, label: string): string {
   const v = typeof value === "string" ? value.trim().toLowerCase() : "";
   if (!(THINKING_LEVELS as readonly string[]).includes(v)) {
     throw new Error(`${label} must be one of ${THINKING_LEVELS.join(", ")}`);
@@ -216,7 +197,6 @@ const EXTRACT_SPEC: FieldSpec<ExtractConfig> = {
   idleThresholdPercent: percentField("idleThresholdPercent"),
   midSessionThresholdPercent: percentField("midSessionThresholdPercent"),
   minNewRounds: posIntField("minNewRounds"),
-  notifyOnExtract: boolField("notifyOnExtract"),
   model: (target, value, label) => {
     target.model = parseModelConfig(value, label);
   },
@@ -256,12 +236,9 @@ const SPLICE_SPEC: FieldSpec<SpliceConfig> = {
   midSessionTailRounds: posIntField("midSessionTailRounds"),
   maxTailTokens: posIntField("maxTailTokens"),
   maxLineageDepth: posIntField("maxLineageDepth"),
-  rememberScript: strField("rememberScript"),
-  rememberTimeoutMs: posIntField("rememberTimeoutMs"),
   model: (target, value, label) => {
     target.model = parseModelPair(value, label);
   },
-  fallbackSessionDir: strField("fallbackSessionDir"),
   compactMaxUncoveredRounds: posIntField("compactMaxUncoveredRounds"),
 };
 
@@ -312,20 +289,10 @@ function applyConfigRaw(
 }
 
 /**
- * Loads `~/.pi/agent/pi-graft.json` (`{ extract, splice }`),
- * then `.pi/pi-graft.json` when the project is trusted, then env overrides.
+ * Loads `~/.pi/agent/pi-graft.json` (`{ extract, splice }`).
  * Fail-open on missing file; throws on invalid values or unknown settings.
  */
-export async function loadConfig(ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted">): Promise<GraftConfig> {
-  let config = defaultConfig();
-  config = applyConfigRaw(
-    config,
-    await readOptionalJson(join(getAgentDir(), "pi-graft.json")),
-    join(getAgentDir(), "pi-graft.json"),
-  );
-  if (ctx.isProjectTrusted()) {
-    const projectPath = join(ctx.cwd, CONFIG_DIR_NAME, "pi-graft.json");
-    config = applyConfigRaw(config, await readOptionalJson(projectPath), projectPath);
-  }
-  return applyEnvOverrides(config);
+export async function loadConfig(): Promise<GraftConfig> {
+  const filePath = join(getAgentDir(), "pi-graft.json");
+  return applyConfigRaw(defaultConfig(), await readOptionalJson(filePath), filePath);
 }

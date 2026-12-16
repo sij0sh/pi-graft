@@ -160,9 +160,6 @@ export interface ExtractInput {
   thinkingBudgets?: ModelsSimpleStreamOptions["thinkingBudgets"];
   gitRunner?: GitRunner;
   signal?: AbortSignal;
-  force?: boolean;
-  /** Debug hook: observe the provider payload (never modifies it). */
-  onPayload?: (payload: unknown) => void;
   /** Entry/tool-call ids refs may cite (branch). Absent: refs unchecked, `verified` downgraded. */
   refIndex?: RefIndex;
 }
@@ -227,7 +224,7 @@ function retryMaxTokens(input: ExtractInput, model: Pick<Model<Api>, "maxTokens"
  */
 export async function extractState(input: ExtractInput): Promise<ExtractResult> {
   const { window } = input;
-  if ((!window.coverageEndId || window.entries.length === 0) && !input.force) return { status: "up_to_date" };
+  if (!window.coverageEndId || window.entries.length === 0) return { status: "up_to_date" };
   if (!input.model) return { status: "no_model" };
 
   const previous = reducedOf(input.previous);
@@ -253,13 +250,6 @@ export async function extractState(input: ExtractInput): Promise<ExtractResult> 
     options.reasoning = input.thinkingLevel as ModelsSimpleStreamOptions["reasoning"];
   }
   if (input.thinkingBudgets && !input.crossModel) options.thinkingBudgets = input.thinkingBudgets;
-  if (input.onPayload) {
-    const observe = input.onPayload;
-    options.onPayload = (payload) => {
-      observe(payload);
-      return undefined;
-    };
-  }
 
   const gitPromise = probeGitState(input.cwd, input.gitRunner);
   let usage: ExtractUsage | undefined;

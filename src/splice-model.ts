@@ -76,7 +76,7 @@ export interface SpliceEnv {
   switchFork: typeof switchToFork;
   getPiDefaults(pi: ExtensionAPI): ModelPair | undefined;
   now(): number;
-  /** Outcome sink for automatic splices (default: `graft-jobs/splice.log`). */
+  /** Outcome sink for automatic splices (default: stderr when `PI_GRAFT_DEBUG=1`). */
   log?(event: Record<string, unknown>): void;
   /** Bound on waiting for an aborted run to settle (default `AUTO_WAIT_IDLE_MS`). */
   waitIdleMs?: number;

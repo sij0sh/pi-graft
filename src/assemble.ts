@@ -16,7 +16,6 @@ import { listDirtyFiles, repoAliases } from "./git.ts";
 import { activeCompactionSpan, extractTailMessages, loadLineageEntries } from "./lineage.ts";
 import { sanitizeForContext } from "./normalize.ts";
 import { resolveOrientPath } from "./orient.ts";
-import { queryRememberContext } from "./remember.ts";
 import { renderCheckpoint } from "./render.ts";
 import { createReplayPlugin, resolveCriticalTools } from "./replay.ts";
 import { reduceGraftEntries, selectForFork } from "./schema.ts";
@@ -25,9 +24,9 @@ export { compileAndGateFork } from "./fork-gate.ts";
 export { resolveOrientPath } from "./orient.ts";
 
 /**
- * Compiler assembly: whole-lineage ledger + `remember` enrichment + live
- * tail + replayed critical tool pairs -> a single `retcon.compileSession`
- * call, moved atomically into `sessionDir`.
+ * Compiler assembly: whole-lineage ledger + live tail + replayed critical
+ * tool pairs -> a single `retcon.compileSession` call, moved atomically into
+ * `sessionDir`.
  */
 
 export interface SpliceBuildInput {
@@ -42,8 +41,6 @@ export interface SpliceBuildInput {
   /** Pi thinking level; mapped onto retcon's narrower scale. */
   thinking: string;
   tailRounds: number;
-  rememberScript?: string;
-  rememberTimeoutMs?: number;
   maxTailTokens?: number;
   maxLineageDepth?: number;
   /** Parent Pi session name; re-applied to the fork via `session_info`. */
@@ -188,16 +185,6 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     firstUserGoal(input.branch, input.cwd) ||
     "Continue current session work.";
 
-  const rem = input.rememberScript
-    ? await queryRememberContext({
-        cwd: input.cwd,
-        goal: rawGoal,
-        paths: [...workingPaths],
-        script: input.rememberScript,
-        timeoutMs: input.rememberTimeoutMs ?? 8_000,
-      })
-    : undefined;
-
   const { recordedCalls, promotedReadPaths } = resolveCriticalTools(
     forked.critical_tool_calls,
     loaded.branches.slice(0, -1),
@@ -222,7 +209,6 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
           .filter((k) => k.role !== "target" && mentionedInText(k.path, nextStep))
           .map((k) => k.path)
           .sort((a, b) => a.localeCompare(b)),
-        ...(rem?.files ?? []),
       ]
         .map((p) => resolveOrientPath(input.cwd, p, aliases))
         .filter((p): p is string => typeof p === "string" && !isLockfile(p)),
@@ -235,7 +221,6 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     return !resolved || !preloadedSet.has(resolved);
   });
 
-  const verifiedPitfalls = (rem?.verifiedPitfalls ?? []).slice(0, 6);
   const branchLine = repo.repo
     ? `${repo.branch} @ ${repo.head.slice(0, 10)}${repo.dirty ? " (dirty)" : ""}`
     : "non-git";
@@ -255,7 +240,6 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     task: { goal: brief },
     recommended_thinking: thinking,
     files,
-    ...(verifiedPitfalls.length > 0 ? { verified_pitfalls: verifiedPitfalls } : {}),
     closing_anchor: {
       say: closingLines.join("\n"),
     },

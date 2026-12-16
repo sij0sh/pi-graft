@@ -1,6 +1,6 @@
-import { appendFileSync, mkdirSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { rmSync } from "node:fs";
+import { dirname } from "node:path";
+import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { compileAndGateFork } from "./assemble.ts";
 import type { SpliceConfig } from "./config.ts";
 import { checkPreconditions, nextSuppressionFloor, type TriggerKind } from "./guards.ts";
@@ -26,27 +26,22 @@ const RESUME_PROMPT = "Continue with the task.";
 export const AUTO_FAILURE_NOTIFY_AFTER = 2;
 /** Max wait for an aborted run to settle before the auto splice gives up. */
 export const AUTO_WAIT_IDLE_MS = 30_000;
-/** Automatic splice outcomes, one JSON line each, under `graft-jobs/`. */
-export const SPLICE_LOG = "splice.log";
-
-export function defaultSpliceLog(event: Record<string, unknown>): void {
-  const dir = join(getAgentDir(), "graft-jobs");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  appendFileSync(join(dir, SPLICE_LOG), `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`, {
-    encoding: "utf8",
-    mode: 0o600,
-  });
-}
 /** In-process shutdown extraction budget. */
 export const SHUTDOWN_EXTRACT_CAP_MS = 3_000;
 
 export function createSpliceRunner(env: SpliceEnv) {
   const { pi, state, getSpliceConfig, runRecord, notify, compile, switchFork, getPiDefaults, now } = env;
   const log = (event: Record<string, unknown>): void => {
-    try {
-      (env.log ?? defaultSpliceLog)(event);
-    } catch {
-      // logging never breaks a splice
+    if (env.log) {
+      try {
+        env.log(event);
+      } catch {
+        // logging never breaks a splice
+      }
+      return;
+    }
+    if (process.env.PI_GRAFT_DEBUG) {
+      console.error(`[pi-graft] splice ${JSON.stringify(event)}`);
     }
   };
   const sessionIdOf = (ctx: ExtensionContext): string | undefined => safe(() => ctx.sessionManager.getSessionId());
@@ -184,7 +179,7 @@ export function createSpliceRunner(env: SpliceEnv) {
       settleAuto(ctx, trigger, ok, reason, currentTokens, config, extra);
     const paths = safe(() => {
       const file = ctx.sessionManager.getSessionFile?.();
-      return { file, dir: file ? dirname(file) : (config.fallbackSessionDir ?? ctx.sessionManager.getSessionDir()) };
+      return { file, dir: file ? dirname(file) : ctx.sessionManager.getSessionDir() };
     });
     if (!paths) return done(false, "no_session_paths");
 
@@ -220,8 +215,6 @@ export function createSpliceRunner(env: SpliceEnv) {
           model: spliceModel.model,
           thinking: ctx.thinkingLevel ?? pi.getThinkingLevel() ?? "low",
           tailRounds: trigger === "mid_session" ? config.midSessionTailRounds : config.idleTailRounds,
-          rememberScript: config.rememberScript,
-          rememberTimeoutMs: config.rememberTimeoutMs,
           maxTailTokens: config.maxTailTokens,
           maxLineageDepth: config.maxLineageDepth,
           sessionName: safe(() => ctx.sessionManager.getSessionName?.()),
@@ -253,14 +246,15 @@ export function createSpliceRunner(env: SpliceEnv) {
       }
       // Shutdown: leave the fork on disk for the next `pi --continue`.
       if (trigger === "shutdown") return done(true, "fork_left");
-      if (!switchCtx) return done(false, "no_switch_context");
 
       // 3. switch, unless the conversation moved while compiling.
       if (isContextStale(ctx) || lastMessageEntryId(ctx.sessionManager.getBranch()) !== anchorMessageId) {
         rmSync(result.fork, { force: true });
         return done(false, "conversation_moved");
       }
-      const switched = await switchFork(switchCtx, result.fork, {
+      // Shutdown returned above; non-shutdown paths only reach here with a switch context.
+      const targetCtx = switchCtx as ExtensionCommandContext;
+      const switched = await switchFork(targetCtx, result.fork, {
         ...(opts.resumeAfter ? { resumePrompt: RESUME_PROMPT } : {}),
       });
       if (!switched) {

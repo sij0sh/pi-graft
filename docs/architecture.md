@@ -1,7 +1,7 @@
 # Architecture Overview
 
 - **Status:** current (0.2.41+)
-- **Last updated:** 2026-12-14
+- **Last updated:** 2026-12-16
 
 `pi-graft` gives Pi Layer-3 session continuity through a single pipeline, **extract → record → compile → switch** ([ADR 0005](adr/0005-unified-extract-record-compile-pipeline.md)).
 
@@ -18,7 +18,6 @@ flowchart TD
     SWT["src/switch.ts (fork switch + auto-dispatch)"]
     GRD["src/guards.ts (thresholds, shrinkage, suppression)"]
     RND["src/render.ts (goal block + ledger summary)"]
-    REM["src/remember.ts (bounded remember context)"]
     LIN["src/lineage.ts (lineage fold over Pi session walkers)"]
     PIS["src/pi-session.ts (Pi JSONL walkers: branch, lineage)"]
 
@@ -30,7 +29,6 @@ flowchart TD
     end
 
     SCHEMA["schemas/pi-graft-entry.v2.json (wire SSOT)"]
-    REM_PLG["src/remember-plugin.ts (remember Fact-Plugin)"]
     RETCON["retcon (session compiler)"]
 
     PI --> IDX
@@ -44,7 +42,6 @@ flowchart TD
     IDX --> GRD
     CMP --> RND
     ASM --> RND
-    ASM --> REM
     ASM --> LIN
     CMP --> LIN
     LIN --> PIS
@@ -53,8 +50,6 @@ flowchart TD
     EXT --> LEAF
     IDX --> LEAF
     SCH -. mirrors .- SCHEMA
-    REM_PLG --> SCH
-    REM_PLG -. consumes .- SCHEMA
 ```
 
 ## Boundaries
@@ -63,7 +58,6 @@ These are enforced by `npm run arch` ([scripts/check-boundaries.mjs](../scripts/
 
 1. **INV-GRAFT-006:** `src/extract.ts` never imports retcon, `assemble.ts` or `compact.ts`. Extraction runs on the unmodified live prefix, before compile.
 2. **INV-GRAFT-005:** leaf modules (`schema`, `config`, `normalize`, `git`) never import retcon or pipeline modules.
-3. **INV-GRAFT-002:** `evals/` is black-box isolated from `src/` and `test/`.
 
 ## Runtime Flow
 

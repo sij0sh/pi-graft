@@ -9,7 +9,6 @@ import { isContextStale, safe } from "./normalize.ts";
 import {
   createRecordRunner,
   createRecordState,
-  debugDump,
   differsFromSession,
   midBand,
   type RecordState,
@@ -48,7 +47,7 @@ export interface GraftDependencies {
   gitRunner?: GitRunner;
   lineageReader?: LineageFileReader;
   now?: () => number;
-  /** Automatic splice outcome sink. Default: `<agentDir>/graft-jobs/splice.log`. */
+  /** Automatic splice outcome sink (default: stderr when `PI_GRAFT_DEBUG=1`). */
   logSplice?: (event: Record<string, unknown>) => void;
   /** Bound on waiting for an aborted run before a mid-session splice gives up. */
   autoWaitIdleMs?: number;
@@ -227,18 +226,6 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     pi.on("session_compact", () => {
       resetThresholds();
     });
-
-    if (process.env.PI_GRAFT_DEBUG_DIR) {
-      pi.on("before_provider_request", (event) => {
-        debugDump("main", event?.payload);
-        return undefined;
-      });
-      pi.on("before_provider_headers", (event) => {
-        const h = { ...(event?.headers ?? {}) } as Record<string, unknown>;
-        for (const k of Object.keys(h)) if (/auth|key|token|cookie/i.test(k)) h[k] = "<redacted>";
-        debugDump("main-headers", h);
-      });
-    }
 
     pi.on("context_with_system", (event) => {
       wireSnapshot = Array.isArray(event?.messages) ? event.messages.slice() : undefined;
