@@ -27,17 +27,30 @@
 
 ## Quick start
 
-**Requires:** Pi 1.7+, Node 22.19+, and `gh` CLI (authenticated to GitHub).
+**Requires:** Pi 1.7+, Node 22.19+, and `git`.
 
 ### Install
 
-Clone with `gh` and register the local package with Pi. `@retcon/core` (`^0.1.39`) installs automatically from npm during `npm ci`.
+Install from git. Pi clones the repo and runs `npm install --omit=dev`, which pulls `@retcon/core` (`^0.1.39`) from npm.
 
 ```bash
-gh repo clone sij0sh/pi-graft && cd pi-graft
+pi install git:github.com/sij0sh/pi-graft
+```
+
+Update later with `pi update --extensions`. Pin with `@<commit>`.
+
+<details>
+<summary>Local checkout (development)</summary>
+
+Pi does not install deps for local paths; run `npm ci` first.
+
+```bash
+git clone https://github.com/sij0sh/pi-graft && cd pi-graft
 npm ci
 pi install ./
 ```
+
+</details>
 
 ### First run
 
@@ -54,10 +67,10 @@ PI_GRAFT_DEBUG=1 pi
 <details>
 <summary>Uninstall</summary>
 
-Run from the clone. Delete `~/.pi/agent/pi-graft.json` to drop saved thresholds.
+Delete `~/.pi/agent/pi-graft.json` to drop saved thresholds.
 
 ```bash
-pi remove ./
+pi remove git:github.com/sij0sh/pi-graft   # or `pi remove ./` from a local checkout
 ```
 
 </details>
@@ -96,7 +109,8 @@ A `pi-graft.v2` seed entry marks the fork so the next checkpoint skips the synth
 
 ## Troubleshooting
 
-- **`pi install npm:pi-graft` gives an old version:** npm serves 0.1.2. Install from a `gh` clone as shown above.
+- **`pi install npm:pi-graft` gives an old version:** npm serves 0.1.2. Install from git as shown above.
+- **`npm ci` fails with `lock file's @retcon/core@0.1.31 does not satisfy`:** Stale lockfile in versions ≤0.3.0. Pull latest, or use `pi install git:…`.
 - **Old session keeps using native compaction:** Only `pi-graft.v2` entries are read. Pre-v2 `pi-graft.v1` and `pi-reel.v1` ledgers are ignored.
 - **Config ignored after upgrade:** Only `extract` and `splice` sections exist. `compactTakeover`, `brief`, and `models` were removed.
 - **Need to see why a checkpoint failed:** Set `PI_GRAFT_DEBUG=1`.

@@ -21,9 +21,9 @@ One pipeline, one extension: **extract → record → compile → switch**.
 Requires Node `>=22.19` and Pi coding agent `^1.7.0`.
 
 ```bash
-pi install npm:pi-graft
-# installs pi-graft plus @retcon/core from npm; Pi loads ./src/index.ts directly.
-# Local checkout: npm ci, then point Pi at the checkout.
+pi install git:github.com/sij0sh/pi-graft
+# Pi clones, runs npm install --omit=dev (pulls @retcon/core), loads ./src/index.ts directly.
+# npm:pi-graft is stale (0.1.2). Local checkout: npm ci, then pi install ./
 ```
 
 ```json
