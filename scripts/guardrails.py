@@ -341,6 +341,8 @@ def run_guardrails(
         add('ci-parity', *g['check_ci_parity'](root, active_cfg))
     if 'check_secrets_hygiene' in g:
         add('secrets-hygiene', *g['check_secrets_hygiene'](root, active_cfg))
+    if 'check_pi_manifest' in g:
+        add('pi-manifest', *g['check_pi_manifest'](root, active_cfg))
     add('runner-check', *run_repo_check(root, active_cfg, skip=skip_runner))
     if 'check_ci_feedback' in g:
         add(
@@ -605,6 +607,59 @@ def check_secrets_hygiene(root: Path, cfg: dict[str, Any]) -> tuple[str, list[st
     if errors:
         return 'fail', errors
     return 'pass', ['Active .env ignore rule, clean git index, and active secret scanner verified.']
+
+
+# --- block: pi_manifest ---
+
+PI_RESOURCE_KEYS = ('extensions', 'skills', 'prompts', 'themes')
+
+
+def check_pi_manifest(root: Path, cfg: dict[str, Any]) -> tuple[str, list[str]]:
+    """Pi git installs never build: every `pi.*` entry and export must be a tracked file.
+
+    A missing entry makes Pi drop the package silently (no warning), so the
+    extension stops running on every install without any visible error.
+    """
+    pkg_path = root / 'package.json'
+    if not pkg_path.is_file():
+        return 'na', ['No package.json.']
+    try:
+        pkg = json.loads(pkg_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        return 'fail', [f'package.json unreadable: {exc}']
+    pi = pkg.get('pi')
+    if not isinstance(pi, dict):
+        return 'na', ['package.json has no "pi" manifest.']
+
+    entries: list[tuple[str, str]] = []
+    for key in PI_RESOURCE_KEYS:
+        for value in pi.get(key) or []:
+            if isinstance(value, str):
+                entries.append((f'pi.{key}', value))
+    exports = pkg.get('exports')
+    if isinstance(exports, str):
+        entries.append(('exports', exports))
+    elif isinstance(exports, dict):
+        for sub, value in exports.items():
+            if isinstance(value, str):
+                entries.append((f'exports["{sub}"]', value))
+
+    rc, out = git_cmd(root, 'ls-files')
+    if rc != 0:
+        return 'fail', ['Git repository unavailable; cannot verify pi manifest entries are tracked.']
+    tracked = {ln.strip() for ln in out.splitlines() if ln.strip()}
+
+    errors: list[str] = []
+    for label, raw in entries:
+        if any(ch in raw for ch in '*?['):
+            continue
+        rel = os.path.normpath(raw).replace(os.sep, '/')
+        if rel in tracked or any(t.startswith(rel.rstrip('/') + '/') for t in tracked):
+            continue
+        errors.append(f'{label} -> {raw} is not a tracked file; git installs of this package will not load it.')
+    if errors:
+        return 'fail', errors
+    return 'pass', [f'Verified {len(entries)} pi manifest/export entr{"y" if len(entries) == 1 else "ies"} are tracked.']
 
 
 # --- block: ci_feedback ---
