@@ -226,7 +226,7 @@ describe("merge, human-authority lock, seed reset & fork selection", () => {
     assert.match(compact, /last 2 round\(s\)/);
   });
 
-  it("supports summary carry-forward, critical_tool_calls ref canonicalization, and legacy v2 entries", () => {
+  it("supports summary carry-forward, critical_tool_calls ref canonicalization; both required on entries", () => {
     const index = buildRefIndex([
       { id: "e_tool", type: "message", message: { role: "toolResult", toolCallId: "tc-1" } },
       { id: "e_user", type: "message", message: { role: "user" } },
@@ -255,13 +255,11 @@ describe("merge, human-authority lock, seed reset & fork selection", () => {
     assert.equal(second.semantic.summary.length, 1_500);
     assert.deepEqual(second.semantic.critical_tool_calls, [{ ref: "e_tool", why: "failing test output" }]);
 
-    // Legacy v2 entry lacking summary & critical_tool_calls still validates and reduces cleanly
-    const legacy: Record<string, unknown> = { ...makeGraftData() };
-    delete legacy.summary;
-    delete legacy.critical_tool_calls;
-    assert.equal(isGraftEntry(legacy), true);
-    const reduced = reduceGraftEntries([legacy as never]);
-    assert.equal(reduced.summary, "");
-    assert.deepEqual(reduced.critical_tool_calls, []);
+    // Entries lacking summary / critical_tool_calls are rejected (no legacy shape)
+    for (const field of ["summary", "critical_tool_calls"]) {
+      const stale: Record<string, unknown> = { ...makeGraftData() };
+      delete stale[field];
+      assert.equal(isGraftEntry(stale), false);
+    }
   });
 });

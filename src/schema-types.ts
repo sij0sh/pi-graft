@@ -259,12 +259,9 @@ export function isGraftEntry(value: unknown): value is GraftEntry {
     if (item.result !== undefined && typeof item.result !== "string") return false;
     if (!isStringArray(item.refs)) return false;
   }
-  if (value.summary !== undefined && typeof value.summary !== "string") return false;
-  if (value.critical_tool_calls !== undefined) {
-    if (!Array.isArray(value.critical_tool_calls)) return false;
-    for (const item of value.critical_tool_calls) {
-      if (!isRecord(item) || typeof item.ref !== "string" || !item.ref || typeof item.why !== "string") return false;
-    }
+  if (typeof value.summary !== "string" || !Array.isArray(value.critical_tool_calls)) return false;
+  for (const item of value.critical_tool_calls) {
+    if (!isRecord(item) || typeof item.ref !== "string" || !item.ref || typeof item.why !== "string") return false;
   }
   const c = value.continuation;
   if (!isRecord(c) || typeof c.goal !== "string" || typeof c.approach !== "string" || typeof c.next_step !== "string")
@@ -327,8 +324,8 @@ export function semanticOf(entry: GraftEntry): ReducedGraft {
     critical_context: entry.critical_context,
     modified_files: entry.modified_files,
     verification: entry.verification,
-    summary: entry.summary ?? "",
-    critical_tool_calls: entry.critical_tool_calls ?? [],
+    summary: entry.summary,
+    critical_tool_calls: entry.critical_tool_calls,
     continuation: entry.continuation,
     rolling_state: entry.rolling_state,
   };

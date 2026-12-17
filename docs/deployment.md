@@ -5,7 +5,7 @@
 ## Prerequisites
 
 - **Runtime:** Node `22.19.0` (pinned in [mise.toml](../mise.toml)).
-- **`@retcon/core` dependency:** published semver range in [package.json](../package.json) (`"@retcon/core": "^0.1.39"`). `@retcon/core` ships prebuilt `dist/` in its tarball (no `prepare` build at consumer install). Bump the range when `@retcon/core` bumps; it is published via GitHub Actions OIDC Trusted Publishing (no `NPM_TOKEN`).
+- **`@retcon/core` dependency:** published semver range in [package.json](../package.json) (`"@retcon/core": "^0.2.3"`). `@retcon/core` ships prebuilt `dist/` in its tarball (no `prepare` build at consumer install). Bump the range when `@retcon/core` bumps; it is published via GitHub Actions OIDC Trusted Publishing (no `NPM_TOKEN`).
 - **Credentials:** `NPM_TOKEN` (npm publish), `GITHUB_SSH_KEY` (git push/tags), and `~/.pi/agent/auth.json` via `/login` (live Pi verification).
 
 CI needs no secrets: `@retcon/core` is public on npm and installs over HTTPS.

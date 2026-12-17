@@ -31,7 +31,7 @@
 
 ### Install
 
-Install from git. Pi clones the repo and runs `npm install --omit=dev`, which pulls `@retcon/core` (`^0.1.39`) from npm.
+Install from git. Pi clones the repo and runs `npm install --omit=dev`, which pulls `@retcon/core` (`^0.2.3`) from npm.
 
 ```bash
 pi install git:github.com/sij0sh/pi-graft
@@ -110,9 +110,7 @@ A `pi-graft.v2` seed entry marks the fork so the next checkpoint skips the synth
 ## Troubleshooting
 
 - **`pi install npm:pi-graft` gives an old version:** npm serves 0.1.2. Install from git as shown above.
-- **`npm ci` fails with `lock file's @retcon/core@0.1.31 does not satisfy`:** Stale lockfile in versions ≤0.3.0. Pull latest, or use `pi install git:…`.
-- **Old session keeps using native compaction:** Only `pi-graft.v2` entries are read. Pre-v2 `pi-graft.v1` and `pi-reel.v1` ledgers are ignored.
-- **Config ignored after upgrade:** Only `extract` and `splice` sections exist. `compactTakeover`, `brief`, and `models` were removed.
+- **Old session keeps using native compaction:** Only current-shape `pi-graft.v2` entries are read; older ledgers are ignored.
 - **Need to see why a checkpoint failed:** Set `PI_GRAFT_DEBUG=1`.
 
 ## Status & docs

@@ -95,17 +95,6 @@ pi install git:github.com/sij0sh/pi-graft
   guessed plaintext dialect would poison replayed thinking signatures.
 - Auth: Pi's own (`auth.json` / `/login`).
 
-### Removed compatibility
-
-Pre-v2 config/entry forms are no longer accepted: unknown top-level or
-per-section config keys throw (only `extract|splice`), the `brief`, `models`,
-and `ledger` blocks, `pi-reel.json`, flat splice thresholds,
-`splice.defaultProvider/defaultModel`, and `PI_REEL_*`/`PI_LEDGER_*` env
-vars are not bridged. `pi-graft.v1` session entries are ignored. `/reel`,
-the detached worker/builder/sidecar pipeline, `slices.ts`/`recover_hints`,
-`models.background`/`builder`/`summary`, and `brief.nativeSummary` were
-removed. See ADRs 0008, 0009, and 0010.
-
 ## Triggers
 
 Trigger-driven; the only registered command is the internal `pi-graft-auto --auto` dispatch target (<60s TTL, stray text swallowed).

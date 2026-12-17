@@ -21,6 +21,8 @@
     "critical_context",
     "modified_files",
     "verification",
+    "summary",
+    "critical_tool_calls",
     "continuation",
     "rolling_state"
   ],

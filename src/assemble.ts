@@ -246,7 +246,6 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     options: {
       maxReadBytes: MAX_PRELOAD_BYTES,
       maxSingleFileBytes: MAX_PRELOAD_SINGLE_FILE_BYTES,
-      prompt_style: "plain",
     },
   };
 
@@ -254,6 +253,7 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
     cwd: input.cwd,
     checkpoint,
     format: "jsonl",
+    title: false,
     tail: tailMessages,
     tailPrune: true,
     maxTailTokens,
