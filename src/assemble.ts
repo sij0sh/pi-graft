@@ -9,6 +9,7 @@ import {
   gitState,
   inferApiFor,
   type Msg,
+  nodeRunner,
   type ThinkingLevel as RetconThinking,
 } from "@retcon/core";
 import { seedFork } from "./fork-gate.ts";
@@ -252,6 +253,8 @@ export async function compileSplicedFork(input: SpliceBuildInput): Promise<Splic
   const compiled = await compileSession({
     cwd: input.cwd,
     checkpoint,
+    // Pure-Node runner: never imports the Pi SDK from @retcon/core (absent under Pi's --omit=dev git install).
+    runner: nodeRunner(input.cwd, { readStyle: "raw" }),
     format: "jsonl",
     title: false,
     tail: tailMessages,

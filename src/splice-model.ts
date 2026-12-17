@@ -64,6 +64,8 @@ export interface SpliceState {
   /** Automatic splices that got past the gate and did not fork, in a row. */
   consecutiveAutoFailures: number;
   autoFailureNotified: boolean;
+  /** Non-recoverable compile error for this session; latches auto-splice off without blocking records. */
+  fatalError: string | undefined;
 }
 
 export interface SpliceEnv {

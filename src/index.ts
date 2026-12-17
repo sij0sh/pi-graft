@@ -82,6 +82,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       autoDispatchNotified: false,
       consecutiveAutoFailures: 0,
       autoFailureNotified: false,
+      fatalError: undefined,
     };
 
     const resetThresholds = (): void => {
@@ -102,6 +103,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       splice.pendingAutoSplice = undefined;
       splice.consecutiveAutoFailures = 0;
       splice.autoFailureNotified = false;
+      splice.fatalError = undefined;
     };
 
     const getConfig = (ctx: ExtensionContext): Promise<GraftConfig> => {

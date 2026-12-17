@@ -284,4 +284,87 @@ describe("extension lifecycle, auto-splice & mid-session safety", () => {
       assert.equal(logs.at(-1)?.reason, "conversation_moved");
     });
   });
+
+  it("latches auto-splice off on a fatal compile error and notifies on the first failure", async () => {
+    await withTempDir(async (dir) => {
+      const logs: Array<Record<string, unknown>> = [];
+      let compileCalls = 0;
+      const host = makeMockHost({
+        cwd: dir,
+        sessionDir: dir,
+        branch: [
+          makeUserEntry("u1", null, "work"),
+          makeAssistantEntry("a1", "u1", "ok"),
+          makeGraftCustomEntry(
+            "g1",
+            "a1",
+            makeGraftData({ coverage_end_id: "a1", continuation: { goal: "g", approach: "", next_step: "n" } }),
+          ),
+        ],
+      });
+      host.setUsage({ tokens: 80_000, contextWindow: 100_000, percent: 80 });
+      createGraftExtension({
+        logSplice: (e) => logs.push(e),
+        loadConfig: async () => ({ ...defaultConfig(), extract: { ...defaultConfig().extract, enabled: false } }),
+        compile: async () => {
+          compileCalls += 1;
+          throw Object.assign(
+            new Error("@earendil-works/pi-coding-agent is required for piRunner (install it or use nodeRunner)"),
+            { code: "EXECUTION_FAILED" },
+          );
+        },
+      })(host.pi);
+
+      await host.emit("turn_end", {});
+      await host.emit("turn_end", {});
+      await flush();
+      await host.commands.get(AUTO_DISPATCH_COMMAND)!.handler("--auto", host.ctx);
+      assert.equal(compileCalls, 1);
+      assert.equal(logs.at(-1)?.reason, "fatal_error");
+      assert.ok(host.notices.some((n) => n.level === "error" && n.text.includes("auto-splice disabled")));
+
+      host.branch.push(makeUserEntry("u2", "g1", "more"), makeAssistantEntry("a2", "u2", "ok"));
+      host.setUsage({ tokens: 95_000, contextWindow: 100_000, percent: 95 });
+      await host.emit("turn_end", {});
+      await host.emit("turn_end", {});
+      await flush();
+      await host.commands.get(AUTO_DISPATCH_COMMAND)!.handler("--auto", host.ctx);
+      assert.equal(compileCalls, 1, "circuit breaker must stop further compiles");
+    });
+  });
+
+  it("fails fast with no_model before running an extraction", async () => {
+    await withTempDir(async (dir) => {
+      const logs: Array<Record<string, unknown>> = [];
+      let completions = 0;
+      const host = makeMockHost({
+        cwd: dir,
+        sessionDir: dir,
+        branch: [makeUserEntry("u1", null, "work"), makeAssistantEntry("a1", "u1", "ok")],
+      });
+      (host.ctx as { model: unknown }).model = undefined;
+      host.setUsage({ tokens: 80_000, contextWindow: 100_000, percent: 80 });
+      createGraftExtension({
+        logSplice: (e) => logs.push(e),
+        getPiDefaults: () => undefined,
+        createCompletion: () =>
+          ({
+            complete: async () => {
+              completions += 1;
+              throw new Error("extraction must not run");
+            },
+          }) as never,
+        compile: async () => {
+          throw new Error("compile must not run");
+        },
+      })(host.pi);
+
+      await host.emit("turn_end", {});
+      await host.emit("turn_end", {});
+      await flush();
+      await host.commands.get(AUTO_DISPATCH_COMMAND)!.handler("--auto", host.ctx);
+      assert.equal(completions, 0);
+      assert.equal(logs.at(-1)?.reason, "no_model");
+    });
+  });
 });

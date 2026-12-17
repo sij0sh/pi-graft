@@ -29,6 +29,27 @@ export const AUTO_WAIT_IDLE_MS = 30_000;
 /** In-process shutdown extraction budget. */
 export const SHUTDOWN_EXTRACT_CAP_MS = 3_000;
 
+const FATAL_RETCON_CODES = new Set([
+  "INVALID_CHECKPOINT",
+  "INVALID_HARNESS",
+  "INVALID_DIALECT",
+  "DIALECT_INCOMPATIBLE",
+  "INVALID_CONFIG",
+]);
+const FATAL_MODULE_CODES = new Set(["ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND"]);
+const FATAL_MESSAGE_RE = /Cannot find (?:package|module)|is required for piRunner|no tool \w+/i;
+
+/** Deterministic environment/contract failures (missing peer SDK, invalid checkpoint/dialect) that fail identically on retry. */
+function isFatalCompileError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: unknown; message?: unknown; cause?: unknown };
+  const code = typeof err.code === "string" ? err.code : "";
+  if (FATAL_RETCON_CODES.has(code) || FATAL_MODULE_CODES.has(code)) return true;
+  const causeCode = err.cause && typeof err.cause === "object" ? (err.cause as { code?: unknown }).code : undefined;
+  if (typeof causeCode === "string" && FATAL_MODULE_CODES.has(causeCode)) return true;
+  return typeof err.message === "string" && FATAL_MESSAGE_RE.test(err.message);
+}
+
 export function createSpliceRunner(env: SpliceEnv) {
   const { pi, state, getSpliceConfig, runRecord, notify, compile, switchFork, getPiDefaults, now } = env;
   const log = (event: Record<string, unknown>): void => {
@@ -74,7 +95,7 @@ export function createSpliceRunner(env: SpliceEnv) {
       state.autoFailureNotified = false;
       return true;
     }
-    if (trigger === "shutdown" || reason === "stale_context") return false;
+    if (trigger === "shutdown" || reason === "stale_context" || reason === "fatal_error") return false;
     state.consecutiveAutoFailures += 1;
     if (currentTokens !== null) {
       state.suppressedUntilTokens = nextSuppressionFloor(currentTokens, config.suppressedBypassTokens);
@@ -97,6 +118,7 @@ export function createSpliceRunner(env: SpliceEnv) {
 
   /** Shared pre-compile gate: snapshot, config, preconditions. */
   const gate = async (ctx: ExtensionContext, trigger: TriggerKind, fromAutoSplice = false) => {
+    if (state.fatalError) return undefined;
     if (state.spliceInFlight || (state.autoSpliceActive && !fromAutoSplice)) return undefined;
     if (safe(() => isContextStale(ctx)) !== false) return undefined;
     const snap = safe(() => ({ branch: ctx.sessionManager.getBranch(), leaf: ctx.sessionManager.getLeafId() }));
@@ -182,6 +204,8 @@ export function createSpliceRunner(env: SpliceEnv) {
       return { file, dir: file ? dirname(file) : ctx.sessionManager.getSessionDir() };
     });
     if (!paths) return done(false, "no_session_paths");
+    // Fast-fail before an LLM extraction when no target model is resolvable.
+    if (!resolveSpliceModel(ctx, config, getPiDefaults(pi))) return done(false, "no_model");
 
     state.spliceInFlight = true;
     try {
@@ -269,6 +293,12 @@ export function createSpliceRunner(env: SpliceEnv) {
       // Fail-closed: leave the current session untouched for native compaction.
       state.failedAtLeafId = initialLeafId;
       const message = error instanceof Error ? error.message : String(error);
+      if (isFatalCompileError(error)) {
+        state.fatalError = message.slice(0, 500);
+        state.autoFailureNotified = true;
+        notify(ctx, `pi-graft: auto-splice disabled for this session (${message.slice(0, 200)})`, "error");
+        return done(false, "fatal_error", { fatal: true, error: state.fatalError });
+      }
       return done(false, "error", { error: message.slice(0, 500) });
     } finally {
       state.spliceInFlight = false;
