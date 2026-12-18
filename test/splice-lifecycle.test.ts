@@ -367,4 +367,155 @@ describe("extension lifecycle, auto-splice & mid-session safety", () => {
       assert.equal(logs.at(-1)?.reason, "no_model");
     });
   });
+
+  it("ignores aborted agent_settled and skips maybeRecord while a splice is active", async () => {
+    await withTempDir(async (dir) => {
+      let completions = 0;
+      let releaseWait!: () => void;
+      const waitGate = new Promise<void>((r) => {
+        releaseWait = r;
+      });
+      const host = makeMockHost({
+        cwd: dir,
+        sessionDir: dir,
+        branch: [
+          makeUserEntry("u1", null, "work"),
+          makeAssistantEntry("a1", "u1", "ok"),
+          makeUserEntry("u2", "a1", "more"),
+          makeAssistantEntry("a2", "u2", "ok"),
+          makeUserEntry("u3", "a2", "even more"),
+          makeAssistantEntry("a3", "u3", "ok"),
+        ],
+        onWaitForIdle: () => waitGate,
+      });
+      host.setUsage({ tokens: 80_000, contextWindow: 100_000, percent: 80 });
+      createGraftExtension({
+        autoWaitIdleMs: 5_000,
+        createCompletion: () =>
+          ({
+            complete: async () => {
+              completions += 1;
+              throw new Error("unexpected extraction");
+            },
+          }) as never,
+      })(host.pi);
+
+      // Build immunity rounds (2 turns). Reset counter after setup because turn_end #1
+      // legitimately invokes record-only mid_session extraction at 80%.
+      await host.emit("turn_end", {});
+      await host.emit("turn_end", {});
+      await flush();
+      completions = 0;
+
+      // Aborted agent_settled must not dispatch idle auto-splice or trigger extraction.
+      await host.emit("agent_settled", { aborted: true });
+      await flush();
+      assert.equal(host.sent.length, 1, "only turn_end mid_session dispatch should have been sent");
+      assert.equal(completions, 0);
+
+      // While mid_session auto-splice is waiting on abort, even non-aborted agent_settled must not fall through to maybeRecord.
+      host.setIdle(false);
+      const activeRun = host.commands.get(AUTO_DISPATCH_COMMAND)!.handler("--auto", host.ctx);
+      await flush();
+      await host.emit("agent_settled", { aborted: false });
+      await flush();
+      assert.equal(completions, 0);
+      releaseWait();
+      await activeRun;
+    });
+  });
+
+  it("guards idle auto-splice against non-idle host, pre-dispatch drift, drift during extract, and streaming during compile", async () => {
+    await withTempDir(async (dir) => {
+      const logs: Array<Record<string, unknown>> = [];
+      const forkPath = join(dir, "stale-idle.jsonl");
+      let compileCalls = 0;
+      let moveDuringExtract = false;
+      let busyDuringCompile = false;
+      const host = makeMockHost({
+        cwd: dir,
+        sessionDir: dir,
+        branch: [
+          makeUserEntry("u1", null, "work"),
+          makeAssistantEntry("a1", "u1", "ok"),
+          makeGraftCustomEntry(
+            "g1",
+            "a1",
+            makeGraftData({ coverage_end_id: "a1", continuation: { goal: "g", approach: "", next_step: "n" } }),
+          ),
+        ],
+      });
+      host.setUsage({ tokens: 30_000, contextWindow: 100_000, percent: 30 });
+      createGraftExtension({
+        logSplice: (e) => logs.push(e),
+        createCompletion: () =>
+          ({
+            complete: async () => {
+              if (moveDuringExtract) {
+                host.branch.push(makeUserEntry("u_extract", "a1", "interleaved run"));
+              }
+              return { text: "{}" };
+            },
+          }) as never,
+        compile: async () => {
+          compileCalls += 1;
+          writeFileSync(forkPath, "{}\n");
+          if (busyDuringCompile) host.setIdle(false);
+          return {
+            fork: forkPath,
+            parentApproxTokens: 30_000,
+            approxTokens: 10_000,
+            messageCount: 4,
+            files: [],
+            gitRepo: false,
+            tailAppended: 1,
+            thinkingStripped: false,
+            tailGuard: { engaged: false, droppedToEmpty: false },
+          };
+        },
+      })(host.pi);
+
+      // Build immunity rounds (percent 30 >= idle 20, < mid_session 70)
+      await host.emit("turn_end", {});
+      await host.emit("turn_end", {});
+      await flush();
+
+      // 1) Host became busy before /pi-graft-auto executed.
+      await host.emit("agent_settled", { aborted: false });
+      await flush();
+      host.setIdle(false);
+      await host.commands.get(AUTO_DISPATCH_COMMAND)!.handler("--auto", host.ctx);
+      assert.equal(logs.at(-1)?.reason, "not_idle");
+      assert.equal(compileCalls, 0);
+      host.setIdle(true);
+
+      // 2) Branch moved before /pi-graft-auto executed.
+      await host.emit("agent_settled", { aborted: false });
+      await flush();
+      host.branch.push(makeUserEntry("u_move", "g1", "new turn"));
+      await host.commands.get(AUTO_DISPATCH_COMMAND)!.handler("--auto", host.ctx);
+      assert.equal(logs.at(-1)?.reason, "conversation_moved");
+      assert.equal(compileCalls, 0);
+
+      // 3) Branch moved during extraction (anchor must remain pre-extract initialMessageId).
+      moveDuringExtract = true;
+      await host.emit("agent_settled", { aborted: false });
+      await flush();
+      await host.commands.get(AUTO_DISPATCH_COMMAND)!.handler("--auto", host.ctx);
+      assert.equal(logs.at(-1)?.reason, "conversation_moved");
+      assert.equal(compileCalls, 0);
+      moveDuringExtract = false;
+
+      // 4) Streaming turn began during compile (branch unchanged, isIdle() === false).
+      busyDuringCompile = true;
+      host.setUsage({ tokens: 45_000, contextWindow: 100_000, percent: 45 });
+      await host.emit("agent_settled", { aborted: false });
+      await flush();
+      await host.commands.get(AUTO_DISPATCH_COMMAND)!.handler("--auto", host.ctx);
+      assert.equal(compileCalls, 1);
+      assert.equal(existsSync(forkPath), false);
+      assert.equal(host.switched.length, 0);
+      assert.equal(logs.at(-1)?.reason, "not_idle");
+    });
+  });
 });

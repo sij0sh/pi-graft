@@ -219,13 +219,14 @@ export function createSpliceRunner(env: SpliceEnv) {
 
       // 2. compile from the branch as it stands now (with the fresh entry).
       const freshBranch = ctx.sessionManager.getBranch();
+      if (lastMessageEntryId(freshBranch) !== initialMessageId) {
+        return done(false, "conversation_moved");
+      }
       const loaded = loadLineageEntries(paths.file, freshBranch, {
         maxLineageDepth: config.maxLineageDepth,
       });
       const ledgerEmpty =
         loaded.entries.length === 0 || isEmptyReduced(reduceGraftEntries(loaded.entries.map((e) => e.data)));
-      const anchorMessageId = lastMessageEntryId(freshBranch);
-      if (!anchorMessageId) return done(false, "no_anchor");
       const spliceModel = resolveSpliceModel(ctx, config, getPiDefaults(pi));
       if (!spliceModel) return done(false, "no_model");
       const gated = await compileAndGateFork(
@@ -271,13 +272,15 @@ export function createSpliceRunner(env: SpliceEnv) {
       // Shutdown: leave the fork on disk for the next `pi --continue`.
       if (trigger === "shutdown") return done(true, "fork_left");
 
-      // 3. switch, unless the conversation moved while compiling.
-      if (isContextStale(ctx) || lastMessageEntryId(ctx.sessionManager.getBranch()) !== anchorMessageId) {
+      // 3. switch, unless the conversation moved or another run started while extracting/compiling.
+      const targetCtx = switchCtx as ExtensionCommandContext;
+      const moved = lastMessageEntryId(ctx.sessionManager.getBranch()) !== initialMessageId;
+      const busy = !opts.resumeAfter && safe(() => targetCtx.isIdle?.()) === false;
+      if (isContextStale(ctx) || moved || busy) {
         rmSync(result.fork, { force: true });
-        return done(false, "conversation_moved");
+        return done(false, moved ? "conversation_moved" : busy ? "not_idle" : "stale_context");
       }
       // Shutdown returned above; non-shutdown paths only reach here with a switch context.
-      const targetCtx = switchCtx as ExtensionCommandContext;
       const switched = await switchFork(targetCtx, result.fork, {
         ...(opts.resumeAfter ? { resumePrompt: RESUME_PROMPT } : {}),
       });
@@ -309,22 +312,33 @@ export function createSpliceRunner(env: SpliceEnv) {
    * Dispatched `--auto` splice on a real command context. Mid-session: stop
    * the run at this turn boundary, then resume on the fork (or here).
    */
-  const runAutoSplice = async (cmdCtx: ExtensionCommandContext, trigger: AutoTrigger): Promise<void> => {
+  const runAutoSplice = async (
+    cmdCtx: ExtensionCommandContext,
+    trigger: AutoTrigger,
+    expectedMessageId?: string,
+  ): Promise<void> => {
     // Claim the splice BEFORE abort/waitForIdle: waitForIdle fires agent_settled,
     // whose handler must not see an idle splice slot and compile the same leaf again.
     if (state.spliceInFlight || state.autoSpliceActive) return;
     state.autoSpliceActive = true;
     try {
+      const skip = (reason: string): void =>
+        log({ sessionId: sessionIdOf(cmdCtx), trigger, outcome: "skipped", reason });
       try {
         if (isContextStale(cmdCtx)) return;
-        if (hasUnresolvedToolCalls(cmdCtx.sessionManager.getBranch())) return;
+        const branch = cmdCtx.sessionManager.getBranch();
+        if (hasUnresolvedToolCalls(branch)) return;
+        if (trigger === "idle") {
+          if (!cmdCtx.isIdle()) return skip("not_idle");
+          if (expectedMessageId !== undefined && lastMessageEntryId(branch) !== expectedMessageId) {
+            return skip("conversation_moved");
+          }
+        }
       } catch {
         return;
       }
       let stopped = false;
       if (trigger === "mid_session") {
-        const skip = (reason: string): void =>
-          log({ sessionId: sessionIdOf(cmdCtx), trigger, outcome: "skipped", reason });
         try {
           if (!cmdCtx.isIdle()) {
             const beforeAbort = lastMessageEntryId(cmdCtx.sessionManager.getBranch());

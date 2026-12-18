@@ -205,9 +205,12 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
     const onAutoEvent = (ctx: ExtensionContext, kind: "idle" | "mid_session"): void => {
       void (async () => {
         if (safe(() => isContextStale(ctx)) !== false) return;
+        if (splice.spliceInFlight || splice.autoSpliceActive) return;
         if (hasUnresolvedToolCalls(ctx.sessionManager.getBranch())) return;
         const config = await getConfig(ctx);
+        if (splice.spliceInFlight || splice.autoSpliceActive) return;
         if (config.splice.enabled && (await runSplice(ctx, kind))) return;
+        if (splice.spliceInFlight || splice.autoSpliceActive) return;
         await maybeRecord(ctx, kind, config);
       })().catch(() => {
         // Background triggers must never crash the host.
@@ -245,7 +248,8 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
       splice.newRoundsSinceFork += 1;
       onAutoEvent(ctx, "mid_session");
     });
-    pi.on("agent_settled", (_event, ctx) => {
+    pi.on("agent_settled", (event, ctx) => {
+      if (event?.aborted) return;
       onAutoEvent(ctx, "idle");
     });
     pi.on("session_shutdown", (_event, ctx) => {
@@ -268,7 +272,7 @@ export function createGraftExtension(deps: GraftDependencies = {}) {
         splice.pendingAutoSplice = undefined;
         if (args.trim() !== AUTO_DISPATCH_ARG) return;
         if (!pending || now() - pending.at > AUTO_PENDING_TTL_MS) return;
-        await runAutoSplice(cmdCtx, pending.trigger);
+        await runAutoSplice(cmdCtx, pending.trigger, pending.messageId);
       },
     });
   };
